@@ -25,6 +25,7 @@ export const HINT_TERMINAL = "Read it in the terminal";
 export const HINT_HERDR = "Answer this one in Herdr";
 export const FINISHED_MS = 10 * 60_000;   // a finished note lives this long after the completion (R7)
 export const RESULT_MS = 10_000;          // an action's result stays in the state this long (R5)
+export const SPENT_MS = 60_000;           // a request answered through a note stays spent this long; a nonce is remembered this long
 const DONE_KEEP_MS = 24 * 60 * 60_000;    // a completion time nobody shows any more is dropped after a day
 const DETAIL_MAX = 2000;
 const OPEN_LATER = ["open", "later"];
@@ -36,7 +37,7 @@ export const newToken = () => randomBytes(16).toString("base64").replace(/\+/g, 
 // writer neither pops old finishes nor misses a recent one (R23: recent completions come from the shared done map).
 export function freshMemory(statuses = {}) {
   const seed = statuses instanceof Map ? [...statuses] : Object.entries(statuses ?? {});
-  return { generation: newToken(), ids: new Map(), nonces: new Set(), results: new Map(), lastStatus: new Map(seed), readyAt: new Map(),
+  return { generation: newToken(), ids: new Map(), nonces: new Map(), spent: new Map(), results: new Map(), lastStatus: new Map(seed), readyAt: new Map(),
     busy: new Set(), inboxAt: 0 };
 }
 
@@ -54,8 +55,10 @@ export function noteFor(card, path, askLine) {
     return { kind, actions: ["allow", "deny", "open", "later"], choices: [], hint: null };
   }
   const qs = card.question?.questions ?? [];
+  const labels = (qs[0]?.options ?? []).map((o) => String(o?.label ?? ""));
   if (!path || !card.request || qs.length !== 1 || qs[0].multi || card.unread > 0 || card.blocked) return plain(HINT_HERDR);
-  const choices = (qs[0].options ?? []).map((o) => String(o.label ?? "")).filter(Boolean);
+  if (labels.some((l) => l === "")) return plain(HINT_HERDR);   // an empty label would shift the shown index against the option sent
+  const choices = labels;
   return { kind, actions: [...(choices.length ? ["choose"] : []), "type", "open", "later"], choices, hint: null };
 }
 
@@ -90,6 +93,8 @@ function offState(mem, settings, now) {
 // completion map ({ address: ms }), which comes back as the same object unless a completion changed it.
 export function buildState(input, mem, done, now) {
   const s = input.settings ?? {};
+  for (const [k, at] of [...mem.nonces]) if (now - at > SPENT_MS) mem.nonces.delete(k);   // older than the age check lets through anyway
+  for (const [k, at] of [...mem.spent]) if (now - at > SPENT_MS) mem.spent.delete(k);
   const settings = { notes: s.notes !== false, counts: s.counts !== false, glance: s.glance !== false, floating: s.floating !== false };
   const needs = input.needs ?? [], agents = input.agents ?? [], ready = input.ready ?? [], working = input.working ?? [];
 
@@ -474,7 +479,7 @@ export async function runAction(cx, mem, entry, deps) {
   if (!entry || typeof entry !== "object" || typeof entry.nonce !== "string" || !entry.nonce || typeof entry.kind !== "string") return;
   if (entry.generation !== mem.generation) return;
   if (mem.nonces.has(entry.nonce)) return;
-  mem.nonces.add(entry.nonce);
+  mem.nonces.set(entry.nonce, deps.now());
   if (!ageOk(entry.at, deps.now()) || !ACTION_KINDS.has(entry.kind) || entry.kind === "later") return;
   const gen = mem.generation;
   const fresh = () => st.mem === mem && mem.generation === gen && mine(deps) && st.folder?.status === "private" && ageOk(entry.at, deps.now());
@@ -516,6 +521,7 @@ function wording(res, stopped) {
 async function answerKey(c) {
   const { mem, entry, deps, id, binding, fresh, say } = c;
   const kind = entry.kind, address = binding.address, approval = kind === "allow" || kind === "deny";
+  if (mem.spent.get(binding.key) > deps.now() - SPENT_MS) return say(REQUEST_CHANGED);
   let text = "";
   if (kind === "type") { text = oneLine(typeof entry.text === "string" ? entry.text.slice(0, MAX_TEXT) : ""); if (!text) return; }
   if (kind === "choose" && !Number.isInteger(entry.choice)) return;
@@ -543,6 +549,7 @@ async function answerKey(c) {
     if (!answers) return;
   }
   if (mem.ids.get(id) !== binding) return;
+  mem.spent.set(binding.key, deps.now());   // the next firing re-issues an id for the same standing request: that one must not answer it again
   mem.ids.delete(id);   // single use: a replay finds no id (R2)
   const send = approval ? () => deps.approve(address, card.request, kind === "allow") : () => deps.answer(address, card.request, answers);
   say(wording(await guarded(send, mem, deps, entry.at)(), approval ? AGENT_CHANGED : STOPPED_ANSWER));

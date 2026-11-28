@@ -1475,3 +1475,67 @@ test("the claim lost and taken back meanwhile: the old tenure's action sends not
   assert.equal(calls(w, "approve").length, 0);
   assert.equal(mem.results.size, 0);
 });
+
+// ---- Task 5, fix round 1 ----
+// A request that is still standing after its note's id was used gets a NEW id on the next firing; clicking that one must
+// not answer the same request twice (a delivery "message" question sends its text before any key check).
+test("a spent request is not answered again through the id its next firing issues (message question)", async () => {
+  const q = { ...C.singleQuestion, request: "msg-2", question: { ...C.singleQuestion.question, delivery: "message" } };
+  const { w, a, cx, note } = await scene(q);
+  post(w, clickOn(w, note, "choose", { choice: 0 }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "answer").length, 1);
+  await fireWith(a, w, 3000, cx);
+  const again = lastState(w).notes[0];
+  assert.ok(again && again.id !== note.id, "the standing request got a new id");
+  const c2 = clickOn(w, again, "choose", { choice: 0 }); post(w, c2);
+  await fireWith(a, w, 4000, cx);
+  assert.equal(calls(w, "answer").length, 1, "exactly one answer went out");
+  assert.equal(a.state.mem.results.get(c2.nonce).text, REQUEST_CHANGED);
+  assert.equal(a.state.mem.ids.has(again.id), true, "the new id is left alone");
+});
+
+test("a spent approval is not approved again through the next id", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(a, w, 2000, cx);
+  await fireWith(a, w, 3000, cx);
+  const again = lastState(w).notes[0];
+  assert.ok(again && again.id !== note.id);
+  const c2 = clickOn(w, again, "deny"); post(w, c2);
+  await fireWith(a, w, 4000, cx);
+  assert.equal(calls(w, "approve").length, 1);
+  assert.equal(a.state.mem.results.get(c2.nonce).text, REQUEST_CHANGED);
+});
+
+test("after 60 s the same request, asked again, can be answered", async () => {
+  const q = { ...C.singleQuestion, request: "msg-3", question: { ...C.singleQuestion.question, delivery: "message" } };
+  const { w, a, cx, note } = await scene(q);
+  post(w, clickOn(w, note, "choose", { choice: 1 }));
+  await fireWith(a, w, 2000, cx);
+  for (const t of [10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000]) await fireWith(a, w, t, cx);
+  assert.equal(a.state.mem.spent.size, 0, "the spent mark is pruned");
+  const again = lastState(w).notes[0];
+  post(w, clickOn(w, again, "choose", { choice: 1 }));
+  await fireWith(a, w, 71_000, cx);
+  assert.equal(calls(w, "answer").length, 2);
+});
+
+test("an empty option label: no choices are offered, Open only", () => {
+  const card = { ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...C.singleQuestion.question.questions[0], options: [{ label: "Red" }, { label: "" }, { label: "Blue" }] }] } };
+  assert.deepEqual(noteFor(card, "/log/a.jsonl", "x"), { kind: "question", actions: ["open", "later"], choices: [], hint: "Answer this one in Herdr" });
+});
+
+test("nonces older than 60 s are pruned, and a replay of one is still refused by its age", async () => {
+  const { w, a, cx, note } = await scene();
+  const c = clickOn(w, note, "later"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.nonces.has(c.nonce), true);
+  post(w);   // the app rewrote the inbox without it, so it is not read (and re-recorded) again
+  for (const t of [6000, 12_000, 18_000, 24_000, 30_000, 36_000, 42_000, 48_000, 54_000, 60_000, 66_000]) await fireWith(a, w, t, cx);
+  assert.equal(a.state.mem.nonces.has(c.nonce), false, "pruned");
+  const n = calls(w, "approve").length;
+  post(w, { ...c, kind: "allow" });
+  await fireWith(a, w, 67_000, cx);
+  assert.equal(calls(w, "approve").length, n, "the replay is too old to run");
+});
