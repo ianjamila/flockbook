@@ -479,7 +479,8 @@ export async function runAction(cx, mem, entry, deps) {
   if (!entry || typeof entry !== "object" || typeof entry.nonce !== "string" || !entry.nonce || typeof entry.kind !== "string") return;
   if (entry.generation !== mem.generation) return;
   if (mem.nonces.has(entry.nonce)) return;
-  mem.nonces.set(entry.nonce, deps.now());
+  // A future-dated entry keeps its nonce until 60 s past its own time, so pruning can never let it run later.
+  mem.nonces.set(entry.nonce, Number.isFinite(entry.at) ? Math.max(deps.now(), entry.at) : deps.now());
   if (!ageOk(entry.at, deps.now()) || !ACTION_KINDS.has(entry.kind) || entry.kind === "later") return;
   const gen = mem.generation;
   const fresh = () => st.mem === mem && mem.generation === gen && mine(deps) && st.folder?.status === "private" && ageOk(entry.at, deps.now());

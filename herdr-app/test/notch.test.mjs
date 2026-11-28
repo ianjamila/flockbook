@@ -956,6 +956,14 @@ test("a future action does not run once its time comes", async () => {
   assert.equal(calls(w, "approve").length, 0);
 });
 
+test("a far-future action does not run after its nonce would be pruned", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow", { at: T0 + 64_000 }));
+  await fireWith(a, w, 2000, cx);
+  for (const t of [32_000, 64_000, 66_000]) await fireWith(a, w, t, cx);
+  assert.equal(calls(w, "approve").length, 0);
+});
+
 test("master turned off between click and tick: nothing sent", async () => {
   const { w, a, cx, note } = await scene();
   post(w, clickOn(w, note, "allow"));
