@@ -1,0 +1,262 @@
+import Foundation
+
+// The notch's pure state: what `state.json` (written by the Flockbook mod) decodes to, and the one function that decides
+// what the notch shows from it. No AppKit here. Wire contract: times are epoch milliseconds, unknown keys are ignored,
+// `v != 1` is an error. The app only ever writes `actions.json` and `heartbeat.json`.
+
+public struct NotchSettings: Decodable, Equatable, Sendable {
+    public var notes: Bool
+    public var counts: Bool
+    public var glance: Bool
+    public var floating: Bool
+
+    public init(notes: Bool, counts: Bool, glance: Bool, floating: Bool) {
+        self.notes = notes; self.counts = counts; self.glance = glance; self.floating = floating
+    }
+}
+
+public struct NotchCounts: Decodable, Equatable, Sendable {
+    public var working: Int
+    public var needs: Int
+    public var ready: Int
+
+    public init(working: Int, needs: Int, ready: Int) {
+        self.working = working; self.needs = needs; self.ready = ready
+    }
+}
+
+public enum NotchKind: String, Decodable, Equatable, Sendable {
+    case approval, question, other, finished, finishedHandoff
+
+    /// Needs-you kinds come before finished ones in the queue.
+    public var needsYou: Bool { self == .approval || self == .question || self == .other }
+    public var isFinished: Bool { !needsYou }
+}
+
+public struct NotchNote: Decodable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var kind: NotchKind
+    public var title: String
+    public var `where`: String
+    public var detail: String
+    /// A subset of `allow deny choose type reenter copy open later`; the app draws its buttons from this.
+    public var actions: [String]
+    public var choices: [String]
+    public var hint: String?
+    public var createdAt: Int64
+
+    public init(id: String, kind: NotchKind, title: String, where: String, detail: String, actions: [String],
+                choices: [String], hint: String?, createdAt: Int64) {
+        self.id = id; self.kind = kind; self.title = title; self.where = `where`; self.detail = detail
+        self.actions = actions; self.choices = choices; self.hint = hint; self.createdAt = createdAt
+    }
+}
+
+public struct NotchGlanceRow: Decodable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var `where`: String
+
+    public init(id: String, title: String, where: String) {
+        self.id = id; self.title = title; self.where = `where`
+    }
+}
+
+public struct NotchReadyRow: Decodable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var `where`: String
+    public var doneAt: Int64
+
+    public init(id: String, title: String, where: String, doneAt: Int64) {
+        self.id = id; self.title = title; self.where = `where`; self.doneAt = doneAt
+    }
+}
+
+public struct NotchAlerts: Decodable, Equatable, Sendable {
+    public var needed: Bool
+    public var finished: Bool
+
+    public init(needed: Bool, finished: Bool) { self.needed = needed; self.finished = finished }
+}
+
+public struct NotchLimits: Decodable, Equatable, Sendable {
+    public var week: String
+    public var resetsAt: Int64
+
+    public init(week: String, resetsAt: Int64) { self.week = week; self.resetsAt = resetsAt }
+}
+
+public struct NotchGlance: Decodable, Equatable, Sendable {
+    public var needs: [NotchGlanceRow]
+    public var working: [NotchGlanceRow]
+    public var ready: [NotchReadyRow]
+    public var idleNoHandoff: Int
+    public var alerts: NotchAlerts
+    public var limits: NotchLimits?
+
+    public init(needs: [NotchGlanceRow], working: [NotchGlanceRow], ready: [NotchReadyRow], idleNoHandoff: Int,
+                alerts: NotchAlerts, limits: NotchLimits?) {
+        self.needs = needs; self.working = working; self.ready = ready; self.idleNoHandoff = idleNoHandoff
+        self.alerts = alerts; self.limits = limits
+    }
+}
+
+public struct NotchState: Decodable, Equatable, Sendable {
+    public struct UnsupportedVersion: Error, Equatable { public var v: Int }
+
+    public var v: Int
+    public var at: Int64
+    public var generation: String
+    public var settings: NotchSettings
+    public var counts: NotchCounts
+    public var notes: [NotchNote]
+    /// Null in the off state (master switch turned off).
+    public var glance: NotchGlance?
+    /// nonce → text; the mod keeps an entry 10 s after its result.
+    public var results: [String: String]
+    /// Addresses (machine-qualified for remote) that have a note in `notes`.
+    public var noteTerminals: [String]
+    public var problem: String?
+
+    public init(v: Int, at: Int64, generation: String, settings: NotchSettings, counts: NotchCounts, notes: [NotchNote],
+                glance: NotchGlance?, results: [String: String], noteTerminals: [String], problem: String?) {
+        self.v = v; self.at = at; self.generation = generation; self.settings = settings; self.counts = counts
+        self.notes = notes; self.glance = glance; self.results = results; self.noteTerminals = noteTerminals
+        self.problem = problem
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case v, at, generation, settings, counts, notes, glance, results, noteTerminals, problem
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try c.decode(Int.self, forKey: .v)
+        guard version == 1 else { throw UnsupportedVersion(v: version) }
+        self.v = version
+        self.at = try c.decode(Int64.self, forKey: .at)
+        self.generation = try c.decode(String.self, forKey: .generation)
+        self.settings = try c.decode(NotchSettings.self, forKey: .settings)
+        self.counts = try c.decode(NotchCounts.self, forKey: .counts)
+        self.notes = try c.decode([NotchNote].self, forKey: .notes)
+        self.glance = try c.decodeIfPresent(NotchGlance.self, forKey: .glance)
+        self.results = try c.decode([String: String].self, forKey: .results)
+        self.noteTerminals = try c.decode([String].self, forKey: .noteTerminals)
+        self.problem = try c.decodeIfPresent(String.self, forKey: .problem)
+    }
+}
+
+public enum NotchDisplay: Equatable, Sendable {
+    case hidden
+    case counts(NotchCounts)
+    case note(NotchNote, more: Int)
+    case confirmation(String)
+    case glance(NotchGlance)
+}
+
+public struct NotchInputs: Sendable {
+    public var state: NotchState?
+    public var now: Int64
+    public var hasNotch: Bool
+    public var hoverIdle: Bool
+    public var glanceKey: Bool
+    public var dismissed: Set<String>
+    /// note id → when this app first showed it (for the finished auto-hide).
+    public var shownSince: [String: Int64]
+    public var pinned: String?
+    /// nonce → when this app sent it.
+    public var myNonces: [String: Int64]
+    public var flagOn: Bool
+
+    public init(state: NotchState?, now: Int64, hasNotch: Bool, hoverIdle: Bool, glanceKey: Bool, dismissed: Set<String>,
+                shownSince: [String: Int64], pinned: String?, myNonces: [String: Int64], flagOn: Bool) {
+        self.state = state; self.now = now; self.hasNotch = hasNotch; self.hoverIdle = hoverIdle
+        self.glanceKey = glanceKey; self.dismissed = dismissed; self.shownSince = shownSince; self.pinned = pinned
+        self.myNonces = myNonces; self.flagOn = flagOn
+    }
+}
+
+public enum NotchTiming {
+    /// `state.json` older than this shows nothing.
+    public static let staleAfterMs: Int64 = 10_000
+    /// A finished note disappears this long after it was first shown.
+    public static let finishedAutoHideMs: Int64 = 8_000
+    /// An action with no result after this long reads "No answer: check the tab".
+    public static let noAnswerAfterMs: Int64 = 30_000
+    /// `actions.json` keeps entries this long.
+    public static let actionKeepMs: Int64 = 30_000
+    public static let noAnswerText = "No answer: check the tab"
+}
+
+public func notchDisplay(_ i: NotchInputs) -> NotchDisplay {
+    guard let s = i.state, i.flagOn, s.settings.notes, i.now - s.at <= NotchTiming.staleAfterMs else { return .hidden }
+    if !i.hasNotch && !s.settings.floating { return .hidden }
+
+    // My own action's result (or its absence after 30 s): the newest first, results before "no answer".
+    let mine = i.myNonces.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+    if let hit = mine.first(where: { s.results[$0.key] != nil }), let text = s.results[hit.key] {
+        return .confirmation(text)
+    }
+    if mine.contains(where: { i.now - $0.value > NotchTiming.noAnswerAfterMs }) {
+        return .confirmation(NotchTiming.noAnswerText)
+    }
+
+    // Notes the queue may still show: not dismissed, and a finished one is gone 8 s after it was first shown
+    // (unless pinned).
+    let visible = s.notes.filter { n in
+        if i.dismissed.contains(n.id) { return false }
+        if n.id == i.pinned { return true }
+        if n.kind.isFinished, let since = i.shownSince[n.id], i.now - since >= NotchTiming.finishedAutoHideMs { return false }
+        return true
+    }
+    let pinnedNote = i.pinned.flatMap { id in s.notes.first { $0.id == id } }
+    let queue = visible.sorted { a, b in
+        if a.kind.needsYou != b.kind.needsYou { return a.kind.needsYou }
+        if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+        return a.id < b.id
+    }
+    let shown = pinnedNote ?? queue.first
+
+    if s.settings.glance, let g = s.glance, i.glanceKey || (i.hoverIdle && shown == nil) { return .glance(g) }
+    if let shown { return .note(shown, more: visible.filter { $0.id != shown.id }.count) }
+    if s.settings.counts { return .counts(s.counts) }
+    return .hidden
+}
+
+public struct NotchAction: Codable, Equatable, Sendable {
+    public var nonce: String
+    public var generation: String
+    public var noteId: String
+    /// `allow deny choose type reenter copy open later switch`.
+    public var kind: String
+    public var choice: Int?
+    public var text: String?
+    public var at: Int64
+
+    public init(nonce: String, generation: String, noteId: String, kind: String, choice: Int?, text: String?, at: Int64) {
+        self.nonce = nonce; self.generation = generation; self.noteId = noteId; self.kind = kind
+        self.choice = choice; self.text = text; self.at = at
+    }
+}
+
+/// `actions.json` with `a` added and entries older than 30 s dropped. An unreadable `json` starts a fresh file.
+public func appendAction(_ a: NotchAction, to json: Data?, now: Int64) -> Data {
+    struct File: Codable { var v: Int; var actions: [NotchAction] }
+    var kept: [NotchAction] = []
+    if let json, let old = try? JSONDecoder().decode(File.self, from: json) {
+        kept = old.actions.filter { now - $0.at <= NotchTiming.actionKeepMs }
+    }
+    kept.append(a)
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys]
+    return (try? enc.encode(File(v: 1, actions: kept))) ?? Data(#"{"v":1,"actions":[]}"#.utf8)
+}
+
+public struct NotchHeartbeat: Codable, Equatable, Sendable {
+    public var pid: Int32
+    public var at: Int64
+    public var presenting: Bool
+
+    public init(pid: Int32, at: Int64, presenting: Bool) { self.pid = pid; self.at = at; self.presenting = presenting }
+}

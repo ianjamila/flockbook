@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+@testable import HerdrKit
+
+@Suite struct NotchModelTests {
+    static let now: Int64 = 1_764_400_000_000
+
+    static func note(_ id: String, _ kind: NotchKind = .approval, createdAt: Int64 = 1) -> NotchNote {
+        NotchNote(id: id, kind: kind, title: "Needs you · \(id)", where: "ws", detail: "ls", actions: ["open", "later"],
+                  choices: [], hint: nil, createdAt: createdAt)
+    }
+
+    static func glance() -> NotchGlance {
+        NotchGlance(needs: [], working: [], ready: [], idleNoHandoff: 0,
+                    alerts: NotchAlerts(needed: true, finished: false), limits: nil)
+    }
+
+    static func state(at: Int64 = now, notes: [NotchNote] = [], results: [String: String] = [:],
+                      settings: NotchSettings = NotchSettings(notes: true, counts: true, glance: true, floating: true),
+                      glance: NotchGlance? = glance()) -> NotchState {
+        NotchState(v: 1, at: at, generation: "g", settings: settings,
+                   counts: NotchCounts(working: 3, needs: 1, ready: 2), notes: notes, glance: glance,
+                   results: results, noteTerminals: [], problem: nil)
+    }
+
+    static func inputs(_ s: NotchState?, hasNotch: Bool = true, hoverIdle: Bool = false, glanceKey: Bool = false,
+                       dismissed: Set<String> = [], shownSince: [String: Int64] = [:], pinned: String? = nil,
+                       myNonces: [String: Int64] = [:], flagOn: Bool = true) -> NotchInputs {
+        NotchInputs(state: s, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle, glanceKey: glanceKey,
+                    dismissed: dismissed, shownSince: shownSince, pinned: pinned, myNonces: myNonces, flagOn: flagOn)
+    }
+
+    static let v1JSON = """
+    {"v":1,"at":1764400000000,"generation":"abc","extra":1,
+     "settings":{"notes":true,"counts":true,"glance":true,"floating":false,"x":1},
+     "counts":{"working":3,"needs":1,"ready":2},
+     "notes":[{"id":"n1","kind":"finishedHandoff","title":"t","where":"ws · pc","detail":"d",
+               "actions":["reenter","copy"],"choices":[],"hint":null,"createdAt":1764399990000,"more":0}],
+     "glance":{"needs":[{"id":"a","title":"t","where":"w"}],"working":[],
+               "ready":[{"id":"r","title":"t","where":"w","doneAt":1764399000000}],
+               "idleNoHandoff":4,"alerts":{"needed":true,"finished":false},
+               "limits":{"week":"62%","resetsAt":1764600000000}},
+     "results":{"n":"Sent"},"noteTerminals":["t3","pc/t5"],"problem":null}
+    """
+
+    @Test func decodesV1IgnoringUnknownKeys() throws {
+        let s = try JSONDecoder().decode(NotchState.self, from: Data(Self.v1JSON.utf8))
+        #expect(s.generation == "abc" && s.settings.floating == false && s.counts.ready == 2)
+        #expect(s.notes[0].kind == .finishedHandoff && s.notes[0].where == "ws · pc" && s.notes[0].hint == nil)
+        #expect(s.glance?.ready[0].doneAt == 1_764_399_000_000 && s.glance?.limits?.week == "62%")
+        #expect(s.glance?.needs[0].where == "w" && s.glance?.idleNoHandoff == 4)
+        #expect(s.results == ["n": "Sent"] && s.noteTerminals == ["t3", "pc/t5"] && s.problem == nil)
+        let v2 = Self.v1JSON.replacingOccurrences(of: "\"v\":1", with: "\"v\":2")
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(NotchState.self, from: Data(v2.utf8)) }
+    }
+
+    @Test func decodesOffStateWithNullGlanceAndNoHint() throws {
+        let off = """
+        {"v":1,"at":1,"generation":"g","settings":{"notes":false,"counts":true,"glance":true,"floating":true},
+         "counts":{"working":0,"needs":0,"ready":0},"notes":[],"glance":null,"results":{},"noteTerminals":[],"problem":null}
+        """
+        let s = try JSONDecoder().decode(NotchState.self, from: Data(off.utf8))
+        #expect(s.glance == nil && s.settings.notes == false)
+        let noHint = Self.v1JSON.replacingOccurrences(of: "\"hint\":null,", with: "")
+        #expect(try JSONDecoder().decode(NotchState.self, from: Data(noHint.utf8)).notes[0].hint == nil)
+    }
+
+    @Test func staleStateShowsNothing() {
+        let a = Self.note("a")
+        #expect(notchDisplay(Self.inputs(Self.state(at: Self.now - 10_001, notes: [a]))) == .hidden)
+        #expect(notchDisplay(Self.inputs(Self.state(at: Self.now - 9_000, notes: [a]))) == .note(a, more: 0))
+        #expect(notchDisplay(Self.inputs(nil)) == .hidden)
+    }
+
+    @Test func flagOffOrNotesOffHides() {
+        let a = Self.note("a")
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a]), flagOn: false)) == .hidden)
+        let off = NotchSettings(notes: false, counts: true, glance: true, floating: true)
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a], settings: off))) == .hidden)
+    }
+
+    @Test func noNotchScreenUsesPillOnlyWhenAllowed() {
+        let a = Self.note("a")
+        let noFloat = NotchSettings(notes: true, counts: true, glance: true, floating: false)
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a], settings: noFloat), hasNotch: false)) == .hidden)
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a]), hasNotch: false)) == .note(a, more: 0))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a], settings: noFloat), hasNotch: true)) == .note(a, more: 0))
+    }
+
+    @Test func queueShowsOldestAndMore() {
+        let notes = (1...5).map { Self.note("n\($0)", createdAt: Int64(6 - $0)) }   // createdAt 5...1
+        #expect(notchDisplay(Self.inputs(Self.state(notes: notes))) == .note(notes[4], more: 4))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: notes), dismissed: ["n5"])) == .note(notes[3], more: 3))
+    }
+
+    @Test func needsBeatsFinished() {
+        let fin = Self.note("f", .finishedHandoff, createdAt: 1)
+        let ap = Self.note("a", .approval, createdAt: 9)
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [fin, ap]))) == .note(ap, more: 1))
+    }
+
+    @Test func finishedAutoHidesAfter8s() {
+        let fin = Self.note("f", .finished)
+        let fh = Self.note("h", .finishedHandoff, createdAt: 2)
+        let ap = Self.note("a", .approval, createdAt: 3)
+        let st = Self.state(notes: [fin, fh, ap])
+        let old = Self.now - 8_000
+        #expect(notchDisplay(Self.inputs(st, shownSince: ["f": old, "h": old])) == .note(ap, more: 0))
+        #expect(notchDisplay(Self.inputs(st, shownSince: ["f": Self.now - 7_999])) == .note(ap, more: 2))
+        // a finished note still inside its 8 s shows once nothing needs you
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [fin]), shownSince: ["f": Self.now - 7_999])) == .note(fin, more: 0))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [fin, fh]), shownSince: ["f": old, "h": old])) == .counts(st.counts))
+        // an approval shown for a minute stays
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [ap]), shownSince: ["a": Self.now - 60_000])) == .note(ap, more: 0))
+    }
+
+    @Test func pinnedNoteStaysWhenNewerArrives() {
+        let fin = Self.note("f", .finished, createdAt: 1)
+        let ap = Self.note("a", .approval, createdAt: 2)
+        let pinnedOld = Self.now - 60_000
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [fin, ap]), shownSince: ["f": pinnedOld], pinned: "f"))
+                == .note(fin, more: 1))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [ap]), pinned: "f")) == .note(ap, more: 0))
+    }
+
+    @Test func confirmationFromMyNonce() {
+        let st = Self.state(results: ["n": "Sent"])
+        #expect(notchDisplay(Self.inputs(st, myNonces: ["n": Self.now - 1_000])) == .confirmation("Sent"))
+        #expect(notchDisplay(Self.inputs(st, myNonces: ["other": Self.now - 1_000])) == .counts(st.counts))
+        let a = Self.note("a")
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a], results: ["n": "Sent"]), myNonces: ["n": Self.now]))
+                == .confirmation("Sent"))
+    }
+
+    @Test func unansweredNonceShowsNoAnswer() {
+        let st = Self.state()
+        #expect(notchDisplay(Self.inputs(st, myNonces: ["n": Self.now - 30_001]))
+                == .confirmation("No answer: check the tab"))
+        #expect(notchDisplay(Self.inputs(st, myNonces: ["n": Self.now - 29_000])) == .counts(st.counts))
+    }
+
+    @Test func glanceOnlyFromIdleOrKey() {
+        let a = Self.note("a")
+        let g = Self.glance()
+        #expect(notchDisplay(Self.inputs(Self.state(), hoverIdle: true)) == .glance(g))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a]), hoverIdle: true)) == .note(a, more: 0))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a]), hoverIdle: false)) == .note(a, more: 0))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a]), glanceKey: true)) == .glance(g))
+        let off = NotchSettings(notes: true, counts: true, glance: false, floating: true)
+        let st = Self.state(notes: [a], settings: off)
+        #expect(notchDisplay(Self.inputs(st, hoverIdle: true, glanceKey: true)) == .note(a, more: 0))
+        // glance on but the state carries none: nothing to show
+        #expect(notchDisplay(Self.inputs(Self.state(glance: nil), hoverIdle: true)) == .counts(Self.state().counts))
+    }
+
+    @Test func countsOnlyWhenIdleAndAllowed() {
+        let a = Self.note("a")
+        let c = NotchCounts(working: 3, needs: 1, ready: 2)
+        #expect(notchDisplay(Self.inputs(Self.state())) == .counts(c))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a]))) == .note(a, more: 0))
+        #expect(notchDisplay(Self.inputs(Self.state(notes: [a]), dismissed: ["a"])) == .counts(c))
+        let off = NotchSettings(notes: true, counts: false, glance: true, floating: true)
+        #expect(notchDisplay(Self.inputs(Self.state(settings: off))) == .hidden)
+    }
+
+    @Test func appendActionPrunesOld() throws {
+        func act(_ n: String, at: Int64) -> NotchAction {
+            NotchAction(nonce: n, generation: "g", noteId: "id", kind: "allow", choice: nil, text: nil, at: at)
+        }
+        let first = appendAction(act("old", at: Self.now - 30_001), to: nil, now: Self.now - 30_001)
+        let second = appendAction(act("edge", at: Self.now - 30_000), to: first, now: Self.now - 30_001)
+        let third = appendAction(act("new", at: Self.now), to: second, now: Self.now)
+        struct File: Decodable { let v: Int; let actions: [NotchAction] }
+        let f = try JSONDecoder().decode(File.self, from: third)
+        #expect(f.v == 1 && f.actions.map(\.nonce) == ["edge", "new"])
+        // garbage input starts a fresh file
+        let g = try JSONDecoder().decode(File.self, from: appendAction(act("x", at: Self.now), to: Data("nope".utf8), now: Self.now))
+        #expect(g.actions.map(\.nonce) == ["x"])
+    }
+
+    @Test func heartbeatRoundTrips() throws {
+        let hb = NotchHeartbeat(pid: 123, at: Self.now, presenting: true)
+        let back = try JSONDecoder().decode(NotchHeartbeat.self, from: JSONEncoder().encode(hb))
+        #expect(back == hb)
+    }
+}
