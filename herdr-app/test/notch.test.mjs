@@ -86,6 +86,24 @@ test("clipped approval is Open/Later", () => {
   }
 });
 
+// R16/R17: a detail the writer had to cut is a request the user could not read in full: never an Allow/Choose/Type on it.
+const padTo = (card, n) => ({ ...card, command: "x".repeat(n - (card.tool.length + 1)) });
+test("an approval whose detail was cut at DETAIL_MAX is Open/Later with the terminal hint; exactly DETAIL_MAX keeps Allow", () => {
+  const exact = padTo(C.approval, 2000), over = padTo(C.approval, 2001);
+  assert.deepEqual(noteFor(exact, "/log/a.jsonl", "x").actions, ["allow", "deny", "open", "later"]);
+  const n = noteFor(over, "/log/a.jsonl", "x");
+  assert.deepEqual([n.kind, n.actions, n.choices, n.hint], ["approval", ["open", "later"], [], "Read it in the terminal"]);
+  const note = build(input({ needs: [needRow("t1", over)] }), mem0()).state.notes[0];
+  assert.deepEqual([note.actions, note.hint], [["open", "later"], "Read it in the terminal"]);
+});
+
+test("a question whose text was cut is Open/Later: no choose, no type", () => {
+  const long = (n) => ({ ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...C.singleQuestion.question.questions[0], text: "q".repeat(n) }] } });
+  assert.ok(noteFor(long(2000), "/log/a.jsonl", "x").actions.includes("choose"));
+  const n = noteFor(long(2001), "/log/a.jsonl", "x");
+  assert.deepEqual([n.actions, n.choices, n.hint], [["open", "later"], [], "Read it in the terminal"]);
+});
+
 test("a needing tab without a card gets an other note with its ask line (R17)", () => {
   for (const card of [C.noCard, null, undefined]) {
     const { state } = build(input({ needs: [needRow("t1", card, { askLine: "Merge #12 · round 2" })] }), mem0());
@@ -1068,6 +1086,15 @@ test("allow on a clipped approval's id is refused", async () => {
     await fireWith(a, w, 2000, cx);
     assert.equal(calls(w, "approve").length, 0);
   }
+});
+
+test("a card that grew past the detail limit after the note was drawn: Allow is refused at click time", async () => {
+  const { w, a, cx, note } = await scene();
+  w.cards.t1 = { ...C.approval, command: "x".repeat(2100) };
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.mem.results.size > 0, true);
 });
 
 test("a question that turned multi-select since the note was issued: choose is not sent", async () => {

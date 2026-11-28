@@ -21,6 +21,12 @@ public struct NotchNoteLayout: Equatable, Sendable {
     /// A second, smaller line (the note's `hint`) when the body is not already the hint.
     public var hintLine: String?
     public var offersReenter: Bool
+    /// An approval's command or a question's text shows in full inside a scroll box (never cut to a few lines: the
+    /// owner must see what Allow would approve). Other kinds keep their line limits.
+    public var scrollsBody: Bool
+
+    /// The scroll box's height cap, as the in-app card's (cards.js max_h(140)).
+    public static let bodyMaxHeight: Double = 140
 }
 
 public func noteLayout(_ n: NotchNote) -> NotchNoteLayout {
@@ -44,5 +50,6 @@ public func noteLayout(_ n: NotchNote) -> NotchNoteLayout {
     let body = (n.kind == .other ? hint ?? n.detail : n.detail)
     let hintLine = n.kind == .other ? nil : hint
     return NotchNoteLayout(buttons: buttons, hasTypeField: has.contains("type"), body: body, hintLine: hintLine,
-                           offersReenter: has.contains("reenter"))
+                           offersReenter: has.contains("reenter"),
+                           scrollsBody: (n.kind == .approval || n.kind == .question) && !body.isEmpty)
 }

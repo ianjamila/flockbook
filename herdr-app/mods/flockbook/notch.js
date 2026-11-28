@@ -50,12 +50,13 @@ export function noteFor(card, path, askLine) {
   if (kind === "other") return plain(card?.kind ? HINT_HERDR : null);
   if (kind === "approval") {
     const command = String(card.command ?? "");
-    if (card.title === CLIPPED_TITLE || command.trim() === "" || command.endsWith("…")) return plain(HINT_TERMINAL);
+    if (card.title === CLIPPED_TITLE || command.trim() === "" || command.endsWith("…") || detailCut(card)) return plain(HINT_TERMINAL);
     if (!path || !card.request) return plain(HINT_HERDR);
     return { kind, actions: ["allow", "deny", "open", "later"], choices: [], hint: null };
   }
   const qs = card.question?.questions ?? [];
   const labels = (qs[0]?.options ?? []).map((o) => String(o?.label ?? ""));
+  if (detailCut(card)) return plain(HINT_TERMINAL);   // the shown question text was cut: never a key into what the user could not read (R16)
   if (!path || !card.request || qs.length !== 1 || qs[0].multi || card.unread > 0 || card.blocked) return plain(HINT_HERDR);
   if (labels.some((l) => l === "")) return plain(HINT_HERDR);   // an empty label would shift the shown index against the option sent
   const choices = labels;
@@ -63,10 +64,14 @@ export function noteFor(card, path, askLine) {
 }
 
 const clip = (s) => (s.length > DETAIL_MAX ? `${s.slice(0, DETAIL_MAX)}…` : s);
+// The full text a note would show for an approval or a question, before any cut.
+const rawDetail = (card) => card?.kind === "approval" ? [card.tool, card.command].filter(Boolean).join(" ").trim() || String(card.title ?? "")
+  : String(card?.question?.questions?.[0]?.text ?? card?.title ?? "");
+// True when detailOf has to cut an approval or question: the notch then shows less than the request says (R16).
+const detailCut = (card) => rawDetail(card).length > DETAIL_MAX;
 // The note's text: the tool and command, the question, or the ask line.
 function detailOf(card, askLine) {
-  if (card?.kind === "approval") return clip([card.tool, card.command].filter(Boolean).join(" ").trim() || String(card.title ?? ""));
-  if (card?.kind === "question") return clip(String(card.question?.questions?.[0]?.text ?? card.title ?? ""));
+  if (card?.kind === "approval" || card?.kind === "question") return clip(rawDetail(card));
   return clip(String(askLine ?? ""));
 }
 

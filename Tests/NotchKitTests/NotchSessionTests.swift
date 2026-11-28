@@ -23,6 +23,22 @@ import Testing
         #expect(notchDisplay(i) == .counts(st.counts))
     }
 
+    @Test func aDroppedSwitchClickRevertsAfter5s() {
+        var s = NotchSession()
+        s.setPendingSwitch(alert: "needed", on: false, now: Self.now)
+        // the state never confirms (takeover, old age): the toggle shows the click for 5 s, then the state again
+        s.syncSwitches(needed: true, finished: true, now: Self.now + NotchSession.switchRevertMs - 1)
+        #expect(s.pendingSwitchValues == ["needed": false])
+        s.syncSwitches(needed: true, finished: true, now: Self.now + NotchSession.switchRevertMs)
+        #expect(s.pendingSwitchValues.isEmpty)
+        // a confirmed click clears at once; a missing glance keeps it until the expiry
+        s.setPendingSwitch(alert: "finished", on: false, now: Self.now)
+        s.syncSwitches(needed: nil, finished: nil, now: Self.now + 1_000)
+        #expect(s.pendingSwitchValues == ["finished": false])
+        s.syncSwitches(needed: true, finished: false, now: Self.now + 2_000)
+        #expect(s.pendingSwitchValues.isEmpty)
+    }
+
     @Test func aNonceIsDroppedOnceItsResultHasBeenShownLongEnough() {
         var s = NotchSession()
         s.record(Self.act("n", "allow"))
@@ -176,6 +192,13 @@ import Testing
         let l = noteLayout(Self.note(.approval, ["allow", "deny", "open", "later"]))
         #expect(l.buttons.map(\.label) == ["Allow once", "Deny", "Open", "Later"])
         #expect(l.buttons.filter(\.primary).map(\.kind) == ["allow"])
+    }
+
+    @Test func approvalAndQuestionTextScrollsInFullOtherKindsDoNot() {
+        for k in [NotchKind.approval, .question] { #expect(noteLayout(Self.note(k, ["open", "later"])).scrollsBody) }
+        for k in [NotchKind.other, .finished, .finishedHandoff] { #expect(!noteLayout(Self.note(k, ["open", "later"])).scrollsBody) }
+        #expect(!noteLayout(Self.note(.approval, ["open", "later"], detail: "")).scrollsBody)
+        #expect(NotchNoteLayout.bodyMaxHeight == 140)
     }
 
     @Test func aClippedApprovalNeverOffersAllow() {

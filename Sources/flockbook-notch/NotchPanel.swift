@@ -214,11 +214,8 @@ final class NotchController: NSObject {
         for r in state?.glance?.ready ?? [] where session.isBusy(noteId: r.id, state: state, now: now) { busy.insert(r.id) }
         if model.busy != busy { model.busy = busy }
 
-        if let g = state?.glance {
-            for (alert, value) in model.pendingSwitch where (alert == "needed" ? g.alerts.needed : g.alerts.finished) == value {
-                model.pendingSwitch[alert] = nil
-            }
-        }
+        session.syncSwitches(needed: state?.glance?.alerts.needed, finished: state?.glance?.alerts.finished, now: now)
+        if model.pendingSwitch != session.pendingSwitchValues { model.pendingSwitch = session.pendingSwitchValues }
         let problem = (flagOn && state.map { now - $0.at <= NotchTiming.staleAfterMs } == true) ? state?.problem : nil
         if model.problem != problem { model.problem = problem }
         if model.display != display { model.display = display }
@@ -442,7 +439,8 @@ final class NotchController: NSObject {
         let now = nowMs()
         do {
             try store.append(makeSwitchAction(alert: alert, on: on, generation: s.generation, now: now), now: now)
-            model.pendingSwitch[alert] = on
+            session.setPendingSwitch(alert: alert, on: on, now: now)
+            model.pendingSwitch = session.pendingSwitchValues
         } catch {
             notchLog("switch \(alert) not sent: \(error)")
         }

@@ -191,12 +191,25 @@ private struct NoteView: View {
                 Text(note.where).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
             }
             if !layout.body.isEmpty {
-                Text(layout.body)
+                let text = Text(layout.body)
                     .font(note.kind == .approval ? .system(size: 12, design: .monospaced) : .system(size: 12))
                     .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(5)
                     .textSelection(.disabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if layout.scrollsBody {
+                    // An approval or question shows in full: short text keeps its own height, long text scrolls in a
+                    // box capped like the in-app card (never a command cut to a few lines under an Allow button).
+                    ViewThatFits(in: .vertical) {
+                        text.fixedSize(horizontal: false, vertical: true)
+                        ScrollView(.vertical, showsIndicators: true) {
+                            text.fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(height: NotchNoteLayout.bodyMaxHeight)
+                    }
+                    .frame(maxHeight: NotchNoteLayout.bodyMaxHeight)
+                } else {
+                    text.lineLimit(5)
+                }
             }
             if let hint = layout.hintLine {
                 Text(hint).font(.system(size: 11)).foregroundStyle(Palette.needs).lineLimit(2)

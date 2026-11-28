@@ -33,7 +33,26 @@ public struct NotchSession: Sendable {
     private var resultSeenAt: [String: Int64] = [:]
     private var noAnswerSince: [String: Int64] = [:]
 
+    /// A glance switch click whose state never confirms (a takeover, an old state) shows its new value only this long.
+    public static let switchRevertMs: Int64 = 5_000
+
+    private var pendingSwitches: [String: (on: Bool, at: Int64)] = [:]
+    /// alert (`needed` / `finished`) → the value just clicked, until the state confirms it or it expires.
+    public var pendingSwitchValues: [String: Bool] { pendingSwitches.mapValues(\.on) }
+
     public init() {}
+
+    public mutating func setPendingSwitch(alert: String, on: Bool, now: Int64) {
+        pendingSwitches[alert] = (on, now)
+    }
+
+    /// Drops a pending value once the state shows it, or after `switchRevertMs`; nil = the state has no glance.
+    public mutating func syncSwitches(needed: Bool?, finished: Bool?, now: Int64) {
+        for (alert, p) in pendingSwitches {
+            let shown = alert == "needed" ? needed : finished
+            if shown == p.on || now - p.at >= Self.switchRevertMs { pendingSwitches[alert] = nil }
+        }
+    }
 
     /// Records a sent action. Returns true when it is tracked for a confirmation.
     @discardableResult
