@@ -36,7 +36,9 @@ Non-goals
 
 Anti-goals (a failure even if it "works")
 - A key typed into a terminal the owner did not see on the note (wrong tab, changed prompt, stale note).
-- Any local program able to approve something by writing a file.
+- Any program that could not already type into a terminal gaining a way to approve something (other users, other
+  machines, a web page). Same-user programs can already press keys with `hc keys`; the owner accepted that level
+  2026-11-29 ("one click is enough"). See section 13 R1.
 - Two banners for one event (macOS banner + notch note), or a notch that steals focus from the app being typed in.
 - A notch that looks bolted on: jitter, wrong corner radius, a gap under the notch, flashing on every refresh.
 
@@ -230,4 +232,53 @@ Four switches (owner approved 2026-11-29):
 ## 12. Left to the builder
 
 Exact Swift view structure and animation curves (match the mockups); the bundle script; where `cnotify` lives and
-how it gains `notch`; how the mod finds "Herdr in front on that tab"; weekly-limits source (usage.js); log format.
+how it gains `notch`; weekly-limits source (usage.js); log format.
+
+## 13. Revisions after the Codex plan review (2026-11-29; these override the sections above where they differ)
+
+- R1 Trust level (owner decision 2026-11-29: one click in the notch is enough). A same-user program could forge an
+  action, but it can already press keys with `hc keys <t> <keys…>` / `hc send` (verified). Everything below still
+  makes one observed click authorise at most one action on the exact request shown.
+- R2 Volatile ids and generations: note ids, their bindings and the remembered prompts live only in the elected
+  writer's module memory (a Map in notch.js), never in `shared()` (it persists across reloads). Each time a copy
+  takes the writer claim, and on each off→on of the master switch, it draws a fresh random `generation`, written in
+  `state.json`; an action must carry it, and any other generation is ignored.
+- R3 Exclusive execution: one tick in flight per copy; ownership (`claim.token === mine` and not expired) is
+  re-checked after every awaited read and right before each helper call or state write, as ai.js does; the master
+  switch and the action's age are re-checked at dispatch.
+- R4 Immutable binding: an id is bound to { generation, machine-qualified address, the agent's session id, request
+  id, kind, the actions offered }; re-enter also binds conversation path + prompt. Any change makes a new id and drops
+  the old one. At dispatch the session id and request id read fresh must equal the bound ones.
+- R5 Once per action: every action nonce runs at most once per generation (all kinds, copy/open/switch included).
+  Results are keyed by nonce and kept 10 s in `state.json` (`results`), so "Sent" shows even after the card left.
+- R6 Supported cards: approval (not `answered`) → Allow once / Deny; a question card with one question, `unread` 0,
+  no `blocked`, single-select → its choices + "Type an answer…"; anything else (multi-select, several questions,
+  unread > 0, blocked, a plan, an unknown kind) → Open and Later only, with the line "Answer this one in Herdr".
+  Test fixtures come from herdr-app/docs/protocol.md `card` examples.
+- R7 Finished events: a completion is the agent's status turning to `done` (tracked per address in writer memory,
+  with its time). Notes: `finishedHandoff` with a hand-off, `finished` otherwise (only while the finished alert is
+  on); expiry 10 min after the completion, never re-issued for the same completion. Glance "Ready to continue" rows
+  come from `finished()` whatever the alert switch says, and carry their own ids.
+- R8 Liveness: `state.json` is rewritten when it changes AND at least every 3 s, so a standing approval stays live;
+  the app treats > 10 s as gone. The app's heartbeat says whether it is presenting (`presenting`: a notch screen or
+  the floating pill allowed, notes on). Banner hand-over needs all of: master on, heartbeat < 15 s with
+  `presenting: true`, `state.json` < 10 s, and a needed/finished ping of a session running in Herdr. Review-completion
+  banners and VS Code sessions are never suppressed.
+- R9 Folder, fail closed: the mod inspects the folder (a directory, not a symlink, owner = user, mode 700) every 10 s
+  and right before each key-sending dispatch; on failure it neither writes nor reads, and Settings → Notch shows
+  "Notch folder is not private: notes and actions are off". The folder's mode is the boundary; files inside may carry
+  the umask's mode.
+- R10 Front tab: the top view records `{ address, at }` only while its window is active (an inactive window never
+  overwrites); "front" = a record < 2 s old. `address` = the agent Flockbook's chat shows, else `focused().terminal`.
+  The timer passes its spawned `cx` to the tick (Copy and re-enter need it).
+- R11 Switches: the mod reads `~/.claude/notify-notch` every tick, so `cnotify notch off` acts within 1 s; on → off
+  writes one final state with `settings.notes = false` and stops. The app watches the parent folders (the files may
+  not exist yet) plus a 2 s poll fallback.
+- R12 Hover: the glance opens only from the idle/counts shape or ⌥Space; hovering a shown note never swaps it. While
+  the pointer is on a note's buttons or its text field has focus, that note is pinned: it stays even if a newer one
+  arrives, until it leaves the state, the owner acts, or Esc. A draft belongs to its note id and goes with it.
+- R13 Rollback: the hand-over installer has `--restore` (puts the `*.pre-notch` backups back only if each file still
+  equals what the installer wrote; otherwise prints the diff and refuses). Deploy output is read for errors, not
+  trusted on its exit code.
+- R14 Time: epoch milliseconds on the wire; usage resets (seconds) ×1000; an `at` more than 2 s in the future is
+  rejected.
