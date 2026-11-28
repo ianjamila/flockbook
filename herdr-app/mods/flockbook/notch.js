@@ -28,6 +28,8 @@ export const RESULT_MS = 10_000;          // an action's result stays in the sta
 export const SPENT_MS = 60_000;           // a request answered through a note stays spent this long; a nonce is remembered this long
 const DONE_KEEP_MS = 24 * 60 * 60_000;    // a completion time nobody shows any more is dropped after a day
 const DETAIL_MAX = 2000;
+// An option label longer than this is not offered as a choice: the note draws the label on the note's width and clips the rest.
+export const LABEL_MAX = 80;
 const OPEN_LATER = ["open", "later"];
 
 // 16 random bytes, base64url (R2, R28).
@@ -56,7 +58,7 @@ export function noteFor(card, path, askLine) {
   }
   const qs = card.question?.questions ?? [];
   const labels = (qs[0]?.options ?? []).map((o) => String(o?.label ?? ""));
-  if (detailCut(card)) return plain(HINT_TERMINAL);   // the shown question text was cut: never a key into what the user could not read (R16)
+  if (detailCut(card) || labels.some((l) => l.length > LABEL_MAX)) return plain(HINT_TERMINAL);   // the shown question text was cut, or a choice label too long to show whole: never a key into what the user could not read (R16)
   if (!path || !card.request || qs.length !== 1 || qs[0].multi || card.unread > 0 || card.blocked) return plain(HINT_HERDR);
   if (labels.some((l) => l === "")) return plain(HINT_HERDR);   // an empty label would shift the shown index against the option sent
   const choices = labels;

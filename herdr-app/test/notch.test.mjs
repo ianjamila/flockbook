@@ -104,6 +104,18 @@ test("a question whose text was cut is Open/Later: no choose, no type", () => {
   assert.deepEqual([n.actions, n.choices, n.hint], [["open", "later"], [], "Read it in the terminal"]);
 });
 
+// A choice button is drawn on the note, which clips what does not fit: an option label over LABEL_MAX is a choice the user could only partly read.
+const withLabel = (label) => { const q0 = C.singleQuestion.question.questions[0]; return { ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...q0, options: [...q0.options, { label }] }] } }; };
+test("a question with an option label over 80 characters is Open/Later with the terminal hint; exactly 80 keeps the choices", () => {
+  const ok = noteFor(withLabel("l".repeat(80)), "/log/a.jsonl", "x");
+  assert.ok(ok.actions.includes("choose"));
+  assert.equal(ok.choices.length, C.singleQuestion.question.questions[0].options.length + 1);
+  const n = noteFor(withLabel("l".repeat(81)), "/log/a.jsonl", "x");
+  assert.deepEqual([n.actions, n.choices, n.hint], [["open", "later"], [], "Read it in the terminal"]);
+  const note = build(input({ needs: [needRow("t1", withLabel("l".repeat(81)))] }), mem0()).state.notes[0];
+  assert.deepEqual([note.actions, note.choices, note.hint], [["open", "later"], [], "Read it in the terminal"]);
+});
+
 test("a needing tab without a card gets an other note with its ask line (R17)", () => {
   for (const card of [C.noCard, null, undefined]) {
     const { state } = build(input({ needs: [needRow("t1", card, { askLine: "Merge #12 · round 2" })] }), mem0());
@@ -1094,6 +1106,15 @@ test("a card that grew past the detail limit after the note was drawn: Allow is 
   post(w, clickOn(w, note, "allow"));
   await fireWith(a, w, 2000, cx);
   assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.mem.results.size > 0, true);
+});
+
+test("a question whose option label grew past 80 characters after the note was drawn: choose is refused at click time", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  w.cards.t1 = withLabel("l".repeat(81));
+  post(w, clickOn(w, note, "choose", { choice: 0 }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "answer").length, 0);
   assert.equal(a.state.mem.results.size > 0, true);
 });
 

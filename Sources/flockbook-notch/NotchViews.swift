@@ -221,7 +221,10 @@ private struct NoteView: View {
                             model.onSend(b.kind, note.id, b.choice, nil)
                         } label: {
                             HStack(spacing: 5) {
+                                // A long label wraps inside the note instead of running past its edge (the Shell clips what overflows).
                                 Text(b.label)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
                                 if let sc = b.shortcut { Text(sc).font(.system(size: 10)).opacity(0.6) }
                             }
                         }
@@ -379,21 +382,25 @@ private struct FlowLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let arranged = arrange(width: bounds.width, subviews: subviews)
         for (i, origin) in arranged.origins.enumerated() {
-            subviews[i].place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+            subviews[i].place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: ProposedViewSize(arranged.sizes[i]))
         }
     }
 
-    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
+    /// A subview wider than the row is asked again at the row's width, so its text wraps rather than overflows.
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint], sizes: [CGSize]) {
         var origins: [CGPoint] = []
+        var sizes: [CGSize] = []
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
         for s in subviews {
-            let size = s.sizeThatFits(.unspecified)
+            var size = s.sizeThatFits(.unspecified)
+            if width.isFinite && size.width > width { size = s.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            sizes.append(size)
             if x > 0 && x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
             origins.append(CGPoint(x: x, y: y))
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
             maxX = max(maxX, x - spacing)
         }
-        return (CGSize(width: maxX, height: y + rowHeight), origins)
+        return (CGSize(width: maxX, height: y + rowHeight), origins, sizes)
     }
 }
