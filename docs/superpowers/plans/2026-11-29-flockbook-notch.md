@@ -8,17 +8,18 @@
 
 **Tech Stack:** Herdr mod JS (gpui-kit, node test runner with `test/stub`), Swift 6.2 / SwiftUI + AppKit, macOS 15, swift-testing, zsh, launchd.
 
-**Spec:** `docs/superpowers/specs/2026-11-29-flockbook-notch-design.md` (approved 2026-11-29; **section 13 R1–R14 override earlier sections**). Mockups: https://claude.ai/artifact/LusEZ8sEg1kx1xpDJXHQgk
+**Spec:** `docs/superpowers/specs/2026-11-29-flockbook-notch-design.md` (approved 2026-11-29; **sections 13–14, R1–R28, override earlier sections**). Mockups: https://claude.ai/artifact/LusEZ8sEg1kx1xpDJXHQgk
 
 ## Global Constraints
 
 - Folder `${appHome()}/flockbook/notch` (= `~/.config/herdr-app/flockbook/notch`), mode 700, created by the app only; the mod fails closed when it is not a 700 directory owned by the user (R9).
 - Files: `state.json` (mod → app, `"v": 1`), `actions.json` and `heartbeat.json` (app → mod; the app is their only writer).
-- Writer claim key `flockbook.notch.busy` = `{ at, token }`, expiry **5 s**, renewed each tick; timer **1000 ms**; one tick in flight per copy; ownership re-checked after every await and right before each helper call / write (R3).
-- Ids, bindings, prompts, processed nonces: module memory of the writer only, never `shared()` (R2). `generation` and note ids: 16 random bytes, base64url, `globalThis.crypto.getRandomValues`.
-- An action runs only if: `generation` matches, `now - 30 000 ≤ at ≤ now + 2000`, nonce unseen this generation, master switch on, folder private, and (key kinds `allow deny choose type reenter`) the id is still bound and its session id + request id (re-enter: path + prompt) read fresh are unchanged. Key kinds consume the id.
-- Timings: `state.json` rewritten on change and at least every **3 s**; app: stale after **10 s**, heartbeat every **5 s**, finished auto-hide **8 s**, hover-in **250 ms** / out **400 ms**, 2 s poll fallback; finished notes expire **10 min** after the completion; results kept **10 s**; hand-over needs heartbeat **< 15 s** with `presenting: true` and `state.json` **< 10 s**; front-tab record valid **2 s**; folder check every **10 s**.
-- Master switch `~/.claude/notify-notch` (absent = on), read every tick. Sub-switches in `config.json`: `notch_counts`, `notch_glance`, `notch_floating`, `"on" | "off"`, default `"on"`.
+- Writer claim key `flockbook.notch.busy` = `{ at, token }`, renewed every **2 s**, expiry **6 s**; timer **1000 ms**. The timer handler renews the claim and reads the master flag FIRST, even while slow work runs (R18); re-claiming one's own token keeps the generation. Card reads: background, one in flight per address; each action: its own task. Ownership re-checked after every await and right before each helper call / write (R3, R19).
+- `setShared` redraws every mod and persists: write shared keys only on change (claim every 2 s is the only periodic one) (R21).
+- Ids, bindings, prompts, processed nonces: module memory of the writer only, never `shared()` (R2). `generation` and note ids: 16 random bytes, base64url, from the kit's `crypto` module (`randomBytes`), proven under `herdr-app check` (R28).
+- An action runs only if: `generation` matches, `now - 30 000 ≤ at ≤ now + 2000`, nonce unseen this generation, master switch on, folder private, and (key kinds `allow deny choose type reenter`) the id is still bound and its log path (`sidecar.feed` → `seen.path`) + request id (re-enter: path + prompt) read fresh are unchanged (R15). Key kinds consume the id.
+- Timings: `state.json` rewritten on change and at least every **3 s**; app: stale after **10 s**, heartbeat every **5 s**, finished auto-hide **8 s**, hover-in **250 ms** / out **400 ms**, 2 s poll fallback, "No answer: check the tab" after **30 s** without a result (R26); finished notes expire **10 min** after the completion; results kept **10 s**; hand-over needs heartbeat **< 15 s** with `presenting: true`, `state.json` **< 10 s** and the terminal in `noteTerminals` (R27); front record written from the top view's timer when changed or **> 1 s** old, valid **2 s**; folder check every **10 s**.
+- Master switch `~/.claude/notify-notch` (absent = on), read at the start of every timer firing (R18). Focus / Do Not Disturb is NOT followed (R25). Sub-switches in `config.json`: `notch_counts`, `notch_glance`, `notch_floating`, `"on" | "off"`, default `"on"`.
 - macOS only (`notch.js` is a no-op elsewhere). Every key goes through `flockbook-modfeed` (`sidecar.approve`, `sidecar.answer`, `sidecar.reenter`); the notch never types.
 - Time on the wire: epoch milliseconds (usage resets are seconds: ×1000).
 - Live mod = repo except `overview.js` (another session's 4e03a12): deploy with `node ~/claude-notes/herdr/scratch/plus-s15/deploy.mjs <suffix>`, never `--force`, read its output for errors. Live tests on THROWAWAY tabs only.
@@ -28,7 +29,7 @@
 
 1. **The mod reloads (or another copy takes over) with an unprocessed click in the inbox** → nothing is sent: the click carries the old generation (Task 5 test `takeover keeps shared, state and inbox, sends nothing`).
 2. **A writer stalls inside a slow remote read while another copy takes over** → at most one helper call and no stale state write (Task 4 test `paused writer A, takeover by B, A resumes`).
-3. **Same approval text in a new conversation on the same tab** between two reads → the old note's click sends nothing (Task 5 test `same request id, new session: Not sent`).
+3. **Same approval text in a new conversation on the same tab** between two reads → the old note's click sends nothing (Task 5 test `same request id, new log path: Not sent`). **A clipped approval** (command too long for the screen) never offers Allow (Task 2 test `clipped approval is Open/Later`).
 4. **A double click on Allow, or one Copy read twice** → one helper call, one clipboard write (Task 5 tests `double click sends once`, `one copy read twice copies once`).
 5. **Herdr open but idle for a minute with an approval standing; app alive but the writer gone; lid closed with floating off** → the note stays live in the first case; in the other two the notch shows nothing and banners come back (Task 1 `staleStateShowsNothing`, Task 4 `unchanged state still refreshes every 3 s`, Task 7 hand-over cases).
 
@@ -42,7 +43,7 @@
 | `Tests/HerdrKitTests/NotchModelTests.swift` (new) | Its unit tests. |
 | `Sources/flockbook-notch/` (new target) | `main.swift`, `NotchPanel.swift` (NSPanel, geometry, hover, hotkey), `NotchViews.swift` (SwiftUI states), `NotchFiles.swift` (folder, watch, actions, heartbeat). |
 | `scripts/notch-install.sh` (new) | Build, wrap `~/Applications/Flockbook Notch.app`, ad-hoc sign, LaunchAgent `dev.flockbook.notch`; `--remove`. |
-| `herdr-app/mods/flockbook/notch.js` (new) | Writer memory (generation, ids, nonces, completions), `buildState`, `notchTick`, folder check, `runActions`. |
+| `herdr-app/mods/flockbook/notch.js` (new) | Writer memory (generation, ids, nonces, completions), `buildState`, `notchTimer`, `noteFront`, folder check, `startActions` / `runAction` / `guarded`. |
 | `herdr-app/mods/flockbook/alerts.js` | `notchOn` / `setNotch` / `readNotchFlag`. |
 | `herdr-app/mods/flockbook/config.js` | `notch_counts`, `notch_glance`, `notch_floating`. |
 | `herdr-app/mods/flockbook/settings.js` | "NOTCH" part in Alerts with four switches + the not-private line. |
@@ -57,10 +58,10 @@
 **Files:** Create `Sources/HerdrKit/NotchModel.swift`; Test `Tests/HerdrKitTests/NotchModelTests.swift`.
 
 **Interfaces — Produces:**
-- `struct NotchState: Decodable, Equatable` = spec 5.2 plus `generation: String`, `results: [String: String]` (nonce → text), `problem: String?`; unknown keys ignored; `v != 1` throws.
+- `struct NotchState: Decodable, Equatable` = spec 5.2 plus `generation: String`, `results: [String: String]` (nonce → text), `noteTerminals: [String]`, `problem: String?`; unknown keys ignored; `v != 1` throws.
 - `struct NotchNote: Decodable, Equatable, Identifiable` (`id, kind: NotchKind, title, where, detail, actions: [String]` (subset of `allow deny choose type reenter copy open later`), `choices: [String], hint: String?, createdAt: Int64`); `enum NotchKind: String { approval, question, other, finished, finishedHandoff }`.
 - `enum NotchDisplay: Equatable { case hidden, counts(NotchCounts), note(NotchNote, more: Int), confirmation(String), glance(NotchGlance) }`.
-- `struct NotchInputs { state: NotchState?; now: Int64; hasNotch: Bool; hoverIdle: Bool; glanceKey: Bool; dismissed: Set<String>; shownSince: [String: Int64]; pinned: String?; myNonces: Set<String>; flagOn: Bool }`.
+- `struct NotchInputs { state: NotchState?; now: Int64; hasNotch: Bool; hoverIdle: Bool; glanceKey: Bool; dismissed: Set<String>; shownSince: [String: Int64]; pinned: String?; myNonces: [String: Int64] /* nonce → sent at */; flagOn: Bool }`.
 - `func notchDisplay(_ i: NotchInputs) -> NotchDisplay`.
 - `struct NotchAction: Codable, Equatable { nonce, generation, noteId, kind: String; choice: Int?; text: String?; at: Int64 }`; `func appendAction(_ a: NotchAction, to json: Data?, now: Int64) -> Data` (drops entries older than 30 000 ms; writes `{"v":1,"actions":[…]}`).
 - `struct NotchHeartbeat: Codable { pid: Int32; at: Int64; presenting: Bool }`.
@@ -74,6 +75,7 @@
   - `finishedAutoHidesAfter8s` (finished kinds only; an approval shown 60 s stays).
   - `pinnedNoteStaysWhenNewerArrives`: `pinned` = id of a finished note, an approval arrives → still the pinned note; pinned id gone from state → normal rule.
   - `confirmationFromMyNonce`: `results[n] = "Sent"` with `n ∈ myNonces` → `.confirmation("Sent")` even with no notes; `n ∉ myNonces` → ignored.
+  - `unansweredNonceShowsNoAnswer`: `myNonces[n]` = now − 30 001 and no `results[n]` → `.confirmation("No answer: check the tab")`; at now − 29 000 → not yet.
   - `glanceOnlyFromIdleOrKey`: `hoverIdle` with no note + glance on → `.glance`; a note showing + `hoverIdle` false → `.note`; `glanceKey` → `.glance` even over a note; glance off → never.
   - `countsOnlyWhenIdleAndAllowed`.
   - `appendActionPrunesOld` (entry at now − 30 001 dropped; output decodes).
@@ -89,16 +91,19 @@
 **Files:** Create `herdr-app/mods/flockbook/notch.js`, `herdr-app/test/fixtures/cards.mjs`; Test `herdr-app/test/notch.test.mjs`.
 
 **Interfaces:**
-- Consumes: `needing()`, `finished()`, `sessionTitle(a)`, `machineOf(address)` (state.js); `alertOn(kind)` (alerts.js); card lines from `sidecar.card(address)` → `r.lines.find(l => l.type === "card")` = `{ kind?: "approval"|"question", request, title?, command?, tool?, answered?, question?: { questions: [...], delivery }, unread?, blocked? }`.
+- Consumes: `needing()`, `finished()`, `sessionTitle(a)`, `machineOf(address)` (state.js); `alertOn(kind)` (alerts.js); card lines from `sidecar.card(address)` → `r.lines.find(l => l.type === "card")` = `{ kind?: "approval"|"question", request, title?, command?, tool?, answered?, question?: { questions: [...], delivery }, unread?, blocked? }`; the log path from `readHandoff(address).seen.path` (handoff-read.js, which reads `sidecar.feed`); the ask line Needs you already shows for a tab without a card (needs.js / asks.js); `CLIPPED_TITLE` text copied from herdr-core `approval.rs:296` into notch.js.
 - Produces:
-  - `export function newToken(): string` (16 bytes base64url).
-  - `export function freshMemory(): Memory` — `{ generation: newToken(), ids: Map<id, Binding>, nonces: Set<string>, results: Map<nonce, { text, at }>, completions: Map<address, { at, session }>, lastStatus: Map<address, string> }`; `Binding = { kind, address, session, request?, path?, prompt?, file?, actions: string[], createdAt, expiresAt? }`.
-  - `export function noteFor(card): { kind, actions, choices, hint }` — R6 mapping; hint text `"Answer this one in Herdr"` for `other`.
-  - `export function buildState(input, mem, now): object` — pure apart from updating `mem`. `input = { needs: [{ address, session, title, where, card }], done: [{ address, session, status, title, where, handoff: { prompt, path, file } | null }], ready: [{ address, session, title, where, handoff }], working: [...], idleNoHandoff, alerts: { needed, finished }, settings: { notes, counts, glance, floating }, limits: { week, resetsAt } | null, front: string | null }`. Reuses an id only when every R4 binding field is equal; else issues a new one and drops the old. Records completions on a status change to `done` (R7). Skips a note whose address is `front` (counts unchanged). Never puts `prompt` in the output.
+  - `export function newToken(): string` (16 bytes from the kit's `crypto.randomBytes`, base64url).
+  - `export function freshMemory(statuses): Memory` — `{ generation: newToken(), ids: Map<id, Binding>, nonces: Set<string>, results: Map<nonce, { text, at }>, lastStatus: Map<address, string> }` with `lastStatus` seeded from `statuses` silently (R23); `Binding = { kind, address, path, request?, prompt?, file?, actions: string[], createdAt, expiresAt? }`. Completion times live in `shared(KEY_NOTCH_DONE = "flockbook.notch.done")` = `{ [address]: at }`, written only on change.
+  - `export function noteFor(card, path, askLine): { kind, actions, choices, hint }` — R6 + R15–R17: no `path` → Open/Later; approval with `title === CLIPPED_TITLE`, empty `command` or a command ending in "…" → Open/Later, hint "Read it in the terminal"; no card (`{type:"card"}`) → `other` with `askLine` as detail, Open/Later; other unsupported → hint "Answer this one in Herdr".
+  - `export function buildState(input, mem, done, now): { state, done }` — pure apart from updating `mem`; `done` = the completion map, returned changed or the same object. `input = { needs: [{ address, path, title, where, card, askLine }], agents: [{ address, path, status, title, where, handoff: { prompt, path, file } | null }], ready: [{ address, path, title, where, handoff }], working: [...], idleNoHandoff, alerts: { needed, finished }, settings: { notes, counts, glance, floating }, limits: { week, resetsAt } | null, front: string | null }`. Reuses an id only when every R4/R15 binding field is equal; else issues a new one and drops the old. A completion = status changes to `done` against `lastStatus` (R7, R23). Skips a note whose address is `front` (counts unchanged). Output carries `noteTerminals` (addresses with a shown note) and never `prompt`.
 - [ ] **Step 1: Write the failing tests:**
   - `five blocked tabs: five ids, oldest first`; `same card keeps its id across ticks`.
   - `a card that left drops its note`; `a new request on the same tab gets a new id`.
-  - `same request id, new session: new id` (R4).
+  - `same request id, new log path: new id` (R15); `no log path: Open/Later only`.
+  - `clipped approval is Open/Later` (title = CLIPPED_TITLE; empty command; command ending "…").
+  - `a needing tab without a card gets an other note with its ask line` (R17).
+  - `fresh memory seeds statuses: tabs already done make no note`; `takeover keeps a recent completion's note` (completion in `done` map 2 min old → note shown with that `createdAt`); `takeover after expiry: no note` (R23).
   - `card kinds map as R6` — fixtures: approval → `["allow","deny","open","later"]`; `answered: true` → no note; one single-select question → choices + `type`; multi-select, two questions, `unread: 1`, `blocked`, unknown kind → `["open","later"]` + hint.
   - `completion without hand-off makes a finished note only while the finished alert is on` (glance `ready` unaffected).
   - `persistent hand-off is not re-issued after its 10 min expiry`; `a second completion on the same tab is a new note`.
@@ -132,24 +137,28 @@
 
 ### Task 4: writer tick, folder check, liveness, front tab
 
-**Files:** Modify `notch.js`, `top.js:~119-134` (timer + render record); Test `test/notch.test.mjs`.
+**Files:** Modify `notch.js`, `top.js:~119-134` (timer + front record); Test `test/notch.test.mjs`.
 
 **Interfaces:**
-- Consumes: Tasks 2–3; kit `shared`/`setShared`, `exec`, `readTextFile`, `writeTextFile(path, text, expected)`, `focused()`; `currentAgent()` (state.js); `readings`/`rows` (usage.js).
-- Produces: `KEY_NOTCH_BUSY = "flockbook.notch.busy"`, `KEY_NOTCH_FRONT = "flockbook.notch.front"` (`{ address, at }`), `NOTCH_MS = 1000`, `CLAIM_MS = 5000`, `REFRESH_MS = 3000`, `FOLDER_MS = 10_000`; `export async function notchTick(cx, now = Date.now(), deps = defaultDeps)`; `export async function folderPrivate(deps): Promise<boolean>` (`/usr/bin/stat -f "%Su %Lp %HT" <dir>` without `-L`, so a symlink reports itself; pass = owner equals `/usr/bin/id -un` (read once), mode `700`, type `Directory`; anything else, including `Symbolic Link` or a failed exec, = not private); `export function noteFront(cx)` (called from TopView render: writes `{ address, at: now }` only if `cx.window?.is_window_active?.()`; address = `currentAgent()?.address ?? focused()?.terminal ?? null`).
-- Tick: return if a tick is in flight in this copy, not macOS; `readNotchFlag()`; off → if this copy holds the claim and the last write had `notes: true`, write one `settings.notes = false` state, then drop memory and return; take/renew claim (new claim or off→on → `mem = freshMemory()`); folder check (on claim, every 10 s); gather input (cards: `sidecar.card` per `needing()` agent at most once per 3 s per address); re-check `mine()`; `buildState`; write when the text (without `at`) changed or 3 s passed; then `runActions(cx, mem, now)` (Task 5). Timer in top.js: `cx?.timer?.every(NOTCH_MS, (cx) => cx.spawn(async (cx) => { await notchTick(cx); }));`.
+- Consumes: Tasks 2–3; kit `shared`/`setShared`, `exec`, `readTextFile`, `writeTextFile(path, text, expected)`, `focused()`, `window()` (global from "herdr": `.active`); `currentAgent()`, `shownScreen()` (state.js); `readings`/`rows` (usage.js).
+- Produces: `KEY_NOTCH_BUSY = "flockbook.notch.busy"`, `KEY_NOTCH_FRONT = "flockbook.notch.front"` (`{ address, at }`), `NOTCH_MS = 1000`, `RENEW_MS = 2000`, `CLAIM_MS = 6000`, `REFRESH_MS = 3000`, `FOLDER_MS = 10_000`, `CARD_MS = 3000`; `export async function notchTimer(cx, now = Date.now(), deps = defaultDeps)` (the timer's handler); `export async function folderPrivate(deps): Promise<boolean>` (`/usr/bin/stat -f "%Su %Lp %HT" <dir>` without `-L`, so a symlink reports itself; pass = owner equals `/usr/bin/id -un` (read once), mode `700`, type `Directory`; anything else, including `Symbolic Link` or a failed exec, = not private); `export function noteFront(now)` (from each top view's 1 s timer: only if `window()?.active`; address = the agent of the visible Flockbook chat (`shownScreen() === "chat"` → `currentAgent()?.address`), else `focused()?.terminal ?? null`; `setShared` only when the address changed or the record is over 1 s old).
+- Timer handler, in this order and never awaiting slow work: (1) not macOS → return; (2) `readNotchFlag()` (tiny local file); (3) renew/take the claim when due (every 2 s; own token → same generation; new claim, off→on, or a folder trust failure → `mem = freshMemory(statuses)`, R20); (4) off → if this copy holds the claim and the last write had `notes: true`, write one `settings.notes = false` state (folder-checked), drop memory, return; (5) folder check when due (claim time, every 10 s); (6) start background card reads for `needing()` agents with none in flight and none in the last 3 s (each re-checks `mine()` on return before touching the cache); (7) `buildState` from the caches; write when the text without `at` changed or 3 s passed (re-check `mine()` right before the write); (8) `startActions(cx, mem, now)` (Task 5: each action its own task). Timer in top.js: `cx?.timer?.every(NOTCH_MS, (cx) => { noteFront(Date.now()); cx.spawn(async (cx) => { await notchTimer(cx); }); });`.
 - [ ] **Step 1: Failing tests:**
-  - `one writer across two copies`; `a reload's stale claim frees in 5 s`; `new claim draws a new generation`.
-  - `paused writer A, takeover by B, A resumes` — A's card read is held on a promise; B takes the claim after 5 s; release A → A writes nothing and calls no helper.
-  - `overlapping ticks in one copy run once`.
+  - `one writer across two copies`; `a reload's stale claim frees in 6 s`; `new claim draws a new generation`; `renewing my own claim keeps the generation`.
+  - `paused writer A, takeover by B, A resumes` — A's card read is held on a promise; B takes the claim after 6 s; release A → A writes nothing and calls no helper.
+  - `a 12 s remote card read does not stop renewal or publication` — one remote read held 12 s while a local tab blocks: the claim is renewed, the local approval note is published, the generation never changes.
+  - `off while a remote read is suspended takes effect on the next firing`.
+  - `two card reads for one address never overlap`.
+  - `ten idle firings make at most five shared writes` (R21).
   - `unchanged state still refreshes every 3 s` (no write at +1 s, a write at +3 s with new `at`).
   - `stale write retries next tick` (CAS reject once).
   - `not on Windows`; `no folder yet: nothing written or read`; `folder not private: nothing written or read, problem set` (stat says `755`, then `Symbolic Link`, then another owner).
-  - `master off writes one off state and stops`; `off then on draws a new generation`; `cnotify off acts on the next tick` (flag file changed between ticks).
+  - `master off writes one off state and stops`; `off then on draws a new generation`; `cnotify off acts on the next firing` (flag file changed between firings); `off-state write skipped when the folder is not private`.
+  - `folder private → writable → repaired: new generation, the old inbox entry is ignored` (R20).
   - `sub-switches reach the state`.
-  - `inactive window never overwrites the front record`; `front record older than 2 s is ignored`.
+  - `inactive window never overwrites the front record` (`window().active` false); `front record older than 2 s is ignored`; `front = the chat's agent when the chat shows, else the focused terminal`; `front record not rewritten when unchanged and under 1 s`.
 - [ ] **Step 2:** run → FAIL. **Step 3:** implement. **Step 4:** tests pass; full suite 0 fail; `herdr-app check mods/flockbook` OK.
-- [ ] **Step 5: Commit** `feat(notch): one writer a second, fail-closed folder, live state`.
+- [ ] **Step 5: Commit** `feat(notch): one writer, never stalled, fail-closed folder, live state`.
 
 ---
 
@@ -158,17 +167,19 @@
 **Files:** Modify `notch.js`; Test `test/notch.test.mjs`.
 
 **Interfaces:**
-- Consumes: Task 2 memory; `sidecar.card/approve/answer/reenter`; `answersFor(question, picks, others)`, `untypeable(others, q)`, `UNTYPEABLE`, `HELPER_NOT_SENT`, `helperAskOf`, `STOPPED_ANSWER` (cards.js); `begin`, `reenter(cx, address, started, clip, o)`, `CHANGED`, `COPY_FAILED` (reenter-run.js, `o = { reader: readHandoff, reenterer: sidecar.reenter }`); `readFull(address, file)`; `showAgent(address)`; `setAlert(kind, on)`; `folderPrivate`.
-- Produces: `export async function runActions(cx, mem, now, deps)`; `REQUEST_CHANGED = "Not sent: this request changed. Open the tab."`; results into `mem.results` keyed by nonce: `"Sent"`, `"Prompt copied"`, or the existing "Not sent…"/changed wording.
+- Consumes: Task 2 memory; `sidecar.card/approve/answer/reenter`; `answersFor(question, picks: Map<number, Set<number>>, others: Map<number, string>)`, `untypeable(others, q)`, `UNTYPEABLE`, `HELPER_NOT_SENT`, `helperAskOf`, `STOPPED_ANSWER` (cards.js); `begin`, `reenter(cx, address, started, clip, o)`, `CHANGED`, `COPY_FAILED` (reenter-run.js, `o = { reader: readHandoff, reenterer: guarded(sidecar.reenter) }`); `readFull(address, file)`; `showAgent(address)`; `setAlert(kind, on)`; `folderPrivate`.
+- Produces: `export function startActions(cx, mem, now, deps)` (reads the inbox, starts one task per new action, one in flight per note id) and `export async function runAction(cx, mem, entry, deps)`; `export function guarded(fn, mem, deps)` — wraps a helper call: at call time re-checks ownership, generation, master switch, folder, age; refused → returns a `done` line with `result: "changed"`, keys `none`, and the helper is never called (R19); `REQUEST_CHANGED = "Not sent: this request changed. Open the tab."`; results into `mem.results` keyed by nonce: `"Sent"`, `"Prompt copied"`, or the existing "Not sent…"/changed wording.
 - Kinds: `allow`, `deny`, `choose` (`choice`), `type` (`text`), `reenter`, `copy`, `open`, `later`, `switch` (`text` `needed|finished`, `choice` 0/1). An action whose kind is not in its binding's `actions` is ignored.
-- Order per action: parse (bad file → skip this tick) → generation → age → nonce unseen (mark seen now) → master on → id bound (switch needs none) → kind allowed → for key kinds: `folderPrivate()`, fresh `sidecar.card` / `readHandoff`, compare session + request (path + prompt), re-check `mine()` → consume id → run → result.
+- Order per action: parse (bad file → skip this firing) → generation → age → nonce unseen (mark seen now) → master on → id bound (switch needs none) → kind allowed → for key kinds: fresh `sidecar.card` / `readHandoff` (path + request; re-enter: path + prompt) → consume id → `guarded(helper call)` → result. All helper calls (approve, answer, reenter) go through `guarded`.
 - [ ] **Step 1: Failing tests:**
   - `allow runs approve once` (result `"Sent"` survives the card leaving: next `buildState` still carries `results[nonce]`).
   - `unknown id is ignored`; `wrong generation is ignored`; `takeover keeps shared, state and inbox, sends nothing` (B starts with `shared()` values, `state.json` and the inbox of A left in place).
   - `double click sends once`; `one copy read twice copies once`; `open read twice opens once`.
   - `stale or future at`; `master turned off between click and tick: nothing sent`.
-  - `changed request id: Not sent`; `same request id, new session: Not sent`.
-  - `choose sends that option` (single-select fixture → `answer(addr, req, answersFor(q, {0: Set([1])}, new Map()))`); `choose on an Open-only card is ignored`.
+  - `changed request id: Not sent`; `same request id, new log path: Not sent`.
+  - `takeover while the inner re-enter read is paused: zero reenter calls` (pause `o.reader` inside `reenter()`, let B take the claim, release → `sidecar.reenter` never called, result `CHANGED`-style refusal).
+  - `a 12 s re-enter keeps claim and generation and writes its result` (with the timer firing meanwhile).
+  - `choose sends that option` (single-select fixture → `answer(addr, req, answersFor(q, new Map([[0, new Set([1])]]), new Map()))`); `choose on an Open-only card is ignored`; `allow on a clipped approval's id is refused`.
   - `type sends the text`; `untypeable text: not sent, UNTYPEABLE`.
   - `reenter refuses a changed prompt` / `a changed path` → no `sidecar.reenter`, `CHANGED`.
   - `copy writes the bound prompt` (full via `readFull` when `file`), `"Prompt copied"`, id kept; `copy failure → COPY_FAILED`.
@@ -187,9 +198,9 @@
 **Interfaces — Consumes:** Task 1. **Produces:** the running app, `actions.json`, `heartbeat.json` (`NotchHeartbeat`).
 
 - [ ] **Step 1: `NotchFiles`**: create the folder 0700 (refuse + log on symlink / other owner / looser mode, then show nothing); watch the folder and `~/.claude/` with `DispatchSource` (re-arm on rename/delete) plus a 2 s poll; heartbeat every 5 s with `presenting` = (notch screen present or floating on) and notes on and state fresh; actions: read current, `appendAction`, write temp + `rename`, mode 0600; nonce 16 random bytes hex; remember own nonces (for confirmations) 15 s.
-- [ ] **Step 2: `NotchPanel`**: `NSPanel(styleMask: [.borderless, .nonactivatingPanel])`, `level = .statusBar`, `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]`, `hidesOnDeactivate = false`, `becomesKeyOnlyIfNeeded = true`. Notch screen = first `NSScreen` with `safeAreaInsets.top > 0`; width from `auxiliaryTopLeftArea`/`auxiliaryTopRightArea`; none → main-screen pill if floating. Re-place on `didChangeScreenParametersNotification`. Tracking area only on the idle/counts shape sets `hoverIdle` (250 ms in, 400 ms out); a tracking area on note buttons sets `pinned`; ⌥Space (`RegisterEventHotKey`) toggles `glanceKey`; Esc closes glance / unpins / dismisses.
-- [ ] **Step 3: `NotchViews`** (match the mockup boards): counts (blue working, amber needs, green ready); approval (Allow once primary · Deny · Open · Later); question (choices · "Type an answer…" field: the panel becomes key only while it has focus, Enter sends `type`, then `resignKey`; the draft is keyed by note id and dropped when the note goes); `other` (hint line · Open · Later); finishedHandoff (Clear & re-enter ⌘⏎ · Copy prompt · Open tab · Later); confirmation; glance (rows; Re-enter + Copy per ready row; "+ N idle tabs with no hand-off"; two alert toggles → `switch`; weekly limit line); "N more"; `problem` line. Spring animation; Reduce Motion → opacity. Focus: `INFocusStatusCenter` (ask once); focused → counts only; denied/unavailable → ignore Focus.
-- [ ] **Step 4: `scripts/notch-install.sh`**: `swift build -c release --product flockbook-notch`; bundle `~/Applications/Flockbook Notch.app` (Info.plist: `CFBundleIdentifier dev.flockbook.notch`, `LSUIElement` true, `NSFocusStatusUsageDescription` "Flockbook keeps notch notes quiet while a Focus is on."); `codesign -s - --force`; `~/Library/LaunchAgents/dev.flockbook.notch.plist` (RunAtLoad, KeepAlive, log `~/Library/Logs/flockbook-notch.log`); `launchctl bootout` (ignore error) + `bootstrap gui/$UID`. `--remove` = bootout + delete plist + app.
+- [ ] **Step 2: `NotchPanel`**: subclass `final class NotchWindow: NSPanel { override var canBecomeKey: Bool { true } }`, `styleMask: [.borderless, .nonactivatingPanel]`, `level = .statusBar`, `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]`, `hidesOnDeactivate = false`, `becomesKeyOnlyIfNeeded = true`. Notch screen = first `NSScreen` with `safeAreaInsets.top > 0`; width from `auxiliaryTopLeftArea`/`auxiliaryTopRightArea`; none → main-screen pill if floating. Re-place on `didChangeScreenParametersNotification`. Tracking areas (`.activeAlways`, `.mouseEnteredAndExited`): the idle/counts shape sets `hoverIdle` (250 ms in, 400 ms out); note buttons set `pinned`. Keys: ⌘⏎ (Clear & re-enter) and Esc only as local key events while the panel is key — never global; the one global hotkey is the glance (default ⌥Space, read from `notch/hotkey` if present, e.g. `ctrl+opt+space`), via `RegisterEventHotKey`, its OSStatus logged.
+- [ ] **Step 3: `NotchViews`** (match the mockup boards): counts (blue working, amber needs, green ready); approval (Allow once primary · Deny · Open · Later); question (choices · "Type an answer…" field: clicking it makes the panel key, Enter sends `type`, then `resignKey`; the draft is keyed by note id and dropped when the note goes); `other` (hint or ask line · Open · Later); finishedHandoff (Clear & re-enter ⌘⏎ · Copy prompt · Open tab · Later; clicking the note makes the panel key so ⌘⏎ applies to it only); confirmation (incl. "No answer: check the tab"); glance (rows; Re-enter + Copy per ready row; "+ N idle tabs with no hand-off"; two alert toggles → `switch`; weekly limit line); "N more"; `problem` line. Spring animation; Reduce Motion → opacity. No Focus reading (R25).
+- [ ] **Step 4: `scripts/notch-install.sh`**: `swift build -c release --product flockbook-notch`; bundle `~/Applications/Flockbook Notch.app` (Info.plist: `CFBundleIdentifier dev.flockbook.notch`, `LSUIElement` true); `codesign -s - --force`; `~/Library/LaunchAgents/dev.flockbook.notch.plist` (RunAtLoad, KeepAlive, log `~/Library/Logs/flockbook-notch.log`); `launchctl bootout` (ignore error) + `bootstrap gui/$UID`. `--remove` = bootout + delete plist + app.
 - [ ] **Step 5: Verify**: `swift build --product flockbook-notch` clean; `swift test` green; installer run; `launchctl print gui/$UID/dev.flockbook.notch` running; `stat -f %Lp ~/.config/herdr-app/flockbook/notch` → `700`; heartbeat < 6 s old.
 - [ ] **Step 6: Commit** `feat(notch): Flockbook Notch app and installer`.
 
@@ -199,10 +210,10 @@
 
 **Files:** Create `~/claude-notes/herdr/scratch/notch-handover/install.mjs` (+ `test.mjs` beside it).
 
-**Interfaces — Produces:** a patch to `~/.claude/hooks/notify.mjs` `ping()` (~322): for a `needed`/`finished` kind of a session running in Herdr (the hook's existing Herdr detection), skip the banner when `~/.claude/notify-notch` is not `off` AND `heartbeat.json` is < 15 s old with `presenting: true` AND `state.json` `at` is < 10 s old; log `decision: "notch"`. `reviewBanner` and VS Code sessions untouched. `cnotify notch on|off` writes `~/.claude/notify-notch`.
+**Interfaces — Produces:** a patch to Claude Code's notify hook (`notify.mjs` in the user's Claude hooks folder): the ordinary needed/finished caller passes `handover: true` to `ping()` (~322); `reviewBanner` (~381) never does. With `handover`, for a session running in Herdr (`inHerdr()`, ~306), skip the banner only when the notch flag file (`notify-notch`, beside `notify-finished`) is not `off` AND `heartbeat.json` is < 15 s old with `presenting: true` AND `state.json` is < 10 s old AND its `noteTerminals` lists this session's Herdr terminal; otherwise banner as today. Log `decision: "notch"`. `cnotify notch on|off` writes that flag file.
 
-- [ ] **Step 1:** Write `install.mjs` with `--hook <path> --cnotify <path>` (defaults to the real ones), `--dry-run` (prints both unified diffs, writes nothing), backups `*.pre-notch`, idempotent, `--restore` (only when each file still equals the installed version; else prints the diff and refuses).
-- [ ] **Step 2:** `test.mjs` on temp copies: dry run writes nothing; install patches both; second install no-op; `node --check` on the patched hook; restore brings back the originals; restore refuses after an owner edit; the patched `ping` decision under: app alive + presenting + fresh state → skip; writer gone (state 11 s old) → banner; `presenting: false` → banner; review event → banner; VS Code session → banner; heartbeat 16 s → banner.
+- [ ] **Step 1:** Write `install.mjs` with `--hook <path> --cnotify <path>` (defaults to the real ones), `--dry-run` (prints both unified diffs, writes nothing), backups `*.pre-notch`, a manifest of the files it changed, idempotent, `--restore` (restores only the manifest's files, each only when it still equals the installed version; else prints the diff and refuses that file).
+- [ ] **Step 2:** `test.mjs` on temp copies: dry run writes nothing; install patches both; second install no-op; `node --check` on the patched hook; restore brings back the originals; restore refuses a file after an owner edit; failure between the two writes → restore puts back the one changed file; the decision through the REAL callers: ordinary finished ping + app presenting + fresh state + terminal listed → skip; terminal not yet listed (blocked grace) → banner; state 11 s old → banner; `presenting: false` → banner; `reviewBanner → ping` path → banner; VS Code session → banner; heartbeat 16 s → banner.
 - [ ] **Step 3:** Run `node test.mjs` → all pass. Give the owner the two `!` commands (dry run, then install) at task end. Do not run it on the real files.
 
 ---

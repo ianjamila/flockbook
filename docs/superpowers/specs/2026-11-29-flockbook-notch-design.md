@@ -282,3 +282,40 @@ how it gains `notch`; weekly-limits source (usage.js); log format.
   trusted on its exit code.
 - R14 Time: epoch milliseconds on the wire; usage resets (seconds) ×1000; an `at` more than 2 s in the future is
   rejected.
+
+## 14. Revisions after the Codex recheck and the Fable pass (2026-11-29; override sections 1–13 where they differ)
+
+- R15 Request identity: Herdr gives no session id (`AgentInfo` has none; the card has none). The binding uses the
+  conversation log path from `sidecar.feed` (as handoff-read.js reads `seen.path`), read when the id is issued and
+  again right before dispatch; no path → Open/Later only. Identical successive prompts in the same conversation share
+  a request id: the helper's own screen check, its `answered` claim and its per-tab key lock (cards.rs, answered.rs,
+  keylock.rs) give the notch the same guarantee as Flockbook's in-app Allow button today, no less.
+- R16 Clipped approvals: an approval whose `title` is herdr-core's `CLIPPED_TITLE`, whose `command` is empty, or whose
+  command ends with the cap's "…" (`rows::TEXT_CAP` = 20 000) gets Open/Later only ("Read it in the terminal").
+- R17 Every Needs-you tab gets a note: with no helper card (merge / extra-round asks, MCP requests) it is `other`
+  with the ask's line and Open/Later.
+- R18 Slow work never stalls the notch: the timer handler renews the claim and reads the master flag before anything
+  else, even while slow work runs. Re-claiming one's own token keeps the generation. Card reads run per address in
+  the background (one in flight each); each action runs as its own task. State is published from what is cached, so
+  a 12 s remote read or an 18 s Clear & re-enter never stops renewal, publication or the off switch.
+- R19 Last-moment checks for re-enter: the `reenterer` handed to `reenter()` is a guard that re-checks ownership,
+  generation, master switch, folder and age at the moment of the helper call; refused → zero keys and a result.
+- R20 Folder trust failure draws a new generation (every pending entry dies); the off-state write is folder-checked
+  too.
+- R21 Shared writes: the claim is renewed every 2 s with a 6 s expiry; the flag cache and the front record are written
+  only on change (front: or when over 1 s old). `setShared` redraws every mod and is persisted, so no 1 Hz writes.
+- R22 Front tab: recorded from each top view's 1 s timer (not render) using the global `window()?.active`; address =
+  the visible Flockbook view's agent, else `focused()?.terminal`.
+- R23 Finished across takeovers: completion times (non-actionable) are kept in `shared("flockbook.notch.done")`
+  (written on change); a fresh writer seeds `lastStatus` from the current statuses silently, so a reload neither
+  re-pops old finishes nor loses a recent one.
+- R24 Keys in the app: the panel is an `NSPanel` subclass with `canBecomeKey = true`; ⌘⏎ and Esc work only while the
+  panel is key (never global); ⌥Space is the one global hotkey, changeable, and its registration result is logged.
+- R25 Focus / Do Not Disturb: NOT followed. Reading Focus needs Apple's Communication Notifications entitlement, which
+  an ad-hoc signed home build cannot carry. Notes show during Focus; the master switch hides them. (Owner told.)
+- R26 No answer: the app shows "No answer: check the tab" when its own action gets no result within 30 s.
+- R27 Banner hand-over: the ordinary needed/finished caller passes an explicit `handover` flag to `ping()`;
+  `reviewBanner` never does. The banner is dropped only when `state.json` already lists a note for that terminal
+  (state carries `noteTerminals`), so the 10 s blocked grace never leaves a silent gap. Restore puts back only the
+  files the install changed (a manifest), so a half-done install can be undone.
+- R28 Random ids come from the kit's `crypto` module (`randomBytes` / `webcrypto`), proven under `herdr-app check`.
