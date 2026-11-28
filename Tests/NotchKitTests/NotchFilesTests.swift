@@ -1,0 +1,145 @@
+import Foundation
+import Testing
+@testable import NotchKit
+
+@Suite struct NotchFilesTests {
+    static func tempDir() -> URL {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent("notchkit-\(randomHex(6))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    static func mode(_ u: URL) -> Int {
+        var st = stat()
+        lstat(u.path, &st)
+        return Int(st.st_mode & 0o777)
+    }
+
+    static func act(_ n: String, at: Int64) -> NotchAction {
+        NotchAction(nonce: n, generation: "g", noteId: "id", kind: "allow", choice: nil, text: nil, at: at)
+    }
+
+    @Test func ensureCreatesTheFolderMode700EvenUnderALooseUmask() {
+        let folder = Self.tempDir().appendingPathComponent("a/b/notch")
+        let old = umask(0)
+        defer { umask(old) }
+        #expect(NotchFolder.ensure(folder) == .ok)
+        #expect(Self.mode(folder) == 0o700)
+    }
+
+    @Test func aLooseFolderIsRefusedNotFixed() {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        chmod(folder.path, 0o755)
+        guard case .unsafe = NotchFolder.ensure(folder) else { Issue.record("a 755 folder was accepted"); return }
+        #expect(Self.mode(folder) == 0o755)   // never silently tightened: the owner decides
+        chmod(folder.path, 0o770)
+        guard case .unsafe = NotchFolder.inspect(folder) else { Issue.record("a 770 folder was accepted"); return }
+    }
+
+    @Test func aSymlinkedFolderIsRefusedEvenWhenItsTargetIs700() throws {
+        let root = Self.tempDir()
+        let real = root.appendingPathComponent("real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: false)
+        chmod(real.path, 0o700)
+        let link = root.appendingPathComponent("notch")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        guard case .unsafe(let why) = NotchFolder.inspect(link) else { Issue.record("a symlink was accepted"); return }
+        #expect(why.contains("symlink"))
+        // and nothing is written through it
+        #expect(throws: NotchFileError.self) { try NotchStore(folder: link).append(Self.act("n", at: 1), now: 1) }
+        #expect(!FileManager.default.fileExists(atPath: real.appendingPathComponent("actions.json").path))
+    }
+
+    @Test func aFolderOwnedBySomeoneElseIsRefused() {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        guard case .unsafe(let why) = NotchFolder.inspect(folder, uid: getuid() &+ 1) else { Issue.record("other owner accepted"); return }
+        #expect(why.contains("another user"))
+    }
+
+    @Test func aFileInPlaceOfTheFolderIsRefused() throws {
+        let f = Self.tempDir().appendingPathComponent("notch")
+        try Data().write(to: f)
+        guard case .unsafe = NotchFolder.ensure(f) else { Issue.record("a file was accepted"); return }
+    }
+
+    @Test func appendWritesMode600PrunesOldAndLeavesNoTempFile() throws {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        let now: Int64 = 1_764_400_000_000
+        try store.append(Self.act("old", at: now - 31_000), now: now - 31_000)
+        try store.append(Self.act("a", at: now), now: now)
+        try store.append(Self.act("b", at: now + 5), now: now + 5)
+        #expect(Self.mode(store.actionsURL) == 0o600)
+        struct File: Decodable { let v: Int; let actions: [NotchAction] }
+        let f = try JSONDecoder().decode(File.self, from: Data(contentsOf: store.actionsURL))
+        #expect(f.v == 1 && f.actions.map(\.nonce) == ["a", "b"])
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        #expect(left == ["actions.json"])
+    }
+
+    @Test func heartbeatIsWrittenMode600AndDecodes() throws {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        try store.writeHeartbeat(NotchHeartbeat(pid: 42, at: 7, presenting: true))
+        try store.writeHeartbeat(NotchHeartbeat(pid: 42, at: 8, presenting: false))
+        let hb = try JSONDecoder().decode(NotchHeartbeat.self, from: Data(contentsOf: store.heartbeatURL))
+        #expect(hb == NotchHeartbeat(pid: 42, at: 8, presenting: false) && Self.mode(store.heartbeatURL) == 0o600)
+    }
+
+    @Test func readStateDistinguishesMissingInvalidAndGoodAndIgnoresALooseFolder() throws {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        #expect(store.readState() == .missing)
+        try Data("{ half".utf8).write(to: store.stateURL)
+        #expect(store.readState() == .invalid)
+        let good = """
+        {"v":1,"at":5,"generation":"g","settings":{"notes":true,"counts":true,"glance":true,"floating":true},
+         "counts":{"working":1,"needs":0,"ready":0},"notes":[],"glance":null,"results":{},"noteTerminals":[],"problem":null}
+        """
+        try Data(good.utf8).write(to: store.stateURL)
+        guard case .state(let s) = store.readState() else { Issue.record("good state not read"); return }
+        #expect(s.at == 5 && s.counts.working == 1)
+        chmod(folder.path, 0o755)
+        #expect(store.readState() == .missing)   // a folder that is not private shows nothing
+    }
+
+    @Test func masterFlagOnlyOffTurnsItOff() {
+        #expect(notchFlagOn(fileText: nil))
+        #expect(notchFlagOn(fileText: "on\n"))
+        #expect(notchFlagOn(fileText: ""))
+        #expect(!notchFlagOn(fileText: "off\n"))
+        #expect(!notchFlagOn(fileText: " off "))
+    }
+
+    @Test func randomHexIs32DistinctLowercaseHexChars() {
+        let a = randomHex(16), b = randomHex(16)
+        #expect(a.count == 32 && a != b)
+        #expect(a.allSatisfy { "0123456789abcdef".contains($0) })
+        #expect(randomHex(1).count == 2)
+    }
+
+    @Test func heartbeatPresentingNeedsFreshStateNotesOnFlagOnAndAPlace() {
+        let now = NotchModelTests.now
+        func presenting(_ s: NotchState?, flag: Bool = true, notch: Bool = true) -> Bool {
+            heartbeatPresenting(state: s, now: now, flagOn: flag, hasNotch: notch)
+        }
+        let fresh = NotchModelTests.state()
+        #expect(presenting(fresh))
+        #expect(!presenting(nil))
+        #expect(!presenting(fresh, flag: false))
+        #expect(!presenting(NotchModelTests.state(at: now - 10_001)))
+        #expect(presenting(NotchModelTests.state(at: now - 10_000)))
+        let off = NotchSettings(notes: false, counts: true, glance: true, floating: true)
+        #expect(!presenting(NotchModelTests.state(settings: off)))
+        // no notch screen: only while the floating pill is allowed (lid closed with floating off → banners come back)
+        let noFloat = NotchSettings(notes: true, counts: true, glance: true, floating: false)
+        #expect(!presenting(NotchModelTests.state(settings: noFloat), notch: false))
+        #expect(presenting(NotchModelTests.state(settings: noFloat), notch: true))
+        #expect(presenting(fresh, notch: false))
+    }
+}

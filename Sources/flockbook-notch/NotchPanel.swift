@@ -1,0 +1,532 @@
+import AppKit
+import Carbon.HIToolbox
+import NotchKit
+import SwiftUI
+
+// The window, the screen it sits on, the timers and the keys. Thin glue around NotchKit: what shows and what a click
+// sends are decided there.
+
+func notchLog(_ message: String) {
+    let stamp = ISO8601DateFormatter().string(from: Date())
+    FileHandle.standardError.write(Data("\(stamp) \(message)\n".utf8))
+}
+
+func nowMs() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded()) }
+
+/// Borderless, never activates the app, but may become key (the answer field, ⌘⏎ and Esc work only while it is).
+final class NotchWindow: NSPanel {
+    var onCommandReturn: () -> Bool = { false }
+    var onEscape: () -> Void = {}
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+        if isKeyWindow, command, event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter), onCommandReturn() {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == UInt16(kVK_Escape) { onEscape() } else { super.keyDown(with: event) }
+    }
+
+    override func cancelOperation(_ sender: Any?) { onEscape() }
+}
+
+/// Holds the SwiftUI view and tells the controller when the pointer enters or leaves the shape.
+final class NotchContainerView: NSView {
+    var onEnter: () -> Void = {}
+    var onExit: () -> Void = {}
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let a = NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(a)
+        area = a
+    }
+
+    override func mouseEntered(with event: NSEvent) { onEnter() }
+    override func mouseExited(with event: NSEvent) { onExit() }
+}
+
+@MainActor
+final class NotchController: NSObject {
+    private let store: NotchStore
+    private let flagURL: URL
+    private let model = NotchViewModel()
+    private let window: NotchWindow
+    private let container = NotchContainerView()
+
+    private var session = NotchSession()
+    private var state: NotchState?
+    private var flagOn = true
+    private var geometry: NotchGeometry?
+    private var contentSize = CGSize.zero
+
+    private var hoverIdle = false
+    private var hoverSuppressed = false
+    private var glanceKey = false
+    private var glanceKeyUntil: Int64 = 0
+    private var hoverPin: String?
+    private var fieldPin: String?
+    private var tapPin: String?
+    private var hoverTimer: Timer?
+    private var hideWork: DispatchWorkItem?
+
+    private var lastFolderProblem: String?
+    private var lastPresenting: Bool?
+    private var lastHeartbeat: Int64 = 0
+    private var lastPoll: Int64 = 0
+    private var hotkeyText: String?
+    private var hotkeyLoaded = false
+    private var hotkeyRef: EventHotKeyRef?
+    private var watchers: [FileWatcher] = []
+    private var timer: Timer?
+
+    init(folder: URL) {
+        store = NotchStore(folder: folder)
+        flagURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/notify-notch")
+        window = NotchWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init()
+        configureWindow()
+        wireModel()
+    }
+
+    // MARK: start
+
+    func start() {
+        checkFolder()
+        refreshGeometry()
+        readFiles()
+        installHotkey(force: true)
+        watchers = [
+            FileWatcher(url: store.folder) { [weak self] in self?.filesChanged() },
+            FileWatcher(url: flagURL.deletingLastPathComponent()) { [weak self] in self?.filesChanged() },
+        ]
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        timer?.tolerance = 0.1
+        render()
+        beat(force: true)
+    }
+
+    func stop() {
+        let now = nowMs()
+        try? store.writeHeartbeat(NotchHeartbeat(pid: ProcessInfo.processInfo.processIdentifier, at: now, presenting: false))
+    }
+
+    // MARK: files and time
+
+    private func filesChanged() {
+        readFiles()
+        render()
+    }
+
+    @objc private func screensChanged() {
+        refreshGeometry()
+        render()
+        beat(force: true)
+    }
+
+    private func tick() {
+        let now = nowMs()
+        if now - lastPoll >= 2_000 {   // the 2 s fallback: a watcher can miss a rename
+            lastPoll = now
+            checkFolder()
+            readFiles()
+            installHotkey(force: false)
+            for w in watchers { w.rearmIfNeeded() }
+        }
+        render()
+        beat(force: false)
+    }
+
+    private func checkFolder() {
+        switch NotchFolder.ensure(store.folder) {
+        case .ok:
+            if lastFolderProblem != nil { notchLog("notch folder is private again"); lastFolderProblem = nil }
+        case .missing:
+            break
+        case .unsafe(let why):
+            let msg = "REFUSING the notch folder: \(why). Showing nothing and writing nothing until it is fixed."
+            if lastFolderProblem != msg { notchLog(msg); lastFolderProblem = msg }
+        }
+    }
+
+    private func readFiles() {
+        switch store.readState() {
+        case .state(let s): state = s
+        case .missing: state = nil
+        case .invalid: break   // a half-written or foreign file: keep what is shown; it goes stale by itself
+        }
+        let text = try? String(contentsOf: flagURL, encoding: .utf8)
+        flagOn = notchFlagOn(fileText: text)
+    }
+
+    private func beat(force: Bool) {
+        let now = nowMs()
+        let presenting = geometry.map { heartbeatPresenting(state: state, now: now, flagOn: flagOn, hasNotch: $0.hasNotch) } ?? false
+        guard force || now - lastHeartbeat >= 5_000 || presenting != lastPresenting else { return }
+        do {
+            try store.writeHeartbeat(NotchHeartbeat(pid: ProcessInfo.processInfo.processIdentifier, at: now, presenting: presenting))
+            lastHeartbeat = now
+            lastPresenting = presenting
+        } catch {
+            // Without a private folder the mod sees no heartbeat and banners come back; say so once per kind of failure.
+            if lastFolderProblem == nil { notchLog("heartbeat not written: \(error)") }
+            lastHeartbeat = now
+        }
+    }
+
+    // MARK: what to show
+
+    private func render() {
+        let now = nowMs()
+        if glanceKey, now > glanceKeyUntil, !pointerInside { glanceKey = false }
+        // A pin on a note that has left the state goes with it.
+        let ids = Set(state?.notes.map(\.id) ?? [])
+        if let p = hoverPin, !ids.contains(p) { hoverPin = nil }
+        if let p = fieldPin, !ids.contains(p) { fieldPin = nil }
+        if let p = tapPin, !ids.contains(p) { tapPin = nil }
+        session.drafts = model.drafts
+        session.pinned = hoverPin ?? fieldPin ?? tapPin
+        session.sync(state: state, now: now)
+        model.drafts = session.drafts
+
+        let hasNotch = geometry?.hasNotch == true
+        let inputs = session.inputs(state: state, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle && !hoverSuppressed,
+                                    glanceKey: glanceKey, flagOn: flagOn)
+        var display = notchDisplay(inputs)
+        if geometry == nil { display = .hidden }
+        session.didShow(display, now: now)
+
+        // Busy notes (an action sent, no result yet) and the glance's rows ids.
+        var busy = Set<String>()
+        for n in state?.notes ?? [] where session.isBusy(noteId: n.id, state: state, now: now) { busy.insert(n.id) }
+        for r in state?.glance?.ready ?? [] where session.isBusy(noteId: r.id, state: state, now: now) { busy.insert(r.id) }
+        if model.busy != busy { model.busy = busy }
+
+        if let g = state?.glance {
+            for (alert, value) in model.pendingSwitch where (alert == "needed" ? g.alerts.needed : g.alerts.finished) == value {
+                model.pendingSwitch[alert] = nil
+            }
+        }
+        let problem = (flagOn && state.map { now - $0.at <= NotchTiming.staleAfterMs } == true) ? state?.problem : nil
+        if model.problem != problem { model.problem = problem }
+        if model.display != display { model.display = display }
+        if let g = geometry, model.geometry != g { model.geometry = g }
+
+        // Key status is only for a pinned note (its answer field, or ⌘⏎ after a click on it).
+        if window.isKeyWindow, session.pinned == nil { giveUpKey() }
+        updateWindowVisibility(display: display, now: now)
+    }
+
+    private var pointerInside: Bool {
+        window.isVisible && window.frame.contains(NSEvent.mouseLocation)
+    }
+
+    /// Hover zone over the notch while a fresh state could still show something: the glance opens from it.
+    private func hotZone(now: Int64) -> Bool {
+        guard let g = geometry, g.hasNotch, flagOn, let s = state, s.settings.notes, s.settings.glance,
+              now - s.at <= NotchTiming.staleAfterMs else { return false }
+        return true
+    }
+
+    private func updateWindowVisibility(display: NotchDisplay, now: Int64) {
+        let shouldShow = display != .hidden || hotZone(now: now)
+        if shouldShow {
+            hideWork?.cancel(); hideWork = nil
+            if !window.isVisible { window.orderFrontRegardless() }
+            place()
+        } else if window.isVisible, hideWork == nil {
+            // let the collapse finish before the window goes
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.hideWork = nil
+                    self.window.orderOut(nil)
+                }
+            }
+            hideWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        }
+    }
+
+    // MARK: screens and window
+
+    private func refreshGeometry() {
+        if let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
+            let left = screen.auxiliaryTopLeftArea?.width ?? 0
+            let right = screen.auxiliaryTopRightArea?.width ?? 0
+            let width = (left > 0 && right > 0) ? screen.frame.width - left - right : 200
+            geometry = NotchGeometry(hasNotch: true, notchWidth: width, notchHeight: screen.safeAreaInsets.top,
+                                     centerX: screen.frame.midX, topY: screen.frame.maxY)
+        } else if let screen = NSScreen.main ?? NSScreen.screens.first {
+            // No notch screen: a floating pill on the main screen (the model hides it when "floating" is off).
+            geometry = NotchGeometry(hasNotch: false, notchWidth: 0, notchHeight: 0,
+                                     centerX: screen.visibleFrame.midX, topY: screen.visibleFrame.maxY - 6)
+        } else {
+            geometry = nil
+        }
+        if let g = geometry { model.geometry = g }
+    }
+
+    private func place() {
+        guard let g = geometry, contentSize.width > 1, contentSize.height > 1 else { return }
+        let frame = NSRect(x: (g.centerX - contentSize.width / 2).rounded(), y: (g.topY - contentSize.height).rounded(),
+                           width: contentSize.width.rounded(.up), height: contentSize.height.rounded(.up))
+        if window.frame != frame { window.setFrame(frame, display: true) }
+    }
+
+    private func configureWindow() {
+        window.level = .statusBar
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        window.hidesOnDeactivate = false
+        window.becomesKeyOnlyIfNeeded = true
+        window.isFloatingPanel = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.onCommandReturn = { [weak self] in MainActor.assumeIsolated { self?.commandReturn() ?? false } }
+        window.onEscape = { [weak self] in MainActor.assumeIsolated { self?.escape() } }
+
+        let host = NSHostingView(rootView: NotchRootView(model: model))
+        host.autoresizingMask = [.width, .height]
+        host.frame = container.bounds
+        container.addSubview(host)
+        container.autoresizingMask = [.width, .height]
+        window.contentView = container
+        container.onEnter = { [weak self] in MainActor.assumeIsolated { self?.pointerEntered() } }
+        container.onExit = { [weak self] in MainActor.assumeIsolated { self?.pointerExited() } }
+    }
+
+    private func wireModel() {
+        model.onSize = { [weak self] size in
+            MainActor.assumeIsolated {
+                guard let self, size != self.contentSize else { return }
+                self.contentSize = size
+                self.place()
+            }
+        }
+        model.onSend = { [weak self] kind, id, choice, text in MainActor.assumeIsolated { self?.send(kind: kind, noteId: id, choice: choice, text: text) } }
+        model.onSwitch = { [weak self] alert, on in MainActor.assumeIsolated { self?.sendSwitch(alert: alert, on: on) } }
+        model.onHoverButtons = { [weak self] id, inside in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.hoverPin = inside ? id : nil
+                self.render()
+            }
+        }
+        model.onFieldFocus = { [weak self] id, focused in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.fieldPin = focused ? id : nil
+                if !focused { self.giveUpKey() }
+                self.render()
+            }
+        }
+        model.onNoteTap = { [weak self] in MainActor.assumeIsolated { self?.noteTapped() } }
+    }
+
+    // MARK: pointer, keys
+
+    private func pointerEntered() {
+        hoverTimer?.invalidate()
+        guard !hoverIdle, isIdleShape else { return }
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isIdleShape else { return }
+                self.hoverIdle = true
+                self.render()
+            }
+        }
+    }
+
+    private func pointerExited() {
+        hoverTimer?.invalidate()
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.hoverIdle = false
+                self.hoverSuppressed = false
+                self.hoverPin = nil
+                self.tapPin = nil
+                self.render()
+            }
+        }
+    }
+
+    /// Only the idle / counts shape opens the glance by hover; a shown note is never swapped (R12).
+    private var isIdleShape: Bool {
+        switch model.display {
+        case .hidden, .counts: return true
+        default: return false
+        }
+    }
+
+    private func noteTapped() {
+        guard case .note(let n, _) = model.display, noteLayout(n).offersReenter else { return }
+        window.makeKey()
+        tapPin = n.id
+        render()
+    }
+
+    private func commandReturn() -> Bool {
+        guard case .note(let n, _) = model.display, noteLayout(n).offersReenter else { return false }
+        send(kind: "reenter", noteId: n.id, choice: nil, text: nil)
+        return true
+    }
+
+    private func escape() {
+        switch model.display {
+        case .glance:
+            glanceKey = false
+            hoverIdle = false
+            hoverSuppressed = true   // stays closed until the pointer has left
+        default:
+            break
+        }
+        hoverPin = nil
+        fieldPin = nil
+        tapPin = nil
+        giveUpKey()
+        render()
+    }
+
+    private func giveUpKey() {
+        guard window.isKeyWindow else { return }
+        window.makeFirstResponder(nil)
+        window.resignKey()
+        if window.isKeyWindow {   // a non-activating panel can keep key status: re-order it to drop it
+            window.orderOut(nil)
+            window.orderFrontRegardless()
+        }
+    }
+
+    // MARK: actions
+
+    private func send(kind: String, noteId: String, choice: Int?, text: String?) {
+        guard let s = state else { return }
+        let now = nowMs()
+        if NotchSession.resultKinds.contains(kind), session.isBusy(noteId: noteId, state: s, now: now) { return }
+        if kind == "type", text == nil { return }
+        let action = makeNotchAction(kind: kind, noteId: noteId, choice: choice, text: text, generation: s.generation, now: now)
+        do {
+            try store.append(action, now: now)
+        } catch {
+            notchLog("action \(kind) not sent: \(error)")
+            return
+        }
+        session.record(action)
+        if kind == "open" || kind == "later" { session.dismiss(noteId) }   // fire-and-forget: the note has done its job
+        if kind == "type" { model.drafts[noteId] = nil; fieldPin = nil }
+        if NotchSession.resultKinds.contains(kind) || kind == "open" || kind == "later" { tapPin = nil }
+        if kind == "open" || kind == "later" { hoverPin = nil }
+        render()
+        if window.isKeyWindow, session.pinned == nil { giveUpKey() }
+    }
+
+    private func sendSwitch(alert: String, on: Bool) {
+        guard let s = state else { return }
+        let now = nowMs()
+        do {
+            try store.append(makeSwitchAction(alert: alert, on: on, generation: s.generation, now: now), now: now)
+            model.pendingSwitch[alert] = on
+        } catch {
+            notchLog("switch \(alert) not sent: \(error)")
+        }
+    }
+
+    // MARK: glance hotkey
+
+    func toggleGlance() {
+        glanceKey.toggle()
+        glanceKeyUntil = nowMs() + 8_000
+        hoverSuppressed = false
+        render()
+    }
+
+    private func installHotkey(force: Bool) {
+        let text = try? String(contentsOf: store.folder.appendingPathComponent("hotkey"), encoding: .utf8)
+        if !force, hotkeyLoaded, hotkeyText == text { return }
+        hotkeyText = text
+        hotkeyLoaded = true
+        if let ref = hotkeyRef { UnregisterEventHotKey(ref); hotkeyRef = nil }
+        var key = NotchHotkey.default
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let parsed = NotchHotkey.parse(text) { key = parsed }
+            else { notchLog("hotkey file not understood (\"\(text.trimmingCharacters(in: .whitespacesAndNewlines))\"); using the default option+space") }
+        }
+        HotkeyBridge.install { [weak self] in self?.toggleGlance() }
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: OSType(0x464C4B4E), id: 1)   // 'FLKN'
+        let status = RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+        hotkeyRef = ref
+        notchLog("glance hotkey registered: keyCode \(key.keyCode) modifiers \(key.modifiers), OSStatus \(status)")
+    }
+}
+
+/// Carbon's hot-key callback is a C function: it reaches the controller through this one global.
+enum HotkeyBridge {
+    nonisolated(unsafe) private static var callback: (@MainActor () -> Void)?
+    nonisolated(unsafe) private static var handler: EventHandlerRef?
+
+    @MainActor static func install(_ fire: @escaping @MainActor () -> Void) {
+        callback = fire
+        guard handler == nil else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            // Carbon delivers hot-key events on the main thread.
+            MainActor.assumeIsolated { HotkeyBridge.callback?() }
+            return noErr
+        }, 1, &spec, nil, &handler)
+        if status != noErr { notchLog("hotkey handler not installed: OSStatus \(status)") }
+    }
+}
+
+/// A DispatchSource on a folder that re-arms itself after a rename / delete (the folder may not exist yet).
+@MainActor
+final class FileWatcher {
+    private let url: URL
+    private let onChange: () -> Void
+    private var source: DispatchSourceFileSystemObject?
+
+    init(url: URL, onChange: @escaping () -> Void) {
+        self.url = url
+        self.onChange = onChange
+        arm()
+    }
+
+    func rearmIfNeeded() { if source == nil { arm() } }
+
+    private func arm() {
+        let fd = open(url.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .attrib, .rename, .delete, .revoke], queue: .main)
+        s.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let src = self.source else { return }
+                let events = src.data
+                self.onChange()
+                if events.contains(.rename) || events.contains(.delete) || events.contains(.revoke) {
+                    src.cancel()
+                    self.source = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { self.rearmIfNeeded() } }
+                }
+            }
+        }
+        s.setCancelHandler { close(fd) }
+        source = s
+        s.resume()
+    }
+}

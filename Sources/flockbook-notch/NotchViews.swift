@@ -1,0 +1,386 @@
+import AppKit
+import NotchKit
+import SwiftUI
+
+// The notch's pictures. Thin glue: every decision (what shows, which buttons, what a click sends) is in NotchKit.
+
+struct NotchGeometry: Equatable {
+    var hasNotch: Bool
+    var notchWidth: CGFloat
+    var notchHeight: CGFloat
+    /// Horizontal centre and the top edge of the panel, in screen coordinates.
+    var centerX: CGFloat
+    var topY: CGFloat
+}
+
+@MainActor
+final class NotchViewModel: ObservableObject {
+    @Published var display: NotchDisplay = .hidden
+    @Published var geometry = NotchGeometry(hasNotch: true, notchWidth: 200, notchHeight: 32, centerX: 0, topY: 0)
+    @Published var problem: String?
+    /// "Type an answer…" drafts, keyed by note id; they go with the note.
+    @Published var drafts: [String: String] = [:]
+    /// Note ids whose last action has no result yet: their buttons wait (no double send).
+    @Published var busy: Set<String> = []
+    /// A glance switch just clicked, until the state confirms it.
+    @Published var pendingSwitch: [String: Bool] = [:]
+
+    var onSize: (CGSize) -> Void = { _ in }
+    /// kind, note id, choice, text
+    var onSend: (String, String, Int?, String?) -> Void = { _, _, _, _ in }
+    var onSwitch: (String, Bool) -> Void = { _, _ in }
+    /// note id, pointer is on its buttons
+    var onHoverButtons: (String, Bool) -> Void = { _, _ in }
+    /// note id, its text field has focus
+    var onFieldFocus: (String, Bool) -> Void = { _, _ in }
+    var onNoteTap: () -> Void = {}
+}
+
+private enum Palette {
+    static let working = Color(red: 0.30, green: 0.55, blue: 1.0)
+    static let needs = Color(red: 1.0, green: 0.70, blue: 0.25)
+    static let ready = Color(red: 0.20, green: 0.78, blue: 0.35)
+}
+
+private enum Width {
+    static let note: CGFloat = 440
+    static let glance: CGFloat = 400
+    static let confirm: CGFloat = 320
+    static let wing: CGFloat = 84
+    static let pillCounts: CGFloat = 200
+}
+
+struct NotchRootView: View {
+    @ObservedObject var model: NotchViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            content
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.88, anchor: .top).combined(with: .opacity))
+                .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { model.onSize($0) })
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.78), value: model.display)
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder private var content: some View {
+        let g = model.geometry
+        switch model.display {
+        case .hidden:
+            // The hover zone over the notch itself: invisible, but it hears the pointer.
+            Color.clear.frame(width: g.hasNotch ? g.notchWidth : 1, height: g.hasNotch ? g.notchHeight : 1)
+                .contentShape(Rectangle())
+        case .counts(let c):
+            CountsView(counts: c, g: g, problem: model.problem)
+        case .note(let n, let more):
+            Shell(g: g, width: Width.note) { NoteView(model: model, note: n, more: more) }
+        case .confirmation(let text):
+            Shell(g: g, width: Width.confirm) { ConfirmationView(text: text) }
+        case .glance(let gl):
+            Shell(g: g, width: Width.glance) { GlanceView(model: model, glance: gl) }
+        }
+    }
+}
+
+/// The black shape that grows out of the notch (or the floating pill) and holds a note, a confirmation or the glance.
+private struct Shell<Content: View>: View {
+    let g: NotchGeometry
+    let width: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .padding(.top, g.hasNotch ? g.notchHeight + 6 : 14)
+            .padding(.bottom, 14)
+            .padding(.horizontal, 18)
+            .frame(width: g.hasNotch ? max(width, g.notchWidth + 60) : width)
+            .background(shape.fill(Color.black))
+            .clipShape(shape)
+    }
+
+    private var shape: UnevenRoundedRectangle {
+        g.hasNotch
+            ? UnevenRoundedRectangle(cornerRadii: .init(topLeading: 0, bottomLeading: 24, bottomTrailing: 24, topTrailing: 0), style: .continuous)
+            : UnevenRoundedRectangle(cornerRadii: .init(topLeading: 22, bottomLeading: 22, bottomTrailing: 22, topTrailing: 22), style: .continuous)
+    }
+}
+
+private struct CountsView: View {
+    let counts: NotchCounts
+    let g: NotchGeometry
+    let problem: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if g.hasNotch {
+                    chip(counts.working, Palette.working, "working").frame(width: Width.wing, alignment: .trailing)
+                    Spacer().frame(width: g.notchWidth)
+                    HStack(spacing: 10) {
+                        chip(counts.needs, Palette.needs, "needs you")
+                        chip(counts.ready, Palette.ready, "ready")
+                    }.frame(width: Width.wing, alignment: .leading)
+                } else {
+                    HStack(spacing: 12) {
+                        chip(counts.working, Palette.working, "working")
+                        chip(counts.needs, Palette.needs, "needs you")
+                        chip(counts.ready, Palette.ready, "ready")
+                    }
+                }
+            }
+            .frame(height: g.hasNotch ? g.notchHeight : 30)
+            if let problem {
+                Text(problem).font(.system(size: 11)).foregroundStyle(Palette.needs)
+                    .multilineTextAlignment(.center).padding(.horizontal, 14).padding(.bottom, 8)
+            }
+        }
+        .frame(width: g.hasNotch ? g.notchWidth + 2 * Width.wing : Width.pillCounts)
+        .background(shape.fill(Color.black))
+        .clipShape(shape)
+    }
+
+    private var shape: UnevenRoundedRectangle {
+        g.hasNotch
+            ? UnevenRoundedRectangle(cornerRadii: .init(topLeading: 0, bottomLeading: 16, bottomTrailing: 16, topTrailing: 0), style: .continuous)
+            : UnevenRoundedRectangle(cornerRadii: .init(topLeading: 15, bottomLeading: 15, bottomTrailing: 15, topTrailing: 15), style: .continuous)
+    }
+
+    private func chip(_ n: Int, _ color: Color, _ word: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+        }
+        .opacity(n == 0 ? 0.35 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(n) \(word)")
+    }
+}
+
+private struct ConfirmationView: View {
+    let text: String
+
+    var body: some View {
+        let noAnswer = text == NotchTiming.noAnswerText
+        HStack(spacing: 8) {
+            Image(systemName: noAnswer ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(noAnswer ? Palette.needs : Palette.ready)
+            Text(text).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct NoteView: View {
+    @ObservedObject var model: NotchViewModel
+    let note: NotchNote
+    let more: Int
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        let layout = noteLayout(note)
+        let busy = model.busy.contains(note.id)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle().fill(note.kind.needsYou ? Palette.needs : Palette.ready).frame(width: 7, height: 7)
+                    Text(note.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                }
+                Text(note.where).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+            }
+            if !layout.body.isEmpty {
+                Text(layout.body)
+                    .font(note.kind == .approval ? .system(size: 12, design: .monospaced) : .system(size: 12))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(5)
+                    .textSelection(.disabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let hint = layout.hintLine {
+                Text(hint).font(.system(size: 11)).foregroundStyle(Palette.needs).lineLimit(2)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                FlowLayout(spacing: 8) {
+                    ForEach(Array(layout.buttons.enumerated()), id: \.offset) { _, b in
+                        Button {
+                            model.onSend(b.kind, note.id, b.choice, nil)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(b.label)
+                                if let sc = b.shortcut { Text(sc).font(.system(size: 10)).opacity(0.6) }
+                            }
+                        }
+                        .buttonStyle(NotchButtonStyle(primary: b.primary))
+                        .disabled(busy)
+                    }
+                }
+                if layout.hasTypeField { typeField(busy: busy) }
+            }
+            .onHover { model.onHoverButtons(note.id, $0) }
+            if more > 0 {
+                Text("\(more) more").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if let p = model.problem {
+                Text(p).font(.system(size: 11)).foregroundStyle(Palette.needs)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { model.onNoteTap() }
+        .onChange(of: fieldFocused) { _, focused in model.onFieldFocus(note.id, focused) }
+    }
+
+    private func typeField(busy: Bool) -> some View {
+        let draft = Binding(get: { model.drafts[note.id] ?? "" }, set: { model.drafts[note.id] = $0 })
+        return TextField("Type an answer…", text: draft)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Capsule().fill(Color.white.opacity(0.12)))
+            .focused($fieldFocused)
+            .disabled(busy)
+            .onSubmit {
+                if let answer = normalizedAnswer(draft.wrappedValue) { model.onSend("type", note.id, nil, answer) }
+            }
+    }
+}
+
+private struct GlanceView: View {
+    @ObservedObject var model: NotchViewModel
+    let glance: NotchGlance
+
+    private static let rowLimit = 5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            section("Needs you", Palette.needs, glance.needs.count) {
+                ForEach(Array(glance.needs.prefix(Self.rowLimit)), id: \.id) { r in row(r.title, r.where) { model.onSend("open", r.id, nil, nil) } }
+                overflow(glance.needs.count)
+            }
+            section("Working", Palette.working, glance.working.count) {
+                ForEach(Array(glance.working.prefix(Self.rowLimit)), id: \.id) { r in row(r.title, r.where) { model.onSend("open", r.id, nil, nil) } }
+                overflow(glance.working.count)
+            }
+            section("Ready to continue", Palette.ready, glance.ready.count) {
+                ForEach(Array(glance.ready.prefix(Self.rowLimit)), id: \.id) { r in readyRow(r) }
+                overflow(glance.ready.count)
+            }
+            if glance.idleNoHandoff > 0 {
+                Text("+ \(glance.idleNoHandoff) idle tab\(glance.idleNoHandoff == 1 ? "" : "s") with no hand-off")
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+            }
+            Divider().overlay(Color.white.opacity(0.15))
+            toggle("Alert when a tab needs me", "needed", glance.alerts.needed)
+            toggle("Alert when a tab finishes", "finished", glance.alerts.finished)
+            if let l = glance.limits {
+                Text("Weekly limit \(l.week) · resets \(Self.resetText(l.resetsAt))")
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
+            }
+            if let p = model.problem { Text(p).font(.system(size: 11)).foregroundStyle(Palette.needs) }
+        }
+    }
+
+    private static func resetText(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+
+    @ViewBuilder
+    private func section<C: View>(_ title: String, _ color: Color, _ n: Int, @ViewBuilder rows: () -> C) -> some View {
+        if n > 0 {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(n > 1 || title == "Ready to continue" ? "\(title) · \(n)" : title)
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                }
+                rows()
+            }
+        }
+    }
+
+    @ViewBuilder private func overflow(_ n: Int) -> some View {
+        if n > Self.rowLimit {
+            Text("and \(n - Self.rowLimit) more").font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+        }
+    }
+
+    private func row(_ title: String, _ place: String, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack {
+                Text(title).font(.system(size: 12)).foregroundStyle(.white).lineLimit(1)
+                Spacer(minLength: 8)
+                Text(place).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func readyRow(_ r: NotchReadyRow) -> some View {
+        let busy = model.busy.contains(r.id)
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(r.title).font(.system(size: 12)).foregroundStyle(.white).lineLimit(1)
+                Text(r.where).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button("Re-enter") { model.onSend("reenter", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: true, small: true)).disabled(busy)
+            Button("Copy") { model.onSend("copy", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: false, small: true)).disabled(busy)
+        }
+    }
+
+    private func toggle(_ label: String, _ alert: String, _ stateValue: Bool) -> some View {
+        let value = model.pendingSwitch[alert] ?? stateValue
+        return Toggle(isOn: Binding(get: { value }, set: { model.onSwitch(alert, $0) })) {
+            Text(label).font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
+        }
+        .toggleStyle(.switch).controlSize(.mini)
+    }
+}
+
+private struct NotchButtonStyle: ButtonStyle {
+    var primary: Bool
+    var small = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: small ? 11 : 12, weight: primary ? .semibold : .medium))
+            .foregroundStyle(primary ? Color.black : Color.white)
+            .padding(.horizontal, small ? 9 : 12).padding(.vertical, small ? 3 : 5)
+            .background(Capsule().fill(primary ? Color.white : Color.white.opacity(0.16)))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// Buttons that wrap onto further rows.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let arranged = arrange(width: bounds.width, subviews: subviews)
+        for (i, origin) in arranged.origins.enumerated() {
+            subviews[i].place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
+        for s in subviews {
+            let size = s.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            maxX = max(maxX, x - spacing)
+        }
+        return (CGSize(width: maxX, height: y + rowHeight), origins)
+    }
+}
