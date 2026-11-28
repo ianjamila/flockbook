@@ -238,7 +238,8 @@ HO.h = true;
 eq("done + ✅🔀 + hand-off → Done, Hand-off given", O.groups([tab("h", "done")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), [["Done", ["Hand-off given"]]]);
 eq("hand-off hint keeps the title's symbols", S.subStatus(tab("h", "done"))?.hint, "✅ results waiting · 🔀 merging · 🤝 hand-off given");
 eq("hand-off waits on you", S.subStatus(tab("h", "done"))?.owner, true);
-eq("idle + hand-off → Resting, Hand-off given", O.groups([tab("h", "idle")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), [["Resting", ["Hand-off given"]]]);
+// Owner 11-29 (#981): a hand-off stays in Done once seen (was Resting).
+eq("idle + hand-off → Done, Hand-off given", O.groups([tab("h", "idle")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), [["Done", ["Hand-off given"]]]);
 AGENTS.h.status = "working";
 eq("working agent: no hand-off group", S.subStatus(tab("h", "working"))?.key, "merging");
 AGENTS.h.status = "done";

@@ -24,6 +24,10 @@ const GO = `  The only thing left is the live database change.\n\n  Next step: r
 eq("go migration in the last paragraph", pendingAsk(`${GO}\n\n${box()}`), { kind: "migration", pr: 1818 });
 eq("go migration under a status line", pendingAsk(`${GO}\n\n✻ Waiting for 1 background agent to finish\n\n${box()}`), { kind: "migration", pr: 1818 });
 eq("curly quotes, 'go for the N migration'", pendingAsk(`  Still waiting for you to type “go for the 1790 migration”.\n\n${box()}`), { kind: "migration", pr: 1790 });
+// Owner 11-29 (#2730 sat in Resting): "Reply with anything … migration N … apply" asks for the go in other words.
+const ANY = `  CI is fully green on the final head.\n\n  #2730 is ready to merge apart from one step: migration 100400 has to be live first. Reply with anything\n  (e.g. "ok") and I'll show the one-click apply dialog in your turn, apply it, check it took effect live,\n  and then bring the merge request.`;
+eq("reply with anything for a migration", pendingAsk(`${ANY}\n\n${box()}`), { kind: "migration", pr: 2730, any: true });
+eq("reply with anything, no migration: no migration ask", pendingAsk(`  Reply with anything and I'll carry on with the docs.\n\n${box()}`)?.kind ?? null, null);
 eq("go migration in an earlier paragraph only", pendingAsk(`  - #1790: still waiting for you to type "go for the 1790 migration".\n\n  All other checks are green.\n\n${box()}`), null);
 eq("notice line under the reply (t1d 17:16)", pendingAsk(`${GO}\n✻ Crunched for 22s · done 4:54 PM\nContext past 200K: plan a hand-off at the next checkpoint                     [-]\n${box("go migration 1818")}`), { kind: "migration", pr: 1818 });
 eq("one-line reply starting with ⏺", pendingAsk(`⏺ 🔁 Extra review round needed #1803: round 6 · head f43aed1c10ce · repo o/r\n\n${box()}`), { kind: "round", pr: 1803, round: 6 });

@@ -74,11 +74,13 @@ const inPipeline = (tab, sub) => {
 // A finished turn with a shell or agent still running behind it counts as working (state.js workKind). Blocked stays
 // blocked here (Needs you lists it); the tab mark (tabStatus) also shows a blocked tab inside its grace as working.
 export const statusOf = (tab, sub = subStatus) => (tab.status !== "blocked" && workKind(tab, sub) ? "working" : tab.status);
+// Done: finished and not yet looked at, or (owner 11-29, #981 sat in Resting) finished with a hand-off, seen or not.
+const isDone = (tab, sub) => { const s = statusOf(tab, sub); return s === "done" || (s !== "working" && sub(tab)?.key === "handoff"); };
 const STATUS_GROUPS = [
   ["Working", (tab, sub) => !waitsOnAnswer(tab) && !inPipeline(tab, sub) && statusOf(tab, sub) === "working"],
   ["CI / Final Review / Merging", (tab, sub) => !waitsOnAnswer(tab) && inPipeline(tab, sub)],
-  ["Done", (tab, sub) => !waitsOnAnswer(tab) && !inPipeline(tab, sub) && statusOf(tab, sub) === "done"],
-  ["Resting", (tab, sub) => !waitsOnAnswer(tab) && !inPipeline(tab, sub) && !["working", "done"].includes(statusOf(tab, sub))],
+  ["Done", (tab, sub) => !waitsOnAnswer(tab) && !inPipeline(tab, sub) && isDone(tab, sub)],
+  ["Resting", (tab, sub) => !waitsOnAnswer(tab) && !inPipeline(tab, sub) && statusOf(tab, sub) !== "working" && !isDone(tab, sub)],
 ];
 
 // Inside a status group, the tabs with background work (the tab-title hook's symbols) go under

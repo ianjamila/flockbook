@@ -30,6 +30,7 @@ const ROUND = /Extra review round needed\s+#(\d{1,6})\s*:\s*round\s+(\d{1,3})\s*
 const MERGE = /Ready to merge\s+#(\d{1,6}(?:\s*,\s*#?\d{1,6})*)\s*—\s*say\s+"merge"\S*(?:\s*\([^()\n]*\bin \/config\))?\s*$/i;
 // 'reply "go migration 1818"', 'type “go for the 1790 migration”', 'say "go migration #1818"'.
 const MIGRATION = /\b(?:reply|type|say)\s*:?\s*["“'`]go\s+(?:for\s+(?:the\s+)?)?(?:migration\s+#?(\d{1,6})|#?(\d{1,6})\s+migration)/i;
+const ANY_REPLY = /\b(?:reply|type|say)\s+(?:with\s+)?anything\b/i;
 // 'Say "OK, run both" to approve', 'reply “watchdog only”', 'type `yes`'. The words in quotes are the answers.
 // The heading may start the reply, after Claude Code's ⏺ marker (s13 Codex R1 P2).
 const WORTH = /^\s*(?:⏺\s*)?(?:\*\*)?(?:also\s+)?worth\s+considering\b/i;
@@ -92,6 +93,10 @@ export function pendingAsk(screen, { pipeline = true, worth = true } = {}) {
     const para = lines.slice(j, i + 1).map((x) => x.trim()).join(" ");
     const m = pipeline ? MIGRATION.exec(para) : null;
     if (m) return { kind: "migration", pr: Number(m[1] ?? m[2]) };
+    // Owner 11-29 (#2730): "migration 100400 has to be live first. Reply with anything … apply dialog": the go in other
+    // words; any reply starts it. `pr`: the PR the paragraph names.
+    const pa = pipeline && ANY_REPLY.test(para) && /\bmigration\b/i.test(para) ? /#(\d{1,6})\b/.exec(para) : null;
+    if (pa) return { kind: "migration", pr: Number(pa[1]), any: true };
     // An "Also worth considering" list (the owner's reply format puts it last) holds optional suggestions: a
     // 'say "merge #12" when you want it in' or a "want it next?" there asks nothing (owner 11-12 17:28: a merged,
     // finished tab sat in Needs you). Its heading is in the paragraph or just above it (after a blank line).
@@ -119,7 +124,8 @@ export function pendingAsk(screen, { pipeline = true, worth = true } = {}) {
 // "Clear vs continue"), "safe to /clear", "start a fresh session with …", or a compaction recap naming the
 // re-entry prompt. Read on the screen from just above the input box back to the last prompt (❯ / > at the left
 // edge: an older turn's hand-off doesn't count once you typed after it). Not an ask: nothing to answer here.
-const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b/i;
+// Owner 11-29: also a short prompt's "Full prompt: ~/claude-notes/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts").
+const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b|\bfull prompt\b\W{0,4}[~/]\S*\/handoffs\/[\w.-]+\.md/i;
 export function handoffGiven(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let top = -1;
@@ -661,7 +667,7 @@ export function askMark(ask) {
     title: `Ready to merge · ${prList(ask)}`, hint: "Press Merge when you're happy with it (it sends “merge” as if you typed it), or say it below." };
   if (ask.kind === "migration") return { glyph: "🗄", group: "migration", word: `migration go #${ask.pr}`,
     tip: `it waits for your go on the live database change for #${ask.pr}`,
-    title: `Database change waits for your go · #${ask.pr}`, hint: `Reply “go migration ${ask.pr}” below when you're ready.` };
+    title: `Database change waits for your go · #${ask.pr}`, hint: ask.any ? "Reply “ok” below when you're ready (any reply starts it)." : `Reply “go migration ${ask.pr}” below when you're ready.` };
   if (ask.kind === "reply") return { glyph: "💬", group: "reply", word: "asks you to reply",
     tip: `it asks you to say ${(ask.words ?? []).map((w) => `“${w}”`).join(" or ")}`,
     title: `Asks you to say ${(ask.words ?? []).map((w) => `“${w}”`).join(" or ")}`, hint: "Its reply ends waiting for your answer." };
@@ -701,7 +707,7 @@ export async function grantAsk(address, ask) {
 export function askDetail(ask) {
   if (ask?.kind === "reply") return `Its turn ended waiting for your answer: “${ask.text}” Reply in its chat.`;
   if (ask?.kind === "question") return `Its turn ended with a question for you: “${ask.text}” Reply in its chat.`;
-  if (ask?.kind === "migration") return `It waits for your go on the live database change for #${ask.pr}. Reply “go migration ${ask.pr}” in its chat when you're ready.`;
+  if (ask?.kind === "migration") return `It waits for your go on the live database change for #${ask.pr}. ${ask.any ? "Reply “ok” in its chat when you're ready (any reply starts it)." : `Reply “go migration ${ask.pr}” in its chat when you're ready.`}`;
   if (ask?.kind === "round") return `It asks for an extra review round on #${ask.pr} (round ${ask.round}). To grant it, press Extra round below (it sends “extra round” for you, as if typed in its chat), or type it in its chat yourself.`;
   if (ask?.kind === "merge") return `${prList(ask)} ${ask.prs ? "are" : "is"} ready to merge. Press Merge below (it sends “merge” for you, as if typed in its chat), or say it in its chat yourself.`;
   return null;

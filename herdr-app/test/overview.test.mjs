@@ -35,6 +35,13 @@ test("grouped by status: working, done, then resting (a tab that needs you is le
   assert.deepEqual(groups(allTabs(), "space").map((g) => [g.title, g.items.length]), [["app", 2], ["docs", 2]]);
 });
 
+// Owner 11-29 (#981 sat in Resting): a finished tab that gave a hand-off belongs in Done even once it went idle.
+test("an idle tab with a hand-off goes in Done, not Resting", () => {
+  const sub = (t) => (t.id === "tb-sh" ? { key: "handoff", title: "Hand-off given", owner: true } : null);
+  fake.spaces[1].tabs[1].status = "idle";
+  assert.deepEqual(groups(allTabs(), "status", sub).map((g) => [g.title, g.items.map((it) => it.tab.id)]), [["Working", ["tb-t1"]], ["Done", ["tb-t2", "tb-sh"]]]);
+});
+
 test("header counts, cards, and a click opens that tab in its space", () => {
   const v = new OverviewView(fakeCx());
   const el = v.render(fakeCx());

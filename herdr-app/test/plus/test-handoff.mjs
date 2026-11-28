@@ -26,6 +26,10 @@ eq("plain finished reply", handoffGiven(`  Fixed the bug; tests pass.\n\n${box()
 eq("an older turn's hand-off above a newer prompt does not count", handoffGiven(`  yes, clear. Re-entry prompt:\n  ▎ x\n❯ keep going here\n\n  Sure, done.\n\n${box()}`), false);
 eq("no input box on screen", handoffGiven("  yes, clear. Re-entry prompt:"), false);
 eq("'in a fresh session' alone is not enough", handoffGiven(`  In a fresh session, combine main into the branch.\n\n${box()}`), false);
+// Owner 11-29 (#981 sat in Resting): a short re-entry prompt in a fence, no "re-entry prompt" / "yes, clear" words; its
+// "Full prompt: …/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts") is the hand-off.
+eq("a Full prompt line naming a hand-off file", handoffGiven(`  Top 3 optional\n  1. #1013 booking guide.\n\n  Objective: plan #958 as ONE fresh PR.\n  Full prompt: ~/claude-notes/handoffs/cp-ci-speed.md — read it first.\n  Effort xhigh.\n\n${box()}`), true);
+eq("'full prompt' without a hand-off file is not one", handoffGiven(`  The full prompt is long; I trimmed it.\n\n${box()}`), false);
 
 // The Overview sub-group: state.js overlays with a stubbed handoffOf.
 const st = fs.readFileSync(MOD + "state.js", "utf8");
