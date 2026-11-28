@@ -6,7 +6,7 @@
 // sections, then the choices; Enter or Space picks one. Also the update line, which the sidebar shows too.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { theme, props, closeOverlay } from "herdr";
+import { theme, props, closeOverlay, shared } from "herdr";
 import { setting, setSetting, loadConfig, configBad, configPath, updateShown, dismissUpdate } from "./config.js";
 import { icon, settingsClosed } from "./state.js";
 import { usageLines, cooledAccounts, accountName, clockText, localOffset, autoPausedUntil, pauseAutoUntilTomorrow, resumeAuto } from "./ai.js";
@@ -15,7 +15,7 @@ import { accounts } from "./accounts.js";
 import { projects } from "./automove.js";
 import { setStayAwake } from "./awake.js";
 import { claudeMachine, localWindows, NEEDS_MACHINE } from "./where.js";
-import { alertOn, setAlert, loadAlerts } from "./alerts.js";
+import { alertOn, setAlert, loadAlerts, notchOn, setNotch, readNotchFlag, KEY_NOTCH_PROBLEM } from "./alerts.js";
 // The accounts in use (the "accounts" setting) and the project workspaces (the "projects" setting), in words.
 export function accountsLine() {
   const list = accounts();
@@ -92,6 +92,16 @@ export const SETTINGS = [
   { key: "alert_finished", title: "An agent finishes", choices: () => [["on", "On", "on"], ["off", "Off", "off"]],
     current: () => (alertOn("finished") ? "on" : "off"), act: (v) => { setAlert("finished", v === "on"); },
     about: "An agent finished while you weren't looking: Herdr's sound and corner note, and Claude Code's Mac pop-up. Off: none of them for this kind. (In a terminal: cnotify finished on|off.)" },
+  // The notch (notch.js): the master switch is a flag file like the two above; the three below it are config.json keys.
+  { key: "notch_on", title: "Show notes in the notch", choices: () => [["on", "On", "on"], ["off", "Off", "off"]],
+    current: () => (notchOn() ? "on" : "off"), act: (v) => { setNotch(v === "on"); },
+    about: "Needs you and Finished notes around the MacBook notch, with their buttons. Off: no notch notes, and Claude Code's Mac pop-ups come back. (In a terminal: cnotify notch on|off.)" },
+  { key: "notch_counts", title: "Activity counts beside the notch", choices: [["on", "On", "on"], ["off", "Off", "off"]],
+    about: "Working, needs you and ready to continue, as small numbers beside the notch while nothing waits." },
+  { key: "notch_glance", title: "Glance on hover", choices: [["on", "On", "on"], ["off", "Off", "off"]],
+    about: "Point at the notch (or press ⌥Space) to see every tab that needs you, is working or is ready to continue." },
+  { key: "notch_floating", title: "Floating note without a notch", choices: [["on", "On", "on"], ["off", "Off", "off"]],
+    about: "When the screen has no notch (lid closed on an external display), notes float at the top centre." },
   { key: "alert_words", title: "What a note says",
     info: () => "Each corner note names the task: “Needs you · <the tab's session title>” or “Finished · …”, with its workspace under it. Click it to go there. Herdr's own Settings → Alerts → Play sounds still turns every sound off." },
 ];
@@ -99,7 +109,7 @@ export const SETTINGS = [
 // The sidebar's sections; `parts`: [heading, setting keys] in order.
 export const SECTIONS = [
   { id: "general", label: "General", icon: "sliders", parts: [["CHAT", ["text_size", "status_row"]], ["TERMINAL", ["terminal_size"]], ["TAB LIST", ["dance"]], ["OVERVIEW", ["about_line", "about_pause", "about_cap", "accounts_info"]], ["THIS COMPUTER", ["stay_awake"]], ["OTHER MACHINES", ["remote_helper"]]] },
-  { id: "alerts", label: "Alerts", icon: "bell", parts: [["PINGS", ["alert_needed", "alert_finished", "alert_words"]]] },
+  { id: "alerts", label: "Alerts", icon: "bell", parts: [["PINGS", ["alert_needed", "alert_finished", "alert_words"]], ["NOTCH", ["notch_on", "notch_counts", "notch_glance", "notch_floating"]]] },
   { id: "workflow", label: "Workflow", icon: "tool", parts: [["NEEDS YOU", ["pipeline_asks", "worth_considering"]], ["DONE", ["handoff_marks"]], ["WORKSPACES", ["auto_move"]]] },
   { id: "phone", label: "Phone page", icon: "phone" },
   { id: "updates", label: "Updates", icon: "refresh", parts: [["UPDATES", ["check_updates"]]] },
@@ -146,7 +156,7 @@ export class SettingsView {
     this.login.on("blur", save);
     cx?.spawn?.(async (cx) => { await loadConfig(); this.login.set_value(phoneUser()); cx.notify(); });
     cx?.spawn?.(async (cx) => { await pollPhone(false); cx.notify(); });
-    cx?.spawn?.(async (cx) => { await loadAlerts(); cx.notify(); });
+    cx?.spawn?.(async (cx) => { await loadAlerts(); await readNotchFlag(); cx.notify(); });
     // Every 10 s; every 3 s while On waits for Serve (phone.js).
     cx?.timer?.every(PHONE_TICK_MS, (cx) => cx.spawn(async (cx) => { await phoneTick(); cx.notify(); }));
   }
@@ -227,6 +237,10 @@ export class SettingsView {
       .child("config.json could not be read (it is not valid JSON), so the defaults apply. Fix the file or remove it to change these here."));
     for (const [h, keys] of sec.parts ?? []) {
       body.child(heading(h));
+      // Why the notch is off (notch.js): shown only while there is a reason.
+      const problem = h === "NOTCH" ? shared(KEY_NOTCH_PROBLEM) : null;
+      if (problem) body.child(div().id("set-notch-problem").mt(8).p(10).rounded(8).bg(t.raised).border(1).border_color(t.blocked)
+        .text_size(12.5).text_color(t.foreground).child(problem));
       for (const k of keys) body.child(row(SETTINGS.find((x) => x.key === k)));
     }
     if (sec.id === "phone") {

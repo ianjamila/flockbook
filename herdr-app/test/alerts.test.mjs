@@ -6,7 +6,7 @@ import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
-import { setAlert, loadAlerts, alertOn, agentNote, ToastView, SILENT, KEY_LAST } from "../mods/flockbook/alerts.js";
+import { setAlert, loadAlerts, alertOn, agentNote, ToastView, SILENT, KEY_LAST, notchFlagPath, readNotchFlag, notchOn, setNotch } from "../mods/flockbook/alerts.js";
 import { viewName } from "../mods/flockbook/main.js";
 import { SettingsView } from "../mods/flockbook/settings.js";
 import { loadConfig } from "../mods/flockbook/config.js";
@@ -136,4 +136,34 @@ test("settings dialog: Alerts holds both switches; Off writes ~/.claude/notify-n
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(files[FLAG("needed")], "off\n");
   assert.equal(byId(v.render(fakeCx()), "set-alert_needed-off")._a.bg, "#selected");
+});
+
+const NOTCH_FLAG = "/home/test/.claude/notify-notch";
+
+// Catches: a missing master file (a fresh install) turning the notch off, or the cache disagreeing with the file.
+test("notch flag absent means on", async () => {
+  assert.equal(notchFlagPath(), NOTCH_FLAG);
+  assert.equal(await readNotchFlag(), true);
+  assert.equal(notchOn(), true);
+  files[NOTCH_FLAG] = "banana\n";
+  assert.equal(await readNotchFlag(), true);
+});
+
+// Catches: the switch not reaching the file the notch and cnotify read, or the cache being written when nothing changed
+// (setShared redraws every mod and persists: only a change may be written).
+test("setNotch(false) writes off and readNotchFlag follows", async () => {
+  assert.equal(await setNotch(false), true);
+  assert.equal(files[NOTCH_FLAG], "off\n");
+  assert.equal(notchOn(), false);
+  assert.equal(await readNotchFlag(), false);
+  const writes = () => log.shared.filter(([k]) => k === "flockbook.notch.flag").length;
+  const n = writes();
+  await readNotchFlag(); await readNotchFlag();
+  assert.equal(writes(), n, "an unchanged flag writes nothing");
+  files[NOTCH_FLAG] = "on\n";
+  assert.equal(await readNotchFlag(), true);
+  assert.equal(notchOn(), true);
+  assert.equal(writes(), n + 1);
+  assert.equal(await setNotch(true), true);
+  assert.equal(files[NOTCH_FLAG], "on\n");
 });

@@ -32,6 +32,30 @@ const settingsPath = () => `${appHome()}/settings.json`;
 const onFromText = (text) => (text ?? "").trim() !== "off";
 export const alertOn = (kind) => shared(KEY)?.[kind] !== false;
 
+// The notch's master switch (R18): ~/.claude/notify-notch, the same file format as the two above (only "off" turns it
+// off; absent = on). `cnotify notch on|off` writes it too. The notch timer reads it first on every firing.
+export const KEY_NOTCH_FLAG = "flockbook.notch.flag";       // boolean: the file as last read
+export const KEY_NOTCH_PROBLEM = "flockbook.notch.problem"; // string | null: why the notch is off (shown under Settings → Alerts → NOTCH)
+export const notchFlagPath = () => `${home()}/.claude/notify-notch`;
+export const notchOn = () => shared(KEY_NOTCH_FLAG) !== false;
+// Reads the file; writes the shared cache ONLY when the value changed (setShared redraws every mod and persists).
+export async function readNotchFlag() {
+  let on = true;
+  try { on = onFromText(await readTextFile(notchFlagPath())); } catch { on = true; }
+  if (shared(KEY_NOTCH_FLAG) !== on) setShared(KEY_NOTCH_FLAG, on);
+  return on;
+}
+export async function setNotch(on) {
+  try {
+    const before = await readTextFile(notchFlagPath());
+    await writeTextFile(notchFlagPath(), on ? "on\n" : "off\n", before);
+  } catch {
+    return false;
+  }
+  if (shared(KEY_NOTCH_FLAG) !== !!on) setShared(KEY_NOTCH_FLAG, !!on);
+  return true;
+}
+
 // Reads both switches from ~/.claude, then brings Herdr's sounds in line. Never throws.
 export async function loadAlerts() {
   try {

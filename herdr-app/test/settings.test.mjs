@@ -14,7 +14,7 @@ import { command, TopView } from "../mods/flockbook/top.js";
 import { toggleSidebar, peekAtEdge, KEY_SCREEN, shownScreen } from "../mods/flockbook/state.js";
 import { SETTINGS } from "../mods/flockbook/settings.js";
 import { tabItems, act } from "../mods/flockbook/menu.js";
-import { shared } from "herdr";
+import { shared, setShared } from "herdr";
 import * as sidecar from "../mods/flockbook/sidecar.js";
 
 const HOME = "/home/test/.config/herdr-app";
@@ -424,4 +424,48 @@ test("a release that comes out while the sidebar is open gets no dot when it is 
   new SideView(fakeCx()).render(fakeCx());
   fake.shared["flockbook.sidebar"] = false;
   assert.equal(byId(byId(new TopView(fakeCx()).render(fakeCx()), "sidebar"), "update-dot"), null);
+});
+
+// Catches: the notch switches missing from Alerts, or their words drifting from the agreed copy.
+test("Alerts shows a NOTCH part with four switches", async () => {
+  await loadConfig();
+  const v = new SettingsView(fakeCx()); v.section = "alerts";
+  const pane = byId(v.render(fakeCx()), "settings-root");
+  const heads = nodes(pane).filter((n) => n.kids?.length === 1 && (n.kids[0] === "PINGS" || n.kids[0] === "NOTCH")).map((n) => n.kids[0]);
+  assert.deepEqual(heads, ["PINGS", "NOTCH"]);
+  const titles = { notch_on: "Show notes in the notch", notch_counts: "Activity counts beside the notch", notch_glance: "Glance on hover", notch_floating: "Floating note without a notch" };
+  for (const [k, title] of Object.entries(titles)) {
+    const row = byId(pane, `set-${k}`);
+    assert.ok(row, k);
+    assert.equal(textOf(row.kids[0]).startsWith(title), true, `${k} title`);
+    assert.ok(byId(row, `set-${k}-on`) && byId(row, `set-${k}-off`), `${k} On/Off`);
+  }
+  assert.match(textOf(byId(pane, "set-notch_on")), /Needs you and Finished notes around the MacBook notch, with their buttons\. Off: no notch notes, and Claude Code's Mac pop-ups come back\. \(In a terminal: cnotify notch on\|off\.\)/);
+  assert.match(textOf(byId(pane, "set-notch_floating")), /notes float at the top centre\./);
+  for (const k of ["notch_counts", "notch_glance", "notch_floating"]) assert.equal(setting(k), "on", `${k} defaults on`);
+  assert.equal(byId(pane, "set-notch_counts-on")._a.bg, "#selected");
+});
+
+// Catches: a sub-switch click not reaching config.json, or the master One landing there instead of the flag file.
+test("turning counts off saves notch_counts off", async () => {
+  await loadConfig();
+  const v = new SettingsView(fakeCx()); v.section = "alerts";
+  press(opt(v.render(fakeCx()), "notch_counts", "off"));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(JSON.parse(file).notch_counts, "off");
+  assert.equal(setting("notch_counts"), "off");
+  assert.equal(opt(v.render(fakeCx()), "notch_counts", "off")._a.bg, "#selected");
+  assert.equal(JSON.parse(file).notch_on, undefined, "the master switch is a flag file, not a config key");
+});
+
+// Catches: a private-folder failure the notch reports going unseen, or a stale line shown when there is none.
+test("a notch problem shows under NOTCH", async () => {
+  await loadConfig();
+  const v = new SettingsView(fakeCx()); v.section = "alerts";
+  assert.equal(byId(v.render(fakeCx()), "set-notch-problem"), null);
+  setShared("flockbook.notch.problem", "Notch folder is not private: notes and actions are off");
+  const pane = byId(v.render(fakeCx()), "settings-root");
+  assert.equal(textOf(byId(pane, "set-notch-problem")), "Notch folder is not private: notes and actions are off");
+  const order = nodes(pane).map((n) => n.kids?.[0] === "NOTCH" ? "H" : n._a?.id === "set-notch-problem" ? "P" : n._a?.id === "set-notch_on" ? "R" : null).filter(Boolean);
+  assert.deepEqual(order.slice(0, 3), ["H", "P", "R"], "the line sits right under the NOTCH heading");
 });
