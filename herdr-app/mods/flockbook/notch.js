@@ -1,9 +1,18 @@
 // The notch's writer side (design 2026-11-29-flockbook-notch, R1-R28): what the "Needs you" / "Finished" notes and the
 // glance say, built as the state.json the native notch app reads (v1; the contract is in the plan's Task 2 notes).
-// This file holds the writer's memory (note ids and what they are bound to: never in shared(), R2) and the pure state
-// builder. It reads and writes nothing itself; the timer, the claim and the action runner join it in later steps.
+// This file holds the writer's memory (note ids and what they are bound to: never in shared(), R2), the pure state
+// builder, and the writer's 1 s timer (one writer by a short shared claim, the fail-closed folder check, the live
+// state.json, the front-tab record). The action runner joins it in a later step (startActions).
 import { randomBytes } from "crypto";
-import { machineOf } from "./state.js";
+import { exec, readTextFile, writeTextFile, shared, setShared, appHome, focused, window } from "herdr";
+import { machineOf, sessionTitle, needing, finished, shownScreen, currentAgent } from "./state.js";
+import { agents } from "./parked.js";
+import { setting } from "./config.js";
+import { alertOn, readNotchFlag, KEY_NOTCH_PROBLEM } from "./alerts.js";
+import { askOf, askLine } from "./asks.js";
+import { KEY_USAGE, merge, readings } from "./usage.js";
+import * as sidecar from "./sidecar.js";
+import { readHandoff } from "./handoff-read.js";
 
 export const KEY_NOTCH_DONE = "flockbook.notch.done";   // shared: { [address]: completion time in ms }, written only on change
 // herdr-core approval.rs CLIPPED_TITLE: the title of an approval whose command did not fit the screen (R16).
@@ -156,3 +165,239 @@ export function buildState(input, mem, done, now) {
   return { state, done: nextDone };
 }
 const agentOf = (n, mem) => mem.ids.get(n.id).address;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The writer's 1 s timer (R3, R8-R11, R18-R22). One copy of the mod writes state.json: the one holding a short shared
+// claim. Slow work (a remote card read) runs in the background and never blocks the handler, so the claim, the master
+// switch and the publication always go on. Every side effect goes through `deps`, so tests can pause and fake them.
+export const KEY_NOTCH_BUSY = "flockbook.notch.busy";    // shared: { at, token } of the writer, renewed every 2 s
+export const KEY_NOTCH_FRONT = "flockbook.notch.front";  // shared: { address, at }: the tab in front, valid 2 s
+export const NOTCH_MS = 1000;
+export const RENEW_MS = 2000;      // the claim is renewed this often (the only periodic shared write, R21)
+export const CLAIM_MS = 6000;      // and expires this long after its last renewal
+export const REFRESH_MS = 3000;    // state.json is rewritten at least this often, so a standing note stays live (R8)
+export const FOLDER_MS = 10_000;   // the folder is inspected this often (R9)
+export const CARD_MS = 3000;       // a tab's card is read at most this often
+export const HANDOFF_MS = 15_000;  // a finished tab's hand-off is read at most this often (it rarely changes)
+const FRONT_MS = 2000;             // a front record is valid this long
+const FRONT_REFRESH_MS = 1000;     // and rewritten when this old, even unchanged
+export const PROBLEM = "Notch folder is not private: notes and actions are off";
+export const notchDir = (deps) => `${deps.appHome()}/flockbook/notch`;
+export const stateFile = (deps) => `${notchDir(deps)}/state.json`;
+
+// One copy's own state: its claim token and, while it holds the claim, its memory and caches. A reload starts over.
+export function newWriterState() {
+  return { token: newToken(), mem: null, user: null, folder: null, cards: new Map(), hand: new Map(), inflight: new Set(),
+    expected: undefined, lastKey: null, lastWriteAt: 0, wroteNotes: false, writing: false };
+}
+// Forgets everything that belongs to one tenure of the claim: the next one draws a new generation (R2, R20).
+function dropMemory(st) {
+  st.mem = null; st.cards = new Map(); st.hand = new Map();
+  st.expected = undefined; st.lastKey = null; st.lastWriteAt = 0; st.wroteNotes = false;
+}
+// This copy's claim is the standing one and has not run out.
+export function mine(deps) {
+  const claim = deps.shared(KEY_NOTCH_BUSY);
+  return claim?.token === deps.state.token && deps.now() - claim.at < CLAIM_MS;
+}
+
+// "private" (a directory, not a symlink, owned by this user, mode 700), "missing" (not there yet: the notch app makes
+// it), or "unsafe" (anything else, including a failed look). `stat` without -L reports a symlink as itself.
+async function folderStatus(deps) {
+  const st = deps.state;
+  try {
+    if (!st.user) {
+      const id = await deps.exec("/usr/bin/id", ["-un"]);
+      if (id?.code !== 0 || !String(id.stdout).trim()) return "unsafe";
+      st.user = String(id.stdout).trim();
+    }
+    const r = await deps.exec("/usr/bin/stat", ["-f", "%Su %Lp %HT", notchDir(deps)]);
+    if (r?.code !== 0) return /no such file or directory/i.test(String(r?.stderr ?? "")) ? "missing" : "unsafe";
+    const m = /^(\S+) (\d{3,4}) (.+)$/.exec(String(r.stdout).trim());
+    return m && m[1] === st.user && m[2] === "700" && m[3] === "Directory" ? "private" : "unsafe";
+  } catch { return "unsafe"; }
+}
+export const folderPrivate = async (deps) => (await folderStatus(deps)) === "private";
+
+// The weekly limit the glance shows: the Claude account most used this week, as "62%" with its reset in ms. Null with
+// no reading, or when the week has reset since the reading.
+export function limitsOf(data, now) {
+  let best = null;
+  for (const a of merge(readings(data)).claude) {
+    const w = a.reading?.weekly;
+    if (!w || !Number.isFinite(w.resets_at) || w.resets_at * 1000 <= now) continue;
+    const used = Number.isFinite(w.used) ? w.used : 100 - w.left;
+    if (!best || used > best.used) best = { used, resetsAt: w.resets_at * 1000 };
+  }
+  return best ? { week: `${Math.round(best.used)}%`, resetsAt: Math.round(best.resetsAt) } : null;
+}
+
+// The tab in front: the agent the visible Flockbook chat shows, else the focused terminal. Written from each top
+// view's 1 s timer, only while this window is the active one, and only when it changed or is a second old (R10, R21, R22).
+export function noteFront(now = Date.now(), deps = defaultDeps) {
+  let win = null;
+  try { win = deps.window(); } catch { return; }
+  if (win?.platform !== "macos" || !win.active) return;
+  const address = deps.shownScreen() === "chat" ? deps.currentAgent()?.address ?? null : deps.focused()?.terminal ?? null;
+  const rec = deps.shared(KEY_NOTCH_FRONT);
+  if (rec && rec.address === address && now - rec.at < FRONT_REFRESH_MS) return;
+  deps.setShared(KEY_NOTCH_FRONT, { address, at: now });
+}
+
+// Reads for one address run in the background, one in flight each; what comes back touches the cache only while this
+// copy still holds the claim and the cache is the one the read started for (R3, R18).
+function startReads(st, deps, now, needs, fin) {
+  const cards = st.cards, hand = st.hand;
+  const live = () => st.cards === cards && mine(deps);
+  const go = (key, body) => {
+    st.inflight.add(key);
+    (async () => { try { await body(); } catch { /* the entry keeps what it had */ } finally { st.inflight.delete(key); } })();
+  };
+  for (const a of needs) {
+    const key = `card:${a.address}`, prev = cards.get(a.address);
+    if (st.inflight.has(key) || (prev && now - prev.at < CARD_MS)) continue;
+    const entry = prev ?? { card: null, path: null, at: now };
+    entry.at = now; cards.set(a.address, entry);
+    go(key, async () => {
+      const r = await deps.card(a.address);
+      if (!live()) return;
+      const line = r?.error ? null : (r?.lines ?? []).find((l) => l.type === "card");
+      const card = line?.kind ? line : null;
+      let path = null;
+      if (card?.kind === "approval" || card?.kind === "question") {
+        const h = await deps.readHandoff(a.address);
+        if (!live()) return;
+        path = h?.seen?.path ?? null;
+      }
+      entry.card = card; entry.path = path;
+    });
+  }
+  for (const a of fin) {
+    const key = `hand:${a.address}`, prev = hand.get(a.address);
+    if (st.inflight.has(key) || (prev && now - prev.at < HANDOFF_MS)) continue;
+    const entry = prev ?? { value: null, path: null, at: now };
+    entry.at = now; hand.set(a.address, entry);
+    go(key, async () => {
+      const h = await deps.readHandoff(a.address);
+      if (!live()) return;
+      entry.path = h?.seen?.path ?? null;
+      entry.value = h?.prompt ? { prompt: h.prompt, path: entry.path, file: h.file ?? null } : null;
+    });
+  }
+}
+
+// What buildState reads, from the live lists and what the background reads cached so far.
+function gather(st, deps, now, all, need, fin) {
+  const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
+  const base = (a) => ({ address: a.address, title: sessionTitle(a) ?? "", where: a.space_name ?? "" });
+  const handoffOf = (a) => st.hand.get(a.address)?.value ?? null;
+  const rec = deps.shared(KEY_NOTCH_FRONT);
+  return {
+    needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, askLine: deps.askLine(a.address) }; }),
+    agents: all.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, status: a.status, handoff: handoffOf(a) })),
+    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a) })),
+    working: all.filter((a) => a.status === "working" && !needSet.has(a.address)).map((a) => ({ ...base(a), path: null })),
+    idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address)).length,
+    alerts: { needed: deps.alertOn("needed"), finished: deps.alertOn("finished") },
+    settings: settingsOf(deps, true),
+    limits: limitsOf(deps.usage(), now),
+    front: rec && rec.at <= now + FRONT_MS && now - rec.at < FRONT_MS ? rec.address ?? null : null,
+  };
+}
+const settingsOf = (deps, notes) => ({ notes, counts: deps.setting("notch_counts") !== "off", glance: deps.setting("notch_glance") !== "off", floating: deps.setting("notch_floating") !== "off" });
+
+// Writes `state` as state.json when `ok()` still holds right before the write. The write is compare-and-swap on the
+// text last seen (read once, then the text this copy wrote); a refusal forgets it, so the next tick reads again and
+// tries again. One write at a time per copy. True when written.
+async function publish(st, deps, state, ok, key = null) {
+  if (st.writing) return false;
+  st.writing = true;
+  try {
+    const file = stateFile(deps);
+    let expected = st.expected;
+    if (expected === undefined) expected = await deps.readTextFile(file);
+    if (!ok()) return false;   // after the read: a takeover during it ends here
+    const text = JSON.stringify(state);
+    try { await deps.writeTextFile(file, text, expected); } catch { st.expected = undefined; return false; }
+    st.expected = text; st.lastKey = key; st.lastWriteAt = state.at;
+    return true;
+  } finally { st.writing = false; }
+}
+
+// Master switch turned off: one final state with settings.notes = false (folder-checked), then memory is dropped (R11, R20).
+async function goOff(st, deps, now) {
+  const mem = st.mem;
+  if (!mem || !st.wroteNotes) { dropMemory(st); return; }
+  const status = await folderStatus(deps);
+  st.folder = { at: now, status };
+  if (status !== "private") { dropMemory(st); if (status === "unsafe") setProblem(deps, PROBLEM); return; }
+  const ok = () => mine(deps) && st.mem === mem;
+  if (!ok()) return;
+  const { state } = buildState({ settings: settingsOf(deps, false) }, mem, deps.shared(KEY_NOTCH_DONE) ?? {}, now);
+  if (await publish(st, deps, state, ok)) dropMemory(st);
+}
+const setProblem = (deps, text) => { if ((deps.shared(KEY_NOTCH_PROBLEM) ?? null) !== text) deps.setShared(KEY_NOTCH_PROBLEM, text); };
+
+// The timer's handler. Order matters and nothing slow is awaited: (1) macOS only; (2) the master switch; (3) take or
+// renew the claim; (4) off: one final state; (5) the folder; (6) background reads; (7) build and publish; (8) actions.
+export async function notchTimer(cx, now = Date.now(), deps = defaultDeps) {
+  const st = deps.state;
+  if (deps.platform() !== "macos") return;
+  const on = await deps.readFlag();
+  // (3) The standing claim is mine: renewed every 2 s, same generation. Free or run out: taken, new generation. Else not mine.
+  const claim = deps.shared(KEY_NOTCH_BUSY);
+  if (claim?.token === st.token) {
+    if (now - claim.at >= RENEW_MS) deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
+  } else if (!claim || now - claim.at >= CLAIM_MS) {
+    deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
+    dropMemory(st); st.folder = null;
+  } else { dropMemory(st); return; }
+  // (4)
+  if (!on) { await goOff(st, deps, now); return; }
+  // (5) A folder that is not there yet is left alone (the notch app makes it); one that is there but open is a problem.
+  if (!st.folder || now - st.folder.at >= FOLDER_MS) {
+    const status = await folderStatus(deps);
+    st.folder = { at: now, status };
+    if (!mine(deps)) return;
+  }
+  const status = st.folder.status;
+  if (status !== "private") { dropMemory(st); if (status === "unsafe") setProblem(deps, PROBLEM); return; }
+  if (deps.shared(KEY_NOTCH_PROBLEM) != null) deps.setShared(KEY_NOTCH_PROBLEM, null);
+  if (!st.mem) st.mem = freshMemory(new Map(deps.agents().map((a) => [a.address, a.status])));
+  const mem = st.mem;
+  const ok = () => mine(deps) && st.mem === mem && st.folder?.status === "private";
+  // (6)
+  const all = deps.agents(), need = deps.needing(), fin = deps.finished();
+  const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
+  for (const k of [...st.cards.keys()]) if (!needSet.has(k)) st.cards.delete(k);
+  for (const k of [...st.hand.keys()]) if (!finSet.has(k)) st.hand.delete(k);
+  startReads(st, deps, now, need, fin);
+  const input = gather(st, deps, now, all, need, fin);
+  // (7)
+  if (!ok()) return;
+  const prevDone = deps.shared(KEY_NOTCH_DONE) ?? {};
+  const { state, done } = buildState(input, mem, prevDone, now);
+  if (done !== prevDone) deps.setShared(KEY_NOTCH_DONE, done);
+  const key = JSON.stringify({ ...state, at: 0 });
+  if (key !== st.lastKey || now - st.lastWriteAt >= REFRESH_MS) {
+    if (await publish(st, deps, state, ok, key)) st.wroteNotes = true;
+  }
+  // (8)
+  if (ok()) startActions(cx, mem, now, deps);
+}
+
+// Task 5 fills this in: reads the inbox and starts one task per new action. Called once per firing while this copy
+// holds the claim and the folder is private.
+export function startActions(cx, mem, now, deps) { void cx; void mem; void now; void deps; }
+
+export const defaultDeps = {
+  state: newWriterState(),
+  now: () => Date.now(),
+  platform: () => { try { return window()?.platform ?? null; } catch { return null; } },
+  appHome, exec, readTextFile, writeTextFile, shared, setShared,
+  readFlag: readNotchFlag,
+  card: (address) => sidecar.card(address), readHandoff,
+  agents, needing, finished, askLine: (address) => askLine(askOf(address)),
+  usage: () => shared(KEY_USAGE), setting, alertOn,
+  window, focused, shownScreen, currentAgent,
+};

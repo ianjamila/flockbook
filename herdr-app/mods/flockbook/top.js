@@ -10,6 +10,7 @@ import { spaceAgents, spaceTabs, activeTab, currentAgent, currentTerminal, tabLa
 import { loadConfig, pollUpdate, updateDot, stepTextSize } from "./config.js";
 import { syncPrograms } from "./programs.js";   // s43: Herdr's own + menu's account rows
 import { loadAlerts } from "./alerts.js";        // owner 11-19: the per-kind ping switches, Herdr's sounds kept in line
+import { notchTimer, noteFront, NOTCH_MS } from "./notch.js";   // the notch's writer (one copy holds the claim) and the front-tab record
 import { checkHelperPatch } from "./patchcheck.js";
 import { startAwake } from "./awake.js";
 import { asksTick, TICK_MS as ASKS_MS } from "./asks.js";
@@ -112,6 +113,9 @@ export function startTop(cx, owner) {
     }
   });
   cx?.spawn?.(async (cx) => { await loadSidebar(); cx.notify(); });
+  // The notch (notch.js): every second this window's front tab is noted (only while it is the active window), and the
+  // writer tick runs as its own task so nothing slow can hold the next firing (the claim, the master switch, publication).
+  cx?.timer?.every(NOTCH_MS, (cx) => { noteFront(Date.now()); cx.spawn(async (cx) => { await notchTimer(cx); }); });
   // The settings file, read again each minute (someone may edit it), and the update check (pollUpdate
   // asks the helper at most once an hour).
   // Also: whether a Flockbook update put the official helper over the patched one (patchcheck.js, every 10 min).

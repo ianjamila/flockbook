@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE } from "../mods/flockbook/notch.js";
+import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT } from "../mods/flockbook/notch.js";
+import { KEY_NOTCH_FLAG, KEY_NOTCH_PROBLEM, readNotchFlag } from "../mods/flockbook/alerts.js";
+import * as fakeHerdr from "./stub/herdr.mjs";
 import * as C from "./fixtures/cards.mjs";
 
 const T0 = 1_764_400_000_000;
@@ -262,4 +264,420 @@ test("the needed alert off: no needs notes, counts and glance rows stay, finishe
   assert.equal(state.glance.needs.length, 3);
   for (const r of state.glance.needs) assert.deepEqual(mem.ids.get(r.id).actions, ["open"]);
   assert.equal(state.glance.alerts.needed, false);
+});
+
+// ---- Task 4: the writer's timer (claim, folder check, live state, front tab) ----
+// A world holds what two copies of the mod share: Herdr's shared(), the files, the folder, the helper's cards. Each
+// copy has its own writer state (module memory) and its own log of what it called.
+const DIR = "/app/flockbook/notch", STATE = `${DIR}/state.json`;
+const PROBLEM_TEXT = "Notch folder is not private: notes and actions are off";
+const lag = () => new Promise((r) => setImmediate(r));
+const deferred = () => { let go; const p = new Promise((r) => { go = r; }); return Object.assign(p, { go }); };
+const A1 = { address: "t1", status: "blocked", title: "✳ Fix the login", space_name: "app", tab: "tb1" };
+function world(extra = {}) {
+  fakeHerdr.reset();
+  return { now: T0, shared: { [KEY_NOTCH_FLAG]: true }, files: new Map(), flag: true, folder: { owner: "me", mode: "700", type: "Directory", missing: false },
+    agents: [], needs: [], fin: [], cards: {}, holds: {}, settings: {}, usage: null, front: null, platform: "macos", rejectNext: 0, writes: [], sets: [], log: [], ...extra };
+}
+function copy(w, name = "A", over = {}) {
+  const st = newWriterState();
+  const note = (...a) => w.log.push([name, ...a]);
+  return { name, state: st, now: () => w.now, platform: () => w.platform, appHome: () => "/app",
+    exec: async (cmd, args) => {
+      note("exec", cmd);
+      if (cmd === "/usr/bin/stat" && w.statHold) await w.statHold.shift();
+      if (cmd === "/usr/bin/id") return { code: 0, stdout: "me\n", stderr: "" };
+      if (w.folder.missing) return { code: 1, stdout: "", stderr: `stat: ${DIR}: No such file or directory` };
+      return { code: 0, stdout: `${w.folder.owner} ${w.folder.mode} ${w.folder.type}\n`, stderr: "" };
+    },
+    readTextFile: async (p) => { note("read", p); if (w.readHold) await w.readHold.shift(); return w.files.get(p) ?? null; },
+    writeTextFile: async (p, text, expected) => {
+      note("write", p);
+      if (w.rejectNext > 0) { w.rejectNext--; throw new Error("stale snapshot"); }
+      if ((w.files.get(p) ?? null) !== expected) throw new Error("stale snapshot");
+      w.files.set(p, text); w.writes.push({ by: name, p, text, at: w.now });
+    },
+    shared: (k) => w.shared[k], setShared: (k, v) => { w.shared[k] = v; w.sets.push([name, k, v, w.now]); },
+    readFlag: async () => w.flag,
+    card: async (a) => {
+      note("card", a);
+      const hold = w.holds[a]?.shift();
+      if (hold) await hold;
+      return { lines: w.cards[a] ? [w.cards[a]] : [], error: null };
+    },
+    readHandoff: async (a) => { note("handoff", a); return w.hand?.[a] ?? { prompt: null, file: null, seen: { agent: "claude", path: `/log/${a}.jsonl` }, problem: null }; },
+    agents: () => w.agents, needing: () => w.agents.filter((a) => w.needs.includes(a.address)), finished: () => w.agents.filter((a) => w.fin.includes(a.address)),
+    askLine: () => "ready to merge", usage: () => w.usage, setting: (k) => w.settings[k] ?? "on", alertOn: () => true,
+    window: () => ({ platform: w.platform, active: w.active ?? true }), focused: () => w.focused ?? null, shownScreen: () => w.screen ?? "chat", currentAgent: () => w.chatAgent ?? null,
+    ...over };
+}
+const fire = async (d, w, t) => { w.now = T0 + t; await notchTimer({}, T0 + t, d); await lag(); await lag(); };
+// A firing that stays pending (its own spawned task): the timer's next firing does not wait for it.
+const fireHeld = async (d, w, t) => { w.now = T0 + t; const p = notchTimer({}, T0 + t, d); await lag(); await lag(); return p; };
+const lastState = (w) => JSON.parse(w.files.get(STATE));
+const stateWrites = (w, by) => w.writes.filter((x) => x.p === STATE && (!by || x.by === by));
+const claimOf = (w) => w.shared[KEY_NOTCH_BUSY];
+const bothTabs = (w) => { w.agents = [A1, { address: "pc/t2", status: "blocked", title: "Remote job", space_name: "ops", tab: "tb2" }]; w.needs = ["t1", "pc/t2"]; w.cards = { t1: C.approval, "pc/t2": { ...C.approval, request: "r-remote" } }; };
+
+test("one writer across two copies", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const a = copy(w, "A"), b = copy(w, "B");
+  for (let t = 0; t <= 5000; t += 1000) { await fire(a, w, t); await fire(b, w, t); }
+  assert.equal(claimOf(w).token, a.state.token);
+  assert.equal(stateWrites(w, "B").length, 0);
+  assert.ok(stateWrites(w, "A").length >= 2);
+  assert.equal(w.log.filter((l) => l[0] === "B" && l[1] !== "exec").length, 0, "the copy that lost the claim reads and writes nothing");
+  assert.equal(new Set(stateWrites(w).map((x) => JSON.parse(x.text).generation)).size, 1);
+});
+
+test("a reload's stale claim frees in 6 s", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const old = copy(w, "old"), fresh = copy(w, "new");
+  await fire(old, w, 0);
+  const g1 = lastState(w).generation;
+  await fire(fresh, w, 5999);
+  assert.equal(claimOf(w).token, old.state.token, "still the old copy's at 5.999 s");
+  assert.equal(stateWrites(w, "new").length, 0);
+  await fire(fresh, w, 6000);
+  assert.equal(claimOf(w).token, fresh.state.token);
+  assert.ok(stateWrites(w, "new").length >= 1);
+  assert.notEqual(lastState(w).generation, g1);
+});
+
+test("new claim draws a new generation", async () => {
+  const w = world();
+  const a = copy(w, "A"), b = copy(w, "B");
+  await fire(a, w, 0);
+  const g1 = lastState(w).generation;
+  await fire(b, w, 6000);                 // A stopped renewing: B takes over
+  const g2 = lastState(w).generation;
+  assert.notEqual(g2, g1);
+  await fire(a, w, 12_000);               // B stopped: A takes it back, again new
+  assert.notEqual(lastState(w).generation, g2);
+  assert.notEqual(lastState(w).generation, g1);
+});
+
+test("renewing my own claim keeps the generation", async () => {
+  const w = world();
+  const a = copy(w, "A");
+  for (let t = 0; t <= 9000; t += 1000) await fire(a, w, t);
+  assert.equal(new Set(stateWrites(w).map((x) => JSON.parse(x.text).generation)).size, 1);
+  assert.equal(claimOf(w).at, T0 + 8000, "renewed every 2 s");
+  assert.equal(claimOf(w).token, a.state.token);
+});
+
+test("paused in the log-path read after the card, takeover by B, A resumes: A writes nothing", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); let first = true;
+  const a = copy(w, "A", { readHandoff: async (addr) => { w.log.push(["A", "handoff", addr]); if (first) { first = false; await hold; } return { prompt: null, file: null, seen: { agent: "claude", path: "/log/old.jsonl" }, problem: null }; } });
+  const b = copy(w, "B");
+  await fire(a, w, 0);
+  await lag();
+  await fire(b, w, 6000);
+  await fire(b, w, 7000);
+  const text = w.files.get(STATE), aCalls = w.log.filter((l) => l[0] === "A").length;
+  hold.go(); await lag(); await lag();
+  assert.equal(w.files.get(STATE), text);
+  assert.equal(w.log.filter((l) => l[0] === "A").length, aCalls);
+  assert.equal(a.state.cards.get("t1")?.path ?? null, null, "the late answer never reaches the cache");
+});
+
+test("paused writer A, takeover by B, A resumes: A writes nothing and calls no helper", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); w.holds.t1 = [hold];    // A's first card read hangs
+  const a = copy(w, "A"), b = copy(w, "B");
+  await fire(a, w, 0);
+  assert.equal(w.log.filter((l) => l[0] === "A" && l[1] === "card").length, 1, "A's read is in flight");
+  await fire(b, w, 6000);                           // A's claim expired: B takes over
+  assert.equal(claimOf(w).token, b.state.token);
+  const before = stateWrites(w, "B").length, text = w.files.get(STATE);
+  assert.ok(before >= 1);
+  const aCalls = w.log.filter((l) => l[0] === "A").length;
+  hold.go();                                        // A's read comes back
+  await lag(); await lag();
+  assert.equal(w.log.filter((l) => l[0] === "A").length, aCalls, "no helper call, no file read or write after the takeover");
+  assert.equal(w.files.get(STATE), text, "A wrote nothing");
+  await fire(a, w, 7000);                           // and A's next firing sees B's claim
+  assert.equal(w.log.filter((l) => l[0] === "A").length, aCalls);
+  assert.equal(stateWrites(w, "A").filter((x) => x.at > T0 + 5000).length, 0);
+});
+
+test("paused in the state file read, takeover by B, A resumes: A writes nothing", async () => {
+  const w = world();
+  const hold = deferred(); w.readHold = [hold];     // A's first look at state.json hangs
+  const a = copy(w, "A"), b = copy(w, "B");
+  const pending = fireHeld(a, w, 0);
+  await lag();
+  assert.equal(w.writes.length, 0);
+  w.readHold = undefined;
+  await fire(b, w, 6000);
+  const text = w.files.get(STATE);
+  assert.ok(text, "B published");
+  hold.go(); await pending; await lag();
+  assert.equal(w.files.get(STATE), text);
+  assert.equal(stateWrites(w, "A").length, 0);
+});
+
+test("paused in the folder check, takeover by B, A resumes: A calls no helper", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); w.statHold = [hold];
+  const a = copy(w, "A"), b = copy(w, "B");
+  const pending = fireHeld(a, w, 0);
+  await fire(b, w, 6000);
+  const aCalls = w.log.filter((l) => l[0] === "A").length;
+  hold.go(); await pending; await lag();
+  assert.equal(w.log.filter((l) => l[0] === "A").length, aCalls, "no card read, no file read or write");
+  assert.equal(stateWrites(w, "A").length, 0);
+});
+
+test("a 12 s remote card read does not stop renewal or publication", async () => {
+  const w = world(); bothTabs(w);
+  const hold = deferred(); w.holds["pc/t2"] = [hold];
+  const a = copy(w, "A");
+  for (let t = 0; t <= 12_000; t += 1000) await fire(a, w, t);
+  assert.ok(claimOf(w).at >= T0 + 10_000, "the claim kept being renewed");
+  const s = lastState(w);
+  assert.ok(s.notes.some((n) => n.kind === "approval" && n.title.includes("Fix the login")), "the local approval note is out");
+  assert.equal(new Set(stateWrites(w).map((x) => JSON.parse(x.text).generation)).size, 1, "the generation never changed");
+  assert.equal(w.log.filter((l) => l[1] === "card" && l[2] === "pc/t2").length, 1, "one remote read, still waiting");
+  hold.go(); await lag(); await lag();
+  await fire(a, w, 13_000);
+  assert.ok(lastState(w).notes.some((n) => n.kind === "approval" && n.where.endsWith("· pc")), "the remote card joins when it arrives");
+});
+
+test("off while a remote read is suspended takes effect on the next firing", async () => {
+  const w = world(); bothTabs(w);
+  const hold = deferred(); w.holds["pc/t2"] = [hold];
+  const a = copy(w, "A");
+  for (let t = 0; t <= 2000; t += 1000) await fire(a, w, t);
+  const n = stateWrites(w).length;
+  w.flag = false;
+  await fire(a, w, 3000);
+  assert.equal(stateWrites(w).length, n + 1);
+  assert.equal(lastState(w).settings.notes, false);
+  hold.go(); await lag(); await lag();
+  await fire(a, w, 4000);
+  assert.equal(stateWrites(w).length, n + 1, "the returning read writes nothing");
+});
+
+test("two card reads for one address never overlap", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); w.holds.t1 = [hold];
+  const a = copy(w, "A");
+  const cards = () => w.log.filter((l) => l[1] === "card").length;
+  for (const t of [0, 4000, 8000]) await fire(a, w, t);
+  assert.equal(cards(), 1, "the first read is still in flight: no second one");
+  hold.go(); await lag(); await lag();
+  await fire(a, w, 9000);
+  assert.equal(cards(), 2, "after it returned and 3 s passed, the next one starts");
+  await fire(a, w, 10_000);
+  assert.equal(cards(), 2, "not again within 3 s");
+});
+
+test("ten idle firings make at most five shared writes", async () => {
+  const w = world();
+  const a = copy(w, "A");
+  for (let t = 0; t < 10_000; t += 1000) await fire(a, w, t);
+  assert.ok(w.sets.length <= 5, `shared writes: ${JSON.stringify(w.sets.map((s) => s[1]))}`);
+  assert.ok(w.sets.every((s) => s[1] === KEY_NOTCH_BUSY));
+});
+
+test("unchanged state still refreshes every 3 s", async () => {
+  const w = world();
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  assert.equal(stateWrites(w).length, 1);
+  await fire(a, w, 1000); await fire(a, w, 2000);
+  assert.equal(stateWrites(w).length, 1, "nothing changed: no write at +1 s or +2 s");
+  await fire(a, w, 3000);
+  const writes = stateWrites(w);
+  assert.equal(writes.length, 2, "a write at +3 s");
+  const [first, last] = writes.map((x) => JSON.parse(x.text));
+  assert.equal(last.at, T0 + 3000);
+  assert.deepEqual({ ...last, at: 0 }, { ...first, at: 0 });
+});
+
+test("stale write retries next tick", async () => {
+  const w = world(); w.rejectNext = 1;
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  assert.equal(w.files.has(STATE), false, "the first write was refused");
+  await fire(a, w, 1000);
+  assert.equal(w.files.has(STATE), true, "the next tick wrote it");
+});
+
+test("not on Windows", async () => {
+  const w = world({ platform: "windows" });
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 3000);
+  assert.deepEqual([w.log, w.sets, w.writes], [[], [], []]);
+});
+
+test("no folder yet: nothing written or read", async () => {
+  const w = world(); w.folder.missing = true; w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const a = copy(w, "A");
+  for (let t = 0; t <= 4000; t += 1000) await fire(a, w, t);
+  assert.deepEqual(w.log.filter((l) => l[1] !== "exec"), [], "no file read, write or helper call");
+  assert.equal(w.writes.length, 0);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], undefined, "a folder that does not exist is no problem");
+});
+
+test("folder not private: nothing written or read, problem set", async () => {
+  for (const bad of [{ mode: "755" }, { type: "Symbolic Link" }, { owner: "someone" }]) {
+    const w = world(); Object.assign(w.folder, bad); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+    const a = copy(w, "A");
+    for (let t = 0; t <= 3000; t += 1000) await fire(a, w, t);
+    assert.deepEqual(w.log.filter((l) => l[1] !== "exec"), [], JSON.stringify(bad));
+    assert.equal(w.writes.length, 0, JSON.stringify(bad));
+    assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT, JSON.stringify(bad));
+    assert.equal(w.sets.filter((s) => s[1] === KEY_NOTCH_PROBLEM).length, 1, "set once");
+  }
+});
+
+test("folderPrivate: the three facts, and a failed exec is not private", async () => {
+  const w = world(); const d = copy(w);
+  assert.equal(await folderPrivate(d), true);
+  assert.equal(await folderPrivate({ ...d, exec: async () => { throw new Error("no stat"); } }), false);
+  assert.equal(await folderPrivate({ ...d, exec: async () => ({ code: 1, stdout: "", stderr: "boom" }) }), false);
+  Object.assign(w.folder, { mode: "750" });
+  assert.equal(await folderPrivate(d), false);
+});
+
+test("master off writes one off state and stops", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 1000);
+  const g1 = lastState(w).generation, n = stateWrites(w).length;
+  w.flag = false;
+  await fire(a, w, 2000);
+  const off = lastState(w);
+  assert.equal(stateWrites(w).length, n + 1);
+  assert.deepEqual([off.settings.notes, off.notes, off.counts, off.glance, off.generation], [false, [], { working: 0, needs: 0, ready: 0 }, null, g1]);
+  for (const t of [3000, 4000, 8000]) await fire(a, w, t);
+  assert.equal(stateWrites(w).length, n + 1, "nothing more while off");
+});
+
+test("off then on draws a new generation", async () => {
+  const w = world();
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  const g1 = lastState(w).generation;
+  w.flag = false; await fire(a, w, 1000);
+  w.flag = true; await fire(a, w, 2000);
+  const s = lastState(w);
+  assert.equal(s.settings.notes, true);
+  assert.notEqual(s.generation, g1);
+});
+
+test("cnotify off acts on the next firing (the flag file, read every firing)", async () => {
+  const w = world();
+  w.shared = fakeHerdr.fake.shared;
+  w.shared[KEY_NOTCH_BUSY] = undefined;
+  let text = "on\n";
+  fakeHerdr.fake.readText = async (p) => (String(p).endsWith("notify-notch") ? text : null);
+  const a = copy(w, "A", { readFlag: readNotchFlag, shared: (k) => fakeHerdr.fake.shared[k], setShared: (k, v) => { fakeHerdr.fake.shared[k] = v; w.sets.push(["A", k, v]); } });
+  await fire(a, w, 0);
+  assert.equal(lastState(w).settings.notes, true);
+  text = "off\n";
+  await fire(a, w, 1000);
+  assert.equal(lastState(w).settings.notes, false, "one firing later");
+});
+
+test("off-state write skipped when the folder is not private", async () => {
+  const w = world();
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  const n = stateWrites(w).length;
+  w.folder.mode = "755"; w.flag = false;
+  await fire(a, w, 1000);
+  assert.equal(stateWrites(w).length, n);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT);
+});
+
+test("folder private → writable by others → repaired: new generation, the old inbox entry is ignored", async () => {
+  const w = world();
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  const g1 = lastState(w).generation;
+  w.folder.mode = "777";
+  for (let t = 1000; t <= 11_000; t += 1000) await fire(a, w, t);   // the check runs every 10 s
+  const n = stateWrites(w).length;
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT);
+  for (let t = 12_000; t <= 14_000; t += 1000) await fire(a, w, t);
+  assert.equal(stateWrites(w).length, n, "not a byte while it is open");
+  w.folder.mode = "700";
+  for (let t = 15_000; t <= 22_000; t += 1000) await fire(a, w, t);
+  const s = lastState(w);
+  assert.notEqual(s.generation, g1, "a click carrying the old generation can no longer match");
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], null, "the problem is cleared");
+});
+
+test("sub-switches reach the state", async () => {
+  const w = world(); w.settings = { notch_counts: "off", notch_glance: "off", notch_floating: "on" };
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  assert.deepEqual(lastState(w).settings, { notes: true, counts: false, glance: false, floating: true });
+});
+
+test("the live readers feed the glance: working, ready with a hand-off, idle count, limits", async () => {
+  const w = world();
+  const done = { address: "t3", status: "done", title: "✳ Ship it", space_name: "app", tab: "tb3" };
+  w.agents = [{ address: "t4", status: "working", title: "✳ Build it", space_name: "app", tab: "tb4" }, done, { address: "t5", status: "idle", title: "", space_name: "app", tab: "tb5" }];
+  w.fin = ["t3"]; w.hand = { t3: { prompt: "SECRET", file: null, seen: { agent: "claude", path: "/log/t3.jsonl" }, problem: null } };
+  w.usage = { sources: { "": { lines: [{ type: "usage", kind: "claude", at: T0, email: "a@b.c", config: "/c", weekly: { left: 38, used: 62, resets_at: (T0 + 3_600_000) / 1000 } }] } } };
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 1000);
+  const g = lastState(w).glance;
+  assert.deepEqual(g.working.map((r) => r.title), ["Build it"]);
+  assert.deepEqual(g.ready.map((r) => r.title), ["Ship it"]);
+  assert.equal(g.idleNoHandoff, 1);
+  assert.deepEqual(g.limits, { week: "62%", resetsAt: T0 + 3_600_000 });
+  assert.equal(w.files.get(STATE).includes("SECRET"), false);
+});
+
+// ---- the front-tab record ----
+const frontOf = (w) => w.shared[KEY_NOTCH_FRONT];
+test("inactive window never overwrites the front record", () => {
+  const w = world({ active: false, focused: { terminal: "t9" } });
+  const d = copy(w);
+  noteFront(T0, d);
+  assert.equal(frontOf(w), undefined);
+  w.shared[KEY_NOTCH_FRONT] = { address: "t1", at: T0 - 100 };
+  noteFront(T0 + 1500, d);
+  assert.deepEqual(frontOf(w), { address: "t1", at: T0 - 100 });
+});
+
+test("front record older than 2 s is ignored", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  w.shared[KEY_NOTCH_FRONT] = { address: "t1", at: T0 };
+  const a = copy(w, "A");
+  await fire(a, w, 1500); await fire(a, w, 1600);
+  assert.deepEqual([lastState(w).notes.length, lastState(w).counts.needs], [0, 1], "front: no note, still counted");
+  await fire(a, w, 2000);
+  assert.equal(lastState(w).notes.length, 1, "2 s old: not front any more");
+});
+
+test("front = the chat's agent when the chat shows, else the focused terminal", () => {
+  const w = world({ screen: "chat", chatAgent: { address: "t1" }, focused: { terminal: "t9" } });
+  const d = copy(w);
+  noteFront(T0, d);
+  assert.equal(frontOf(w).address, "t1");
+  w.screen = "overview"; w.now = T0 + 1500;
+  noteFront(T0 + 1500, d);
+  assert.deepEqual(frontOf(w), { address: "t9", at: T0 + 1500 });
+  w.focused = null; w.screen = "needs";
+  noteFront(T0 + 3000, d);
+  assert.deepEqual(frontOf(w), { address: null, at: T0 + 3000 });
+});
+
+test("front record not rewritten when unchanged and under 1 s", () => {
+  const w = world({ screen: "chat", chatAgent: { address: "t1" } });
+  const d = copy(w);
+  noteFront(T0, d); noteFront(T0 + 400, d); noteFront(T0 + 900, d);
+  assert.equal(w.sets.filter((s) => s[1] === KEY_NOTCH_FRONT).length, 1);
+  w.chatAgent = { address: "t2" };
+  noteFront(T0 + 950, d);
+  assert.equal(frontOf(w).address, "t2", "a changed address is written at once");
+  noteFront(T0 + 1900, d); noteFront(T0 + 1950, d);
+  assert.equal(w.sets.filter((s) => s[1] === KEY_NOTCH_FRONT).length, 3, "and a record a second old is refreshed");
 });
