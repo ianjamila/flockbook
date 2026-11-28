@@ -304,7 +304,8 @@ export class OverviewView {
     // What it works on, in plain words (owner 11-12): "Now: …" while working, "Last: …" after; the hover tells the story.
     const nw = nowOf(a?.address), about = aboutOf(a?.address);
     const runNote = a?.address ? this.runNote(a.address) : null;
-    const card = h_flex().id(`ov-${tab.id}`).w(w).max_w_full().h(64 + (this.tall ? 20 : 0) + (this.tallAbout ? 20 : 0) + (this.tallRun ? 20 : 0)).px(16).gap(12).items_center().flex_none().rounded(12)
+    const acts = ss?.key === "handoff" && Boolean(a?.address);
+    const card = h_flex().id(`ov-${tab.id}`).w(w).max_w_full().h(64 + (this.tall ? 20 : 0) + (this.tallAbout ? 20 : 0) + (this.tallRun ? 20 : 0) + (this.tallActs ? 28 : 0)).px(16).gap(12).items_center().flex_none().rounded(12)
       .bg(t.raised).border(1).border_color(t.border).hover((s) => s.bg(t.hover))
       .on_click(() => openTab(space.id, tab))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openMenu(tabItems(tab, { agent: a ?? null, spaceId: space.id, list: (space.tabs ?? []).filter((x) => !x.settled) })); })
@@ -315,9 +316,6 @@ export class OverviewView {
           .when(Boolean(moved), (el) => el.child(h_flex().id(`ov-moved-${tab.id}`).flex_none().gap(4).items_center().text_size(11.5).text_color(t.accent)
             .tooltip(badgeTip(moved)).child(svg(icon("moved")).size(11)).child("moved here")))
           .when(Boolean(suggestBadge(a, t, `ov-sg-${tab.id}`)), (el) => el.child(suggestBadge(a, t, `ov-sg-${tab.id}`)))
-          .when(ss?.key === "handoff" && Boolean(a?.address), (el) => el.child(this.copyButton(`ov-copy-${tab.id}`, a.address, t))
-            .child(this.fullButton(`ov-full-${tab.id}`, a.address, t))
-            .when(Boolean(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t)), (e2) => e2.child(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t))))
           .when(Boolean(when), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.muted).child(when)))
           // The hover box opens from this ⓘ only (owner 11-12: opening on the whole card covered the cards below it,
           // so the next card could not be clicked). A click on it opens the tab, as the card does.
@@ -336,7 +334,13 @@ export class OverviewView {
           .child(`${tabNow(tab) === "working" || nw.helpers.length ? "Now" : "Last"}: ${nw.now}`)))
         // A Clear & re-enter run's result, while its record shows (the Finished screen shows the same).
         .when(Boolean(runNote), (el) => el.child(div().id(`ov-run-${tab.id}`).w_full().truncate().text_size(12).text_color(runNote.bad ? t.blocked : t.foreground)
-          .tooltip(runNote.note).child(runNote.note))));
+          .tooltip(runNote.note).child(runNote.note)))
+        // A hand-off card's buttons: a row of their own (owner 11-28: in the title row they squeezed the title to nothing
+        // and ran past the card's edge). A click on one does not open the tab, as the card's own click does.
+        .when(acts, (el) => el.child(h_flex().id(`ov-acts-${tab.id}`).w_full().min_w(0).overflow_hidden().pt(4).gap(6).items_center()
+          .child(this.copyButton(`ov-copy-${tab.id}`, a.address, t))
+          .child(this.fullButton(`ov-full-${tab.id}`, a.address, t))
+          .when(Boolean(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t)), (e2) => e2.child(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t))))));
     // The hover (hover.js): what it's about, needs you, now, steps, helpers, freshness, Summarize / Rewrite.
     return card;
   }
@@ -487,6 +491,7 @@ export class OverviewView {
     // One card height for all: the taller one when any card has a "Now" line.
     this.tall = items.some((it) => nowOf(tabAgents(it.tab.id)[0]?.address));
     this.tallAbout = items.some((it) => aboutOf(tabAgents(it.tab.id)[0]?.address));
+    this.tallActs = items.some((it) => subStatus(it.tab)?.key === "handoff" && Boolean(tabAgents(it.tab.id)[0]?.address));
     this.tallRun = items.some((it) => { const ad = tabAgents(it.tab.id)[0]?.address; return Boolean(ad) && Boolean(this.runNote(ad)); });
     const working = items.filter((it) => statusOf(it.tab) === "working").length;
     // The Needs you page's count (questions, extra rounds, merges), which the link opens.

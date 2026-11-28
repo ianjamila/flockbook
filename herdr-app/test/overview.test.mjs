@@ -173,6 +173,22 @@ test("Hand-off given: Copy prompt copies the newest reply's re-entry prompt with
   assert.equal(byId(v.render(fakeCx()), "ov-copy-tb-t2"), null);
 });
 
+// Owner 11-28 (screenshot): the three buttons in the title row squeezed the title to nothing and ran past the card's
+// right edge ("Cle…", a stray "id"). They get a row of their own under the card's lines, and the cards grow to hold it.
+test("Hand-off given: the card's buttons sit on a row of their own, not in the title row, and the card is taller", () => {
+  const v = new OverviewView(fakeCx());
+  fake.shared["flockbook.handoff"] = {};
+  const plainH = byId(v.render(fakeCx()), "ov-tb-t2")._a.h;
+  fake.shared["flockbook.handoff"] = { t2: true };
+  const card = byId(v.render(fakeCx()), "ov-tb-t2");
+  const titleRow = card.kids[1].kids[0];
+  assert.equal(byId(titleRow, "ov-copy-tb-t2"), null, "Copy prompt is not in the title row");
+  assert.equal(byId(titleRow, "ov-full-tb-t2"), null, "Copy full is not in the title row");
+  const acts = byId(card, "ov-acts-tb-t2");
+  assert.ok(acts && byId(acts, "ov-copy-tb-t2") && byId(acts, "ov-full-tb-t2"), "both buttons are in the actions row");
+  assert.equal(card._a.h, plainH + 28, "the card grows by the actions row");
+});
+
 test("Hand-off given: the Since you last looked card of a hand-off tab has Copy prompt too; others don't", async () => {
   atNoon();
   const { KEY_HIST } = await import("../mods/flockbook/history.js");
