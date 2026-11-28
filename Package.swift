@@ -9,6 +9,7 @@ let package = Package(
         .executable(name: "HerdrDesk", targets: ["HerdrDesk"]),
         .executable(name: "flockbook-notify", targets: ["flockbook-notify"]),
         .executable(name: "flockbook-statusline", targets: ["flockbook-statusline"]),
+        .executable(name: "flockbook-notch", targets: ["flockbook-notch"]),
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.9.0"),
@@ -17,6 +18,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "HerdrKit", exclude: ["README.md"]),
+        // The notch's pure model and file logic: Foundation only, so the notch app builds without HerdrKit's SDK needs.
+        .target(name: "NotchKit"),
         .executableTarget(
             name: "HerdrDesk",
             dependencies: [
@@ -30,10 +33,17 @@ let package = Package(
         .executableTarget(name: "HerdrKitChecks", dependencies: ["HerdrKit"]),
         .executableTarget(name: "flockbook-notify", dependencies: ["HerdrKit"]),
         .executableTarget(name: "flockbook-statusline", dependencies: ["HerdrKit"]),
+        .executableTarget(name: "flockbook-notch", dependencies: ["NotchKit"]),
         .testTarget(
             name: "HerdrKitTests",
             dependencies: ["HerdrKit"],
             resources: [.copy("Fixtures")],
+            swiftSettings: [.unsafeFlags(["-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])],
+            linkerSettings: [.unsafeFlags(["-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks", "-Xlinker", "-rpath", "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])]
+        ),
+        .testTarget(
+            name: "NotchKitTests",
+            dependencies: ["NotchKit"],
             swiftSettings: [.unsafeFlags(["-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])],
             linkerSettings: [.unsafeFlags(["-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks", "-Xlinker", "-rpath", "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])]
         ),

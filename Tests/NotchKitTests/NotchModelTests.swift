@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import HerdrKit
+@testable import NotchKit
 
 @Suite struct NotchModelTests {
     static let now: Int64 = 1_764_400_000_000
