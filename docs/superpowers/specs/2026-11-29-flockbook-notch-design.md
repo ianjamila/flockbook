@@ -1,6 +1,6 @@
 # Flockbook in the MacBook notch: design
 
-Date: 2026-11-29 · Branch `custom/flockbook-herdr-plus` (plus build) · Status: draft for the owner's approval
+Date: 2026-11-29 · Branch `custom/flockbook-herdr-plus` (plus build) · Status: APPROVED by the owner 2026-11-29 (four switches; Fable plan pass)
 Approved mockups: https://claude.ai/artifact/LusEZ8sEg1kx1xpDJXHQgk (boards "Try it", "Every state", "Notch")
 
 ## 1. Intent
@@ -196,7 +196,7 @@ into the terminal directly, so no new power is granted. Stated in the doc for th
 
 ## 8. Settings (Flockbook Settings → Alerts, new part "NOTCH")
 
-Proposed four switches (owner to confirm, see section 11):
+Four switches (owner approved 2026-11-29):
 - **Show notes in the notch** (master; truth file `~/.claude/notify-notch`, `cnotify notch on|off`). Off → the mod
   writes no state, the app hides, banners come back.
 - **Activity counts beside the notch**.
@@ -222,10 +222,10 @@ Proposed four switches (owner to confirm, see section 11):
 - Manual on the Mac with THROWAWAY tabs only: approval allow/deny, question choice + typed answer, re-enter, copy,
   open, lid-closed floating pill, Focus on.
 
-## 11. Open for the owner (asked before the plan)
+## 11. Owner answers (2026-11-29)
 
-1. The four switches in section 8, or fewer.
-2. Plan review: Codex at effort high (it carries approvals into terminals); plus one Fable pass on the plan?
+- Four switches as in section 8. Plan review: Codex at effort high, then one Fable pass on the plan.
+
 
 ## 12. Left to the builder
 
