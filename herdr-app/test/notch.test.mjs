@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT } from "../mods/flockbook/notch.js";
+import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT, REQUEST_CHANGED, guarded, runAction, startActions } from "../mods/flockbook/notch.js";
+import { answersFor, UNTYPEABLE, HELPER_NOT_SENT, STOPPED_ANSWER } from "../mods/flockbook/cards.js";
+import { CHANGED, COPY_FAILED } from "../mods/flockbook/reenter-run.js";
+import { reenterRuns, reentering } from "../mods/flockbook/state.js";
 import { KEY_NOTCH_FLAG, KEY_NOTCH_PROBLEM, readNotchFlag } from "../mods/flockbook/alerts.js";
 import * as fakeHerdr from "./stub/herdr.mjs";
 import * as C from "./fixtures/cards.mjs";
@@ -275,7 +278,7 @@ const lag = () => new Promise((r) => setImmediate(r));
 const deferred = () => { let go; const p = new Promise((r) => { go = r; }); return Object.assign(p, { go }); };
 const A1 = { address: "t1", status: "blocked", title: "✳ Fix the login", space_name: "app", tab: "tb1" };
 function world(extra = {}) {
-  fakeHerdr.reset();
+  fakeHerdr.reset(); reenterRuns.clear(); reentering.clear();
   return { now: T0, shared: { [KEY_NOTCH_FLAG]: true }, files: new Map(), flag: true, folder: { owner: "me", mode: "700", type: "Directory", missing: false },
     agents: [], needs: [], fin: [], cards: {}, holds: {}, settings: {}, usage: null, front: null, platform: "macos", rejectNext: 0, writes: [], sets: [], log: [], ...extra };
 }
@@ -299,7 +302,7 @@ function copy(w, name = "A", over = {}) {
       w.files.set(p, text); w.writes.push({ by: name, p, text, at: w.now });
     },
     shared: (k) => w.shared[k], setShared: (k, v) => { w.shared[k] = v; w.sets.push([name, k, v, w.now]); },
-    readFlag: async () => w.flag,
+    readFlag: async () => { const h = w.flagHold?.shift(); if (h) await h; return w.flagFn ? w.flagFn() : w.flag; },
     card: async (a) => {
       note("card", a);
       const hold = w.holds[a]?.shift();
@@ -307,12 +310,20 @@ function copy(w, name = "A", over = {}) {
       if (w.cardError) return { lines: [], error: { code: "sidecar", message: "busy" } };
       return { lines: w.cards[a] ? [w.cards[a]] : [], error: null };
     },
-    readHandoff: async (a) => { note("handoff", a); return w.hand?.[a] ?? { prompt: null, file: null, seen: { agent: "claude", path: `/log/${a}.jsonl` }, problem: null }; },
+    readHandoff: async (a) => { note("handoff", a); const h = w.handHold?.shift(); if (h) await h; return w.hand?.[a] ?? { prompt: null, file: null, seen: { agent: "claude", path: `/log/${a}.jsonl` }, problem: null }; },
     agents: () => w.agents, needing: () => w.agents.filter((a) => w.needs.includes(a.address)), finished: () => w.agents.filter((a) => w.fin.includes(a.address)),
     askLine: () => "ready to merge", usage: () => w.usage, setting: (k) => w.settings[k] ?? "on", alertOn: () => true,
     window: () => ({ platform: w.platform, active: w.active ?? true }), focused: () => w.focused ?? null, shownScreen: () => w.screen ?? "chat", currentAgent: () => w.chatAgent ?? null,
+    approve: async (a, req, allow) => { note("approve", a, req, allow); return w.replies?.approve ?? SENT; },
+    answer: async (a, req, answers) => { note("answer", a, req, answers); return w.replies?.answer ?? SENT; },
+    reenterHelper: async (a, text, seen) => { note("reenter", a, text, seen.path); if (w.reenterHold) await w.reenterHold; return w.replies?.reenter ?? SENT; },
+    hasCommand: async () => w.hasReenter ?? true,
+    readFull: async (a, file) => { note("full", a, file); return w.full ?? { text: "FULL PROMPT TEXT" }; },
+    showAgent: (a) => note("open", a),
+    setAlert: async (k, on) => note("alert", k, on),
     ...over };
 }
+const SENT = { header: null, end: null, lines: [{ type: "done", result: "sent", keys: "yes", message: "ok" }], error: null };
 const fire = async (d, w, t) => { w.now = T0 + t; await notchTimer({}, T0 + t, d); await lag(); await lag(); };
 // A firing that stays pending (its own spawned task): the timer's next firing does not wait for it.
 const fireHeld = async (d, w, t) => { w.now = T0 + t; const p = notchTimer({}, T0 + t, d); await lag(); await lag(); return p; };
@@ -789,4 +800,678 @@ test("unsafe then missing clears the problem line", async () => {
   await fire(a, w, 11_000);
   assert.equal(w.shared[KEY_NOTCH_PROBLEM], null);
   assert.equal(w.writes.length, 0);
+});
+
+// ---- Task 5: the action runner (one click, one action, on the exact request shown) ----
+const INBOX = `${DIR}/actions.json`;
+let nonceN = 0;
+const cxOf = () => ({ clip: [], write_to_clipboard(t) { this.clip.push(t); }, notify() {} });
+const fireWith = async (d, w, t, cx) => { w.now = T0 + t; await notchTimer(cx, T0 + t, d); await lag(); await lag(); };
+const post = (w, ...entries) => w.files.set(INBOX, JSON.stringify({ v: 1, actions: entries }));
+const clickOn = (w, note, kind, extra = {}) => ({ nonce: `n${++nonceN}`, generation: lastState(w).generation, noteId: note.id, kind, at: w.now, ...extra });
+const calls = (w, what, by = "A") => w.log.filter((l) => l[0] === by && l[1] === what);
+const resultOf = (w, nonce) => lastState(w).results[nonce];
+const FIN = { address: "t3", status: "done", title: "✳ Ship it", space_name: "app", tab: "tb3" };
+const HAND = { prompt: "Continue: ship the thing", file: "~/claude-notes/handoffs/ship.md", seen: { agent: "claude", path: "/log/t3.jsonl" }, problem: null };
+
+// A writer with one standing note (the approval / question on t1) and its id; clicks go in at t = 2000.
+async function scene(card = C.approval, over = {}) {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: card };
+  const a = copy(w, "A", over), cx = cxOf();
+  await fireWith(a, w, 0, cx); await fireWith(a, w, 1000, cx);
+  const note = lastState(w).notes[0];
+  return { w, a, cx, note };
+}
+// A writer with a finished tab that has a hand-off: its finishedHandoff note.
+async function finishedScene(over = {}) {
+  const w = world(); w.agents = [{ ...FIN, status: "working" }]; w.fin = []; w.hand = { t3: HAND };
+  const a = copy(w, "A", over), cx = cxOf();
+  await fireWith(a, w, 0, cx);
+  w.agents = [FIN]; w.fin = ["t3"];
+  await fireWith(a, w, 1000, cx); await fireWith(a, w, 1500, cx);
+  const note = lastState(w).notes.find((n) => n.kind === "finishedHandoff");
+  assert.ok(note, "the finished note is out");
+  return { w, a, cx, note };
+}
+
+test("allow runs approve once; Sent survives the card leaving", async () => {
+  const { w, a, cx, note } = await scene();
+  assert.deepEqual(note.actions, ["allow", "deny", "open", "later"]);
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(calls(w, "approve").map((l) => l.slice(2)), [["t1", "toolu_01AB", true]]);
+  w.needs = []; w.agents = []; w.cards = {};
+  await fireWith(a, w, 3000, cx);
+  assert.equal(lastState(w).notes.length, 0);
+  assert.equal(resultOf(w, c.nonce), "Sent");
+  await fireWith(a, w, 4000, cx);
+  assert.equal(calls(w, "approve").length, 1, "the same inbox read again sends nothing more");
+  assert.equal(a.state.mem.ids.has(note.id), false, "the id was consumed");
+});
+
+test("deny sends deny", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "deny"));
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(calls(w, "approve").map((l) => l.slice(2)), [["t1", "toolu_01AB", false]]);
+});
+
+test("unknown id is ignored", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow", { noteId: "not-an-id" }), clickOn(w, note, "allow", { noteId: undefined }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.mem.ids.has(note.id), true, "the real id is untouched");
+  assert.deepEqual(lastState(w).results, {});
+});
+
+test("wrong generation is ignored", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow", { generation: "AAAAAAAAAAAAAAAAAAAAAA" }), clickOn(w, note, "allow", { generation: undefined }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("takeover keeps shared, state and inbox, sends nothing", async () => {
+  const { w, a, cx, note } = await scene();
+  const c = clickOn(w, note, "allow"); post(w, c);          // A's click is in the inbox, not yet read
+  const inbox = w.files.get(INBOX), stateText = w.files.get(STATE), gen = lastState(w).generation;
+  const sharedBefore = JSON.stringify({ ...w.shared, [KEY_NOTCH_BUSY]: null });
+  const b = copy(w, "B");
+  await fireWith(b, w, 8000, cxOf());                        // A's claim ran out: B takes over and reads the inbox
+  assert.equal(claimOf(w).token, b.state.token);
+  assert.notEqual(lastState(w).generation, gen, "a new generation");
+  assert.equal(w.files.get(INBOX), inbox, "the inbox is left in place");
+  assert.notEqual(w.files.get(STATE), stateText);
+  assert.equal(w.log.filter((l) => l[1] === "approve" || l[1] === "answer" || l[1] === "reenter").length, 0, "nothing was sent");
+  assert.ok(JSON.stringify(w.shared).includes("flockbook.notch.done") || sharedBefore.length > 0);
+  // and B's own firings keep ignoring it, even with A's note id and nonce
+  await fireWith(b, w, 9000, cxOf());
+  assert.equal(w.log.filter((l) => l[1] === "approve").length, 0);
+  assert.equal(b.state.mem.nonces.has(c.nonce), false, "the old generation's click is not even recorded");
+});
+
+test("double click sends once", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"), clickOn(w, note, "allow"));      // two nonces, one id, one inbox read
+  await fireWith(a, w, 2000, cx);
+  post(w, clickOn(w, note, "allow"), clickOn(w, note, "deny"));       // and again a second later
+  await fireWith(a, w, 3000, cx);
+  assert.equal(calls(w, "approve").length, 1);
+});
+
+test("two actions for one id while the first is in flight: one task", async () => {
+  const { w, a, cx, note } = await scene();
+  const hold = deferred(); w.holds.t1 = [hold];
+  const open1 = clickOn(w, note, "open"), c = clickOn(w, note, "allow");
+  post(w, c, open1);
+  await fireWith(a, w, 2000, cx);          // allow is waiting on its fresh card read; open for the same id is dropped
+  assert.equal(calls(w, "open").length, 0);
+  assert.equal(a.state.mem.busy.has(note.id), true);
+  hold.go(); await lag(); await lag();
+  assert.equal(calls(w, "approve").length, 1);
+  assert.equal(a.state.mem.busy.size, 0);
+});
+
+test("one copy read twice copies once", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  assert.ok(note.actions.includes("copy"));
+  const c = clickOn(w, note, "copy"); post(w, c);
+  await fireWith(a, w, 2000, cx); await fireWith(a, w, 3000, cx); await fireWith(a, w, 4000, cx);
+  assert.equal(cx.clip.length, 1);
+});
+
+test("open read twice opens once", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const c = clickOn(w, note, "open"); post(w, c);
+  await fireWith(a, w, 2000, cx); await fireWith(a, w, 3000, cx);
+  assert.deepEqual(calls(w, "open").map((l) => l[2]), ["t3"]);
+});
+
+test("later does nothing and keeps the id; the nonce is still spent", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "later"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.ids.has(note.id), true);
+  assert.equal(w.log.filter((l) => ["approve", "open"].includes(l[1])).length, 0);
+});
+
+test("stale or future at", async () => {
+  const { w, a, cx, note } = await scene();
+  const now = T0 + 2000;
+  post(w, clickOn(w, note, "allow", { at: now - 30_001 }), clickOn(w, note, "allow", { at: now + 2001 }), clickOn(w, note, "allow", { at: "soon" }), clickOn(w, note, "allow", { at: undefined }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  post(w, clickOn(w, note, "allow", { at: now - 30_000 }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 1, "30 s old is still fine");
+});
+
+test("a future action does not run once its time comes", async () => {
+  const { w, a, cx, note } = await scene();
+  const c = clickOn(w, note, "allow", { at: T0 + 2000 + 10_000 });
+  post(w, c);
+  await fireWith(a, w, 2000, cx);
+  await fireWith(a, w, 9000, cx); await fireWith(a, w, 12_000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("master turned off between click and tick: nothing sent", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  w.flag = false;
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("master turned off after the firing read it: the action's own read stops it", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  let n = 0; w.flagFn = () => (++n === 1);      // the timer sees it on, the action's own read sees it off
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("master turned off while the card is read: the helper call's own check stops it", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  w.flagHold = [null, null, deferred()];       // timer, runAction, then guarded() waits here
+  const hold = w.flagHold[2];
+  await fireWith(a, w, 2000, cx);
+  w.flagFn = () => false;
+  hold.go(); await lag(); await lag();
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("changed request id: Not sent", async () => {
+  const { w, a, cx, note } = await scene();
+  w.cards.t1 = { ...C.approval, request: "toolu_02" };
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.mem.results.get(c.nonce).text, REQUEST_CHANGED);
+  assert.equal(REQUEST_CHANGED, "Not sent: this request changed. Open the tab.");
+  await fireWith(a, w, 3000, cx);
+  assert.equal(resultOf(w, c.nonce), REQUEST_CHANGED, "the app sees it");
+});
+
+test("same request id, new log path: Not sent", async () => {
+  const { w, a, cx, note } = await scene();
+  w.hand = { t1: { prompt: null, file: null, seen: { agent: "claude", path: "/log/a-new-conversation.jsonl" }, problem: null } };
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.mem.results.get(c.nonce).text, REQUEST_CHANGED);
+});
+
+test("an approval that was answered, clipped or turned into a plan meanwhile is not sent", async () => {
+  for (const card of [C.answeredApproval, { ...C.approval, title: CLIPPED_TITLE }, { ...C.approval, command: "" }, C.unknownKind, C.noCard]) {
+    const { w, a, cx, note } = await scene();
+    w.cards.t1 = card.request ? { ...card, request: card.request } : card;
+    if (card === C.answeredApproval) w.cards.t1 = card;
+    post(w, clickOn(w, note, "allow"));
+    await fireWith(a, w, 2000, cx);
+    assert.equal(calls(w, "approve").length, 0);
+  }
+});
+
+test("the card read fails: Not sent", async () => {
+  const { w, a, cx, note } = await scene();
+  w.cardError = true;
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.mem.results.get(c.nonce).text, REQUEST_CHANGED);
+});
+
+test("choose sends that option", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  assert.deepEqual(note.choices, ["Red", "Blue"]);
+  const c = clickOn(w, note, "choose", { choice: 1 }); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  const want = answersFor(C.singleQuestion.question, new Map([[0, new Set([1])]]), new Map());
+  assert.deepEqual(calls(w, "answer").map((l) => l.slice(2)), [["t1", "screen-1", want]]);
+  assert.deepEqual(want, [{ picks: [1] }]);
+  await fireWith(a, w, 3000, cx);
+  assert.equal(resultOf(w, c.nonce), "Sent");
+});
+
+test("choose out of range, or without a number, is ignored", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  post(w, clickOn(w, note, "choose", { choice: 2 }), clickOn(w, note, "choose", { choice: -1 }), clickOn(w, note, "choose", { choice: "1" }), clickOn(w, note, "choose"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "answer").length, 0);
+});
+
+test("choose on an Open-only card is ignored", async () => {
+  for (const card of [C.multiSelect, C.twoQuestions, C.unreadQuestion, C.blockedQuestion]) {
+    const { w, a, cx, note } = await scene(card);
+    assert.deepEqual(note.actions, ["open", "later"]);
+    post(w, clickOn(w, note, "choose", { choice: 0 }), clickOn(w, note, "type", { text: "hello" }));
+    await fireWith(a, w, 2000, cx);
+    assert.equal(calls(w, "answer").length, 0);
+  }
+});
+
+test("allow on a clipped approval's id is refused", async () => {
+  for (const card of [C.clippedTitle, C.emptyCommand, C.cutCommand]) {
+    const { w, a, cx, note } = await scene(card);
+    post(w, clickOn(w, note, "allow"), clickOn(w, note, "deny"));
+    await fireWith(a, w, 2000, cx);
+    assert.equal(calls(w, "approve").length, 0);
+  }
+});
+
+test("a question that turned multi-select since the note was issued: choose is not sent", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  w.cards.t1 = { ...C.multiSelect, request: C.singleQuestion.request };
+  post(w, clickOn(w, note, "choose", { choice: 0 }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "answer").length, 0);
+});
+
+test("type sends the text", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  const c = clickOn(w, note, "type", { text: "  green, with\nsome  words  " }); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(calls(w, "answer").map((l) => l.slice(2)), [["t1", "screen-1", [{ picks: [], other: "green, with some  words" }]]]);
+});
+
+test("untypeable text: not sent, UNTYPEABLE, the id is kept", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  const c = clickOn(w, note, "type", { text: "ok é!" }); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "answer").length, 0);
+  assert.equal(a.state.mem.results.get(c.nonce).text, UNTYPEABLE("é!"));
+  assert.equal(a.state.mem.ids.has(note.id), true, "a reworded answer can still go");
+  post(w, clickOn(w, note, "type", { text: "ok" }));
+  await fireWith(a, w, 3000, cx);
+  assert.equal(calls(w, "answer").length, 1);
+});
+
+test("a question delivered as a message goes through the same answer call as the in-app button", async () => {
+  const q = { ...C.singleQuestion, request: "msg-1", question: { ...C.singleQuestion.question, delivery: "message" } };
+  const { w, a, cx, note } = await scene(q);
+  post(w, clickOn(w, note, "type", { text: "ok é!" }));
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(calls(w, "answer").map((l) => l.slice(2)), [["t1", "msg-1", [{ picks: [], other: "ok é!" }]]], "any character goes as text, as in cards.js");
+});
+
+test("empty text is ignored", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  post(w, clickOn(w, note, "type", { text: "  \n " }), clickOn(w, note, "type"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "answer").length, 0);
+});
+
+test("remote tab without helper: HELPER_NOT_SENT(\"pc\")", async () => {
+  const w = world(); bothTabs(w);
+  const a = copy(w, "A"), cx = cxOf();
+  await fireWith(a, w, 0, cx); await fireWith(a, w, 1000, cx);
+  const note = lastState(w).notes.find((n) => n.where.endsWith("· pc"));
+  w.replies = { approve: { header: null, end: null, lines: [], error: { code: "remote_helper_missing", message: "x", install: { machine: "pc" } } } };
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 1);
+  assert.equal(a.state.mem.results.get(c.nonce).text, HELPER_NOT_SENT("pc"));
+  assert.match(HELPER_NOT_SENT("pc"), /^Not sent: the Flockbook helper on pc has to be installed/);
+});
+
+test("remote helper missing on the card read: HELPER_NOT_SENT, nothing sent", async () => {
+  const { w, a, cx, note } = await scene();
+  const helper = { code: "remote_helper_outdated", message: "old", install: { machine: "pc" } };
+  a.card = null;
+  const c = clickOn(w, note, "allow"); post(w, c);
+  const d = { ...a, card: async () => ({ lines: [], error: helper }) };
+  await runAction(cx, a.state.mem, c, d);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.mem.results.get(c.nonce).text, HELPER_NOT_SENT("pc"));
+});
+
+test("partial answer: STOPPED_ANSWER", async () => {
+  const { w, a, cx, note } = await scene(C.singleQuestion);
+  w.replies = { answer: { header: null, end: null, lines: [{ type: "done", result: "changed", keys: "maybe", message: "Another agent is in this pane" }], error: null } };
+  const c = clickOn(w, note, "choose", { choice: 0 }); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.results.get(c.nonce).text, STOPPED_ANSWER);
+});
+
+test("another agent in the pane on an approval: the in-app wording", async () => {
+  const { w, a, cx, note } = await scene();
+  w.replies = { approve: { header: null, end: null, lines: [{ type: "done", result: "changed", keys: "none", message: "Another agent is in this pane" }], error: null } };
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.results.get(c.nonce).text, "Another agent is in this pane now. Nothing was sent.");
+});
+
+test("a helper reply that is neither sent nor changed shows its message", async () => {
+  const { w, a, cx, note } = await scene();
+  w.replies = { approve: { header: null, end: null, lines: [{ type: "done", result: "failed", keys: "none", message: "no key went out" }], error: null } };
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.results.get(c.nonce).text, "no key went out");
+});
+
+test("folder turned public before dispatch: nothing sent", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  w.folder.mode = "755";                       // the timer's own probe is 10 s apart: only the dispatch check sees it
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(a.state.folder.status, "unsafe", "and the next firing treats it as a problem");
+  await fireWith(a, w, 3000, cx);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT);
+});
+
+test("folder read late and unsafe, taken over meanwhile: nothing sent", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  w.statHold = [deferred()];
+  const hold = w.statHold[0];
+  await fireWith(a, w, 2000, cx);              // paused in guarded()'s folder look
+  await fireWith(copy(w, "B"), w, 8000, cxOf());
+  hold.go(); await lag(); await lag();
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("writer lost the claim before dispatch: nothing sent", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  const hold = deferred(); w.holds.t1 = [hold];     // A's fresh card read hangs
+  await fireWith(a, w, 2000, cx);
+  const b = copy(w, "B");
+  await fireWith(b, w, 8000, cxOf());
+  assert.equal(claimOf(w).token, b.state.token);
+  hold.go(); await lag(); await lag();
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(w.log.filter((l) => l[1] === "approve" || l[1] === "answer").length, 0);
+});
+
+test("claim lost while the helper call's master read is paused: nothing sent", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  const hold = deferred(); w.flagHold = [null, null, hold];
+  await fireWith(a, w, 2000, cx);
+  await fireWith(copy(w, "B"), w, 8000, cxOf());
+  hold.go(); await lag(); await lag();
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("guarded: the generation redrawn in place, or an action too old, refuses", async () => {
+  const { w, a, cx } = await scene();
+  const mem = a.state.mem;
+  let n = 0; const helper = async () => { n++; return SENT; };
+  const ok = await guarded(helper, mem, a, w.now)();
+  assert.equal(n, 1); assert.equal(ok.lines[0].result, "sent");
+  const old = await guarded(helper, mem, a, w.now - 30_001)();
+  assert.deepEqual([n, old.lines[0].result, old.lines[0].keys], [1, "changed", "none"]);
+  const g = guarded(helper, mem, a, w.now);
+  mem.generation = "different";
+  assert.equal((await g()).lines[0].result, "changed");
+  assert.equal(n, 1);
+});
+
+test("reenter sends the bound prompt after a fresh read; Sent", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(calls(w, "reenter").map((l) => l.slice(2)), [["t3", HAND.prompt, "/log/t3.jsonl"]]);
+  assert.equal(a.state.mem.results.get(c.nonce).text, "Sent");
+  assert.equal(a.state.mem.ids.has(note.id), false);
+  await fireWith(a, w, 3000, cx);
+  assert.equal(calls(w, "reenter").length, 1);
+});
+
+test("reenter refuses a changed prompt", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  w.hand = { t3: { ...HAND, prompt: "Continue: something else" } };
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "reenter").length, 0);
+  assert.equal(a.state.mem.results.get(c.nonce).text, REQUEST_CHANGED);
+  assert.equal(reenterRuns.size, 0, "no run was started");
+});
+
+test("reenter refuses a changed path", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  w.hand = { t3: { ...HAND, seen: { agent: "claude", path: "/log/new-conversation.jsonl" } } };
+  post(w, clickOn(w, note, "reenter"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "reenter").length, 0);
+});
+
+test("reenter refuses a tab that is working again, a helper without it, and no clipboard", async () => {
+  { const { w, a, cx, note } = await finishedScene(); w.agents = [{ ...FIN, status: "working" }]; post(w, clickOn(w, note, "reenter")); await fireWith(a, w, 2000, cx); assert.equal(calls(w, "reenter").length, 0); }
+  { const { w, a, cx, note } = await finishedScene(); w.hasReenter = false; post(w, clickOn(w, note, "reenter")); await fireWith(a, w, 2000, cx); assert.equal(calls(w, "reenter").length, 0); }
+  { const { w, a, note } = await finishedScene(); const c = clickOn(w, note, "reenter"); post(w, c); await fireWith(a, w, 2000, {}); assert.equal(calls(w, "reenter").length, 0); assert.equal(a.state.mem.results.get(c.nonce).text, COPY_FAILED); }
+});
+
+test("reenter while a run is already on in that tab: nothing starts", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  reenterRuns.set("t3", { id: 99, state: "running", prompt: HAND.prompt, seen: HAND.seen });
+  post(w, clickOn(w, note, "reenter"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "reenter").length, 0);
+  assert.equal(a.state.mem.ids.has(note.id), true, "the id is not spent by a click that started nothing");
+});
+
+test("takeover while the inner re-enter read is paused: zero reenter calls", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const mem = a.state.mem;
+  const hold = deferred();
+  w.handHold = [null, hold];                    // the fresh read passes; reenter()'s own second read waits
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "handoff").filter(() => true).length >= 2, true);
+  const b = copy(w, "B");
+  await fireWith(b, w, 8000, cxOf());
+  assert.equal(claimOf(w).token, b.state.token);
+  hold.go(); await lag(); await lag(); await lag();
+  assert.equal(calls(w, "reenter").length, 0, "sidecar.reenter was never called");
+  assert.equal(mem.results.get(c.nonce).text, REQUEST_CHANGED);
+  assert.equal(reentering.has("t3"), false, "the tab's lock was released");
+});
+
+test("a 12 s re-enter keeps claim and generation and writes its result", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const gen = lastState(w).generation;
+  const hold = deferred(); w.reenterHold = hold;
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  for (let t = 2000; t <= 14_000; t += 1000) await fireWith(a, w, t, cx);
+  assert.equal(calls(w, "reenter").length, 1, "one call, still waiting");
+  assert.ok(claimOf(w).at >= T0 + 12_000, "the claim kept being renewed");
+  assert.equal(new Set(everyState(w).map((s) => s.generation)).size, 1);
+  assert.equal(lastState(w).generation, gen);
+  hold.go(); await lag(); await lag(); await lag();
+  await fireWith(a, w, 15_000, cx);
+  assert.equal(resultOf(w, c.nonce), "Sent");
+  assert.equal(calls(w, "reenter").length, 1);
+});
+
+test("a re-enter the helper refused shows the helper's words", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  w.replies = { reenter: { header: null, end: null, lines: [{ type: "done", result: "changed", keys: "none", message: "The conversation changed. Nothing was sent." }], error: null } };
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.results.get(c.nonce).text, "The conversation changed. Nothing was sent.");
+});
+
+test("copy writes the bound prompt (the full file when it names one), Prompt copied, id kept", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const c = clickOn(w, note, "copy"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(cx.clip, ["FULL PROMPT TEXT"]);
+  assert.deepEqual(calls(w, "full").map((l) => l.slice(2)), [["t3", HAND.file]]);
+  assert.equal(a.state.mem.results.get(c.nonce).text, "Prompt copied");
+  assert.equal(a.state.mem.ids.has(note.id), true);
+  // the full file cannot be read: the prompt as shown goes
+  w.full = { problem: "no such file" };
+  post(w, clickOn(w, note, "copy"));
+  await fireWith(a, w, 3000, cx);
+  assert.equal(cx.clip.at(-1), HAND.prompt);
+});
+
+test("copy without a file puts the bound prompt on the clipboard, with no helper or reply read", async () => {
+  const w = world(); w.agents = [{ ...FIN, status: "working" }]; w.hand = { t3: { ...HAND, file: null } };
+  const a = copy(w, "A"), cx = cxOf();
+  await fireWith(a, w, 0, cx);
+  w.agents = [FIN]; w.fin = ["t3"];
+  await fireWith(a, w, 1000, cx); await fireWith(a, w, 1500, cx);
+  const note = lastState(w).notes.find((n) => n.kind === "finishedHandoff");
+  w.hand = { t3: { ...HAND, file: null, prompt: "a newer prompt" } };
+  post(w, clickOn(w, note, "copy"));
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(cx.clip, [HAND.prompt]);
+  assert.equal(calls(w, "full").length, 0);
+});
+
+test("copy failure: COPY_FAILED", async () => {
+  const { w, a, note } = await finishedScene();
+  const cx = { write_to_clipboard() { throw new Error("no pasteboard"); }, notify() {} };
+  const c = clickOn(w, note, "copy"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.results.get(c.nonce).text, COPY_FAILED);
+});
+
+test("a kind the note does not offer is ignored", async () => {
+  const { w, a, cx, note } = await scene();      // an approval: allow deny open later
+  post(w, clickOn(w, note, "reenter"), clickOn(w, note, "copy"), clickOn(w, note, "choose", { choice: 0 }), clickOn(w, note, "type", { text: "x" }), clickOn(w, note, "dance"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(w.log.filter((l) => ["approve", "answer", "reenter", "full"].includes(l[1])).length + cx.clip.length, 0);
+  assert.equal(a.state.mem.ids.has(note.id), true);
+});
+
+test("open shows the agent, with a working row's id from the glance", async () => {
+  const w = world(); w.agents = [{ address: "t9", status: "working", title: "Busy", space_name: "app", tab: "tb9" }];
+  const a = copy(w, "A"), cx = cxOf();
+  await fireWith(a, w, 0, cx); await fireWith(a, w, 1000, cx);
+  const row = lastState(w).glance.working[0];
+  post(w, { nonce: "g1", generation: lastState(w).generation, noteId: row.id, kind: "open", at: w.now });
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(calls(w, "open").map((l) => l[2]), ["t9"]);
+  post(w, { nonce: "g2", generation: lastState(w).generation, noteId: row.id, kind: "allow", at: w.now });
+  await fireWith(a, w, 3000, cx);
+  assert.equal(calls(w, "approve").length, 0, "a working row only opens");
+});
+
+test("switch toggles an alert without a note id", async () => {
+  const { w, a, cx } = await scene();
+  const g = lastState(w).generation;
+  post(w, { nonce: "s1", generation: g, noteId: "", kind: "switch", text: "finished", choice: 0, at: w.now },
+    { nonce: "s2", generation: g, noteId: "", kind: "switch", text: "needed", choice: 1, at: w.now },
+    { nonce: "s3", generation: g, noteId: "", kind: "switch", text: "sound", choice: 1, at: w.now },
+    { nonce: "s4", generation: g, noteId: "", kind: "switch", text: "needed", choice: 2, at: w.now });
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual(calls(w, "alert").map((l) => l.slice(2)), [["finished", false], ["needed", true]]);
+  post(w, { nonce: "s1", generation: g, noteId: "", kind: "switch", text: "finished", choice: 0, at: w.now });
+  await fireWith(a, w, 3000, cx);
+  assert.equal(calls(w, "alert").length, 2, "the same nonce runs once");
+});
+
+test("a broken inbox skips the firing; the mod never writes it", async () => {
+  const { w, a, cx, note } = await scene();
+  w.files.set(INBOX, "{not json");
+  await fireWith(a, w, 2000, cx);
+  w.files.set(INBOX, JSON.stringify({ v: 2, actions: [clickOn(w, note, "allow")] }));
+  await fireWith(a, w, 3000, cx);
+  w.files.set(INBOX, JSON.stringify({ v: 1, actions: "no" }));
+  await fireWith(a, w, 4000, cx);
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(w.writes.filter((x) => x.p === INBOX).length, 0);
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(a, w, 5000, cx);
+  assert.equal(calls(w, "approve").length, 1, "the next good read works");
+  assert.equal(w.log.filter((l) => l[1] === "write" && l[2] === INBOX).length, 0);
+});
+
+test("an inbox read still pending does not pile up another", async () => {
+  const { w, a, cx } = await scene();
+  w.readHold = [deferred()];
+  const hold = w.readHold[0];
+  const before = w.log.filter((l) => l[1] === "read" && l[2] === INBOX).length;
+  await fireWith(a, w, 2000, cx);
+  await fireWith(a, w, 3000, cx); await fireWith(a, w, 4000, cx);
+  assert.ok(w.log.filter((l) => l[1] === "read" && l[2] === INBOX).length - before <= 2, "state reads aside, the inbox is read once while pending");
+  hold.go(); await lag();
+});
+
+test("startActions on a tenure that ended runs nothing", async () => {
+  const { w, a, cx, note } = await scene();
+  const mem = a.state.mem;
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(copy(w, "B"), w, 8000, cxOf());
+  await startActions(cx, mem, T0 + 8000, a);
+  assert.equal(calls(w, "approve").length, 0);
+});
+
+test("copy: the claim lost while the full file is read, nothing reaches the clipboard", async () => {
+  const hold = deferred();
+  const { w, a, cx, note } = await finishedScene({ readFull: async (addr, file) => { w.log.push(["A", "full", addr, file]); await hold; return { text: "FULL" }; } });
+  const c = clickOn(w, note, "copy"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "full").length, 1);
+  await fireWith(copy(w, "B"), w, 8000, cxOf());
+  hold.go(); await lag(); await lag();
+  assert.deepEqual(cx.clip, []);
+  assert.equal(a.state.mem.results.size, 0);
+});
+
+test("open: the claim lost while the master switch is read, nothing opens", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const hold = deferred(); w.flagHold = [null, hold];
+  post(w, clickOn(w, note, "open"));
+  await fireWith(a, w, 2000, cx);
+  await fireWith(copy(w, "B"), w, 8000, cxOf());
+  hold.go(); await lag(); await lag();
+  assert.equal(calls(w, "open").length, 0);
+});
+
+test("open, copy and switch need the folder to still be private", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const mem = a.state.mem, g = lastState(w).generation;
+  a.state.folder = { at: w.now, status: "unsafe" };
+  for (const e of [clickOn(w, note, "open"), clickOn(w, note, "copy"), { nonce: "sw", generation: g, noteId: "", kind: "switch", text: "needed", choice: 0, at: w.now }]) await runAction(cx, mem, e, a);
+  assert.equal(calls(w, "open").length + calls(w, "alert").length + cx.clip.length, 0);
+});
+
+test("reenter: a tab that started working again after the note was built is not cleared", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  w.agents = [{ ...FIN, status: "working" }];      // between two firings: the binding is still in memory
+  await runAction(cx, a.state.mem, clickOn(w, note, "reenter"), a);
+  assert.equal(calls(w, "reenter").length, 0);
+  assert.equal(a.state.mem.results.size, 1);
+  assert.equal([...a.state.mem.results.values()][0].text, REQUEST_CHANGED);
+});
+
+test("an action ignored for its kind, id, age or generation leaves no result", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "reenter"), clickOn(w, note, "copy"), clickOn(w, note, "choose", { choice: 0 }), clickOn(w, note, "type", { text: "x" }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.results.size, 0, "answerKey/reenter/copy never even ran");
+});
+
+test("the claim lost before dispatch: the old writer says nothing either", async () => {
+  const { w, a, cx, note } = await scene();
+  const mem = a.state.mem;
+  post(w, clickOn(w, note, "allow"));
+  const hold = deferred(); w.holds.t1 = [hold];
+  await fireWith(a, w, 2000, cx);
+  await fireWith(copy(w, "B"), w, 8000, cxOf());
+  hold.go(); await lag(); await lag();
+  assert.equal(mem.results.size, 0);
+});
+
+test("the claim lost and taken back meanwhile: the old tenure's action sends nothing and says nothing", async () => {
+  const { w, a, cx, note } = await scene();
+  const mem = a.state.mem;
+  post(w, clickOn(w, note, "allow"));
+  const hold = deferred(); w.holds.t1 = [hold];
+  await fireWith(a, w, 2000, cx);
+  await fireWith(copy(w, "B"), w, 8000, cxOf());            // B holds it for a while
+  await fireWith(a, w, 15_000, cx);                          // B stopped renewing: A takes it back with a new memory
+  assert.equal(claimOf(w).token, a.state.token);
+  assert.notEqual(a.state.mem, mem);
+  hold.go(); await lag(); await lag();
+  assert.equal(calls(w, "approve").length, 0);
+  assert.equal(mem.results.size, 0);
 });

@@ -2,17 +2,21 @@
 // glance say, built as the state.json the native notch app reads (v1; the contract is in the plan's Task 2 notes).
 // This file holds the writer's memory (note ids and what they are bound to: never in shared(), R2), the pure state
 // builder, and the writer's 1 s timer (one writer by a short shared claim, the fail-closed folder check, the live
-// state.json, the front-tab record). The action runner joins it in a later step (startActions).
+// state.json, the front-tab record), and the action runner: what the notch app's clicks (notch/actions.json) are allowed to
+// do. One observed click authorises at most one action, on the exact request shown (R1-R5, R15, R19).
 import { randomBytes } from "crypto";
 import { exec, readTextFile, writeTextFile, shared, setShared, appHome, focused, window } from "herdr";
-import { machineOf, sessionTitle, needing, finished, shownScreen, currentAgent } from "./state.js";
+import { machineOf, sessionTitle, needing, finished, shownScreen, currentAgent, reenterRuns, showAgent } from "./state.js";
 import { agents } from "./parked.js";
 import { setting } from "./config.js";
-import { alertOn, readNotchFlag, KEY_NOTCH_PROBLEM } from "./alerts.js";
+import { alertOn, readNotchFlag, setAlert, KEY_NOTCH_PROBLEM } from "./alerts.js";
 import { askOf, askLine } from "./asks.js";
 import { KEY_USAGE, merge, readings } from "./usage.js";
 import * as sidecar from "./sidecar.js";
-import { readHandoff } from "./handoff-read.js";
+import { AGENT_CHANGED, agentChanged } from "./sidecar.js";
+import { readHandoff, readFull } from "./handoff-read.js";
+import { answersFor, untypeable, UNTYPEABLE, HELPER_NOT_SENT, helperAskOf, STOPPED_ANSWER, cannotType, oneLine, reviewBlocked, REVIEW_OPTION, REVIEW_OWN } from "./cards.js";
+import { begin, reenter, canReenterRead, CHANGED, COPY_FAILED } from "./reenter-run.js";
 
 export const KEY_NOTCH_DONE = "flockbook.notch.done";   // shared: { [address]: completion time in ms }, written only on change
 // herdr-core approval.rs CLIPPED_TITLE: the title of an approval whose command did not fit the screen (R16).
@@ -32,7 +36,8 @@ export const newToken = () => randomBytes(16).toString("base64").replace(/\+/g, 
 // writer neither pops old finishes nor misses a recent one (R23: recent completions come from the shared done map).
 export function freshMemory(statuses = {}) {
   const seed = statuses instanceof Map ? [...statuses] : Object.entries(statuses ?? {});
-  return { generation: newToken(), ids: new Map(), nonces: new Set(), results: new Map(), lastStatus: new Map(seed), readyAt: new Map() };
+  return { generation: newToken(), ids: new Map(), nonces: new Set(), results: new Map(), lastStatus: new Map(seed), readyAt: new Map(),
+    busy: new Set(), inboxAt: 0 };
 }
 
 // What a card lets the notch offer (R6, R15-R17): { kind, actions, choices, hint }. `path` is the conversation log the
@@ -404,12 +409,181 @@ async function firing(cx, now, deps) {
     if (await publish(st, deps, state, ok, key)) st.wroteNotes = true;
   }
   // (8)
-  if (ok()) startActions(cx, mem, now, deps);
+  if (ok()) void startActions(cx, mem, now, deps);
 }
 
-// Task 5 fills this in: reads the inbox and starts one task per new action. Called once per firing while this copy
-// holds the claim and the folder is private.
-export function startActions(cx, mem, now, deps) { void cx; void mem; void now; void deps; }
+// ---------------------------------------------------------------------------------------------------------------
+// The action runner (R1-R5, R15, R19). actions.json is written by the notch app only; the mod reads it each firing and
+// never writes it. Every entry runs at most once per generation (its nonce is marked before any await), at most one task
+// per note id is in flight, and a key-sending action runs only when the exact request the note was issued for is still
+// the one on the screen, read fresh: the in-app buttons' own helper calls, behind guarded().
+export const REQUEST_CHANGED = "Not sent: this request changed. Open the tab.";
+export const AGE_MS = 30_000;      // an action is dropped when older than this (R14)
+export const SKEW_MS = 2000;       // or when more than this in the future
+export const actionsFile = (deps) => `${notchDir(deps)}/actions.json`;
+const ACTION_KINDS = new Set(["allow", "deny", "choose", "type", "reenter", "copy", "open", "later", "switch"]);
+const SWITCHES = new Set(["needed", "finished"]);
+const MAX_ENTRIES = 200;           // the newest this many entries of the inbox are looked at
+const MAX_TEXT = 2000;
+const INBOX_STUCK_MS = 10_000;     // an inbox read still pending after this long no longer blocks the next one
+
+const ageOk = (at, now) => Number.isFinite(at) && now - AGE_MS <= at && at <= now + SKEW_MS;
+const refusal = () => ({ header: null, end: null, lines: [{ type: "done", result: "changed", keys: "none", message: REQUEST_CHANGED }], error: null });
+
+// Wraps one helper call (approve, answer, reenter). At the moment of the call: this copy still holds the claim for the
+// same tenure and generation, the master switch is on, the folder is private (looked at now), and the action is not too
+// old. Refused → a `done` line (result "changed", keys "none") and the helper is never called (R19). `at` is the
+// action's time; without it no age is checked.
+export function guarded(fn, mem, deps, at = null) {
+  const gen = mem.generation;
+  return async (...args) => {
+    const st = deps.state, epoch = st.epoch;
+    const ok = () => st.epoch === epoch && st.mem === mem && mem.generation === gen && mine(deps) && (at == null || ageOk(at, deps.now()));
+    if (!ok()) return refusal();
+    if (!(await deps.readFlag())) return refusal();
+    if (!ok()) return refusal();
+    const status = await folderStatus(deps);
+    if (!ok()) return refusal();
+    if (status !== "private") { st.folder = { at: deps.now(), status }; return refusal(); }   // the next firing treats the folder as a problem (R20)
+    return fn(...args);
+  };
+}
+
+// The inbox: read once per firing, parsed, one task per entry. An unreadable or unparsable file skips this firing.
+export function startActions(cx, mem, now, deps) {
+  if (mem.inboxAt && now - mem.inboxAt < INBOX_STUCK_MS) return Promise.resolve();
+  mem.inboxAt = now;
+  const st = deps.state;
+  return (async () => {
+    try {
+      const text = await deps.readTextFile(actionsFile(deps));
+      if (st.mem !== mem || !mine(deps) || !text) return;
+      let doc;
+      try { doc = JSON.parse(text); } catch { return; }
+      if (doc?.v !== 1 || !Array.isArray(doc.actions)) return;
+      for (const entry of doc.actions.slice(-MAX_ENTRIES)) runAction(cx, mem, entry, deps).catch(() => { /* one action failing leaves the others alone */ });
+    } catch { /* the next firing reads again */ } finally { mem.inboxAt = 0; }
+  })();
+}
+
+// One action. Everything up to the first await is synchronous, so the nonce and the note's in-flight mark are set before
+// anything else can run. Nothing is said back for an action that is ignored (wrong generation, stale, repeated, unknown
+// id, a kind the note does not offer, switch off): the app shows "No answer" by itself.
+export async function runAction(cx, mem, entry, deps) {
+  const st = deps.state;
+  if (!entry || typeof entry !== "object" || typeof entry.nonce !== "string" || !entry.nonce || typeof entry.kind !== "string") return;
+  if (entry.generation !== mem.generation) return;
+  if (mem.nonces.has(entry.nonce)) return;
+  mem.nonces.add(entry.nonce);
+  if (!ageOk(entry.at, deps.now()) || !ACTION_KINDS.has(entry.kind) || entry.kind === "later") return;
+  const gen = mem.generation;
+  const fresh = () => st.mem === mem && mem.generation === gen && mine(deps) && st.folder?.status === "private" && ageOk(entry.at, deps.now());
+  const say = (text) => { mem.results.set(entry.nonce, { text, at: deps.now() }); };
+  let id = null, binding = null;
+  if (entry.kind !== "switch") {
+    id = typeof entry.noteId === "string" ? entry.noteId : null;
+    binding = id ? mem.ids.get(id) : null;
+    if (!binding || !binding.actions.includes(entry.kind) || mem.busy.has(id)) return;
+    mem.busy.add(id);
+  }
+  const c = { cx, mem, entry, deps, id, binding, fresh, say };
+  try {
+    if (!(await deps.readFlag()) || !fresh()) return;
+    if (entry.kind === "switch") {
+      if (!SWITCHES.has(entry.text) || (entry.choice !== 0 && entry.choice !== 1)) return;
+      await deps.setAlert(entry.text, entry.choice === 1);
+    } else if (entry.kind === "open") deps.showAgent(binding.address);
+    else if (entry.kind === "copy") await copyPrompt(c);
+    else if (entry.kind === "reenter") await reenterRun(c);
+    else await answerKey(c);
+  } finally { if (id) mem.busy.delete(id); }
+}
+
+// What the helper's reply says, in the in-app buttons' words (cards.js act()). `stopped`: the text for "another agent".
+function wording(res, stopped) {
+  const done = res?.lines?.find((l) => l?.type === "done");
+  const ask = res?.error ? helperAskOf(res.error) : null;
+  if (ask) return HELPER_NOT_SENT(ask.err.install.machine);
+  if (res?.error) return cannotType(res.error.message) ? res.error.message : REQUEST_CHANGED;
+  if (done?.result === "sent") return "Sent";
+  if (agentChanged(done)) return stopped;
+  if (done?.result === "changed") return REQUEST_CHANGED;
+  return done?.message || "The keys did not go out.";
+}
+
+// allow, deny, choose, type: the card and the conversation log are read fresh; both must still be what the id was
+// issued for (R15), and the question's own rules still hold. Then the id is consumed and the helper call goes out.
+async function answerKey(c) {
+  const { mem, entry, deps, id, binding, fresh, say } = c;
+  const kind = entry.kind, address = binding.address, approval = kind === "allow" || kind === "deny";
+  let text = "";
+  if (kind === "type") { text = oneLine(typeof entry.text === "string" ? entry.text.slice(0, MAX_TEXT) : ""); if (!text) return; }
+  if (kind === "choose" && !Number.isInteger(entry.choice)) return;
+  const [r, h] = await Promise.all([Promise.resolve().then(() => deps.card(address)).catch(() => null), Promise.resolve().then(() => deps.readHandoff(address)).catch(() => null)]);
+  if (!fresh()) return;
+  if (!r) return say(REQUEST_CHANGED);
+  const ask = r.error ? helperAskOf(r.error) : null;
+  if (ask) return say(HELPER_NOT_SENT(ask.err.install.machine));
+  if (r.error) return say(REQUEST_CHANGED);
+  const card = (r.lines ?? []).find((l) => l?.type === "card");
+  const path = h && !h.problem ? h.seen?.path ?? null : null;
+  const want = approval ? "approval" : "question";
+  if (card?.kind !== want || binding.kind !== want || card.answered === true || !card.request || card.request !== binding.request
+    || !path || path !== binding.path || !noteFor(card, path).actions.includes(kind)) return say(REQUEST_CHANGED);
+  let answers = null;
+  if (!approval) {
+    const options = card.question?.questions?.[0]?.options ?? [];
+    const others = new Map(kind === "type" ? [[0, text]] : []);
+    if (kind === "choose" && !(entry.choice >= 0 && entry.choice < options.length)) return;
+    const cant = untypeable(others, card.question);
+    if (cant) return say(UNTYPEABLE(cant));
+    const review = reviewBlocked(card.question, others);
+    if (review) return say(review === "option" ? REVIEW_OPTION : REVIEW_OWN);
+    answers = answersFor(card.question, new Map([[0, new Set(kind === "choose" ? [entry.choice] : [])]]), others);
+    if (!answers) return;
+  }
+  if (mem.ids.get(id) !== binding) return;
+  mem.ids.delete(id);   // single use: a replay finds no id (R2)
+  const send = approval ? () => deps.approve(address, card.request, kind === "allow") : () => deps.answer(address, card.request, answers);
+  say(wording(await guarded(send, mem, deps, entry.at)(), approval ? AGENT_CHANGED : STOPPED_ANSWER));
+}
+
+// Clear & re-enter: the run the in-app buttons use (reenter-run.js). The reply is read fresh; its prompt and log must be
+// the bound ones; reenter() reads it again itself and the helper call goes through guarded() (R19).
+async function reenterRun(c) {
+  const { cx, mem, entry, deps, id, binding, fresh, say } = c;
+  const address = binding.address;
+  const clip = typeof cx?.write_to_clipboard === "function" ? cx : null;
+  const [has, r] = await Promise.all([Promise.resolve().then(() => deps.hasCommand("reenter")).catch(() => false), Promise.resolve().then(() => deps.readHandoff(address)).catch(() => null)]);
+  if (!fresh()) return;
+  if (!clip) return say(COPY_FAILED);
+  const working = deps.agents().find((a) => a.address === address)?.status === "working";
+  if (working || !r || r.problem || r.prompt !== binding.prompt || r.seen?.path !== binding.path || !canReenterRead(r, reenterRuns.get(address), has)) return say(REQUEST_CHANGED);
+  if (mem.ids.get(id) !== binding) return;
+  const started = begin(address, r);
+  if (!started) return;   // a run is already on in this tab
+  mem.ids.delete(id);
+  try {
+    await reenter(cx, address, started, clip, { reader: (a) => deps.readHandoff(a), reenterer: guarded((a, p, s) => deps.reenterHelper(a, p, s), mem, deps, entry.at) });
+  } catch { /* reenter() ends its own run; what it left is read below */ }
+  const run = reenterRuns.get(address);
+  if (run?.id !== started.id) return say(CHANGED);   // the run was released: the reply changed
+  if (run.state !== "done") return;
+  say(run.result === "sent" ? "Sent" : run.message === REQUEST_CHANGED ? REQUEST_CHANGED : run.note || REQUEST_CHANGED);
+}
+
+// Copy: the prompt the note was issued with, the full hand-off file when it names one (read on the tab's machine).
+async function copyPrompt(c) {
+  const { cx, deps, binding, fresh, say } = c;
+  let text = binding.prompt;
+  if (!text) return;
+  if (binding.file) {
+    const r = await Promise.resolve().then(() => deps.readFull(binding.address, binding.file)).catch(() => null);
+    if (r?.text) text = r.text;
+  }
+  if (!fresh()) return;
+  try { cx.write_to_clipboard(text); say("Prompt copied"); } catch { say(COPY_FAILED); }
+}
 
 export const defaultDeps = {
   state: newWriterState(),
@@ -418,6 +592,8 @@ export const defaultDeps = {
   appHome, exec, readTextFile, writeTextFile, shared, setShared,
   readFlag: readNotchFlag,
   card: (address) => sidecar.card(address), readHandoff,
+  approve: sidecar.approve, answer: sidecar.answer, reenterHelper: sidecar.reenter, hasCommand: sidecar.hasCommand,
+  readFull, showAgent, setAlert,
   agents, needing, finished, askLine: (address) => askLine(askOf(address)),
   usage: () => shared(KEY_USAGE), setting, alertOn,
   window, focused, shownScreen, currentAgent,
