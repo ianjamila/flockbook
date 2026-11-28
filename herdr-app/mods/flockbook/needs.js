@@ -15,6 +15,10 @@ import { withSnapshot } from "./parked.js";
 // "What it's about": the tab's auto-written About text (ai.js, Haiku: the long "More" form, else the one-line form) with
 // its age, and "may be out of date" once the tab's title moved on. Null while the tab has none. Needs you and Finished
 // (owner 11-28: "in the finished tab, add summary details of what the PR is about") both show it.
+// The middle column's widest: a question card's (cards.js, 800) plus the column's padding, so the About box, the card
+// and the buttons share one right edge once the left list is gone (owner 11-29: "not aligned properly").
+export const DETAIL_W = 848;
+
 export function aboutBox(id, a, t) {
   const e = aboutEntry(a?.address);
   if (!e?.text) return null;
@@ -130,7 +134,7 @@ export class NeedsView {
         .child(div().px(4).pb(6).text_size(15).font_semibold().text_color(t.foreground).child(`Needs you · ${list.length}`))
         .when(Boolean(flash), (el) => el.child(div().px(4).pb(4).child(flash)))
         .children(list.map(item))))
-      .child(v_flex().id("needs-detail").flex_1().min_w(0).h_full().overflow_y_scrollbar().p(24).gap(12)
+      .child(v_flex().id("needs-detail").flex_1().min_w(0).max_w(DETAIL_W).h_full().overflow_y_scrollbar().p(24).gap(12)
         .when(!listed && Boolean(flash), (el) => el.child(flash))
         .child(div().text_size(18).font_semibold().text_color(t.foreground).child(agentName(cur)))
         .child(div().text_size(13).text_color(t.muted).child(cur.title || `${cur.space_name} · ${cur.tab_name}`))

@@ -13,7 +13,7 @@ import { readHandoff, readFull } from "./handoff-read.js";
 import { readAnswer, joinNote, begin, runPrompt, reenter, canReenterRead, DROP_MS, CHANGED, COPY_FAILED } from "./reenter-run.js";
 import { startTop, overBar, barOver, barRoom, noteScreenHeight } from "./top.js";
 import { withSnapshot } from "./parked.js";
-import { aboutBox } from "./needs.js";
+import { aboutBox, DETAIL_W } from "./needs.js";
 
 // A read that gave no prompt (the helper failed, or the reply was not logged yet) is tried again after this long.
 export const RETRY_MS = 5000;
@@ -309,7 +309,7 @@ export class FinishedView {
         .overflow_y_scrollbar()
         .child(div().px(4).pb(6).text_size(15).font_semibold().text_color(t.foreground).child(`Finished · ${list.length}`))
         .children(list.map(item))))
-      .child(v_flex().id("finished-detail").flex_1().min_w(0).h_full().overflow_y_scrollbar().p(24).gap(12)
+      .child(v_flex().id("finished-detail").flex_1().min_w(0).max_w(DETAIL_W).h_full().overflow_y_scrollbar().p(24).gap(12)
         .child(div().text_size(18).font_semibold().text_color(t.foreground).child(agentName(cur)))
         .child(div().text_size(13).text_color(t.muted).child(cur.title || `${cur.space_name} · ${cur.tab_name}`))
         .when(Boolean(about), (el) => el.child(about))
