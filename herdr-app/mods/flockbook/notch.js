@@ -105,7 +105,7 @@ export function buildState(input, mem, done, now) {
   for (const r of needs) {
     const card = r.card?.kind ? r.card : null;
     const open = () => bind(mem, used, { kind: "needs", address: r.address, path: r.path, actions: ["open"] }, now);
-    if (card?.answered === true || r.address === front) { rowId.set(r.address, open()); continue; }
+    if (card?.answered === true || r.address === front || input.alerts?.needed === false) { rowId.set(r.address, open()); continue; }
     const n = noteFor(card, r.path, r.askLine);
     const id = bind(mem, used, { kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }, now);
     rowId.set(r.address, id);

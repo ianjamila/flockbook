@@ -249,3 +249,17 @@ test("notes off gives the off state; glance is null and nothing is counted", () 
   assert.equal(state.settings.notes, false);
   assert.deepEqual([state.counts, state.notes, state.glance, state.results, state.noteTerminals], [{ working: 0, needs: 0, ready: 0 }, [], null, {}, []]);
 });
+
+test("the needed alert off: no needs notes, counts and glance rows stay, finishedHandoff unaffected", () => {
+  const mem = freshMemory({ t9: "working" });
+  const h = handoff("t9");
+  const needs = [needRow("t1", C.approval), needRow("t2", C.singleQuestion), needRow("t3", C.noCard)];
+  const agents = [{ address: "t9", path: h.path, status: "done", title: "x", where: "app", handoff: h }];
+  const { state } = build(input({ needs, agents, ready: [{ address: "t9", path: h.path, title: "x", where: "app", handoff: h }], alerts: { needed: false, finished: true } }), mem);
+  assert.deepEqual(state.notes.map((n) => n.kind), ["finishedHandoff"]);
+  assert.deepEqual(state.noteTerminals, ["t9"]);
+  assert.equal(state.counts.needs, 3);
+  assert.equal(state.glance.needs.length, 3);
+  for (const r of state.glance.needs) assert.deepEqual(mem.ids.get(r.id).actions, ["open"]);
+  assert.equal(state.glance.alerts.needed, false);
+});
