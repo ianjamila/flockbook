@@ -114,7 +114,8 @@ export function buildState(input, mem, done, now) {
   for (const r of needs) {
     const card = r.card?.kind ? r.card : null;
     const open = () => bind(mem, used, { kind: "needs", address: r.address, path: r.path, actions: ["open"] }, now);
-    if (card?.answered === true || r.address === front || input.alerts?.needed === false) { rowId.set(r.address, open()); continue; }
+    // A row whose first card read has not landed (and is under 3 s old) is counted and listed but gets no note yet.
+    if (card?.answered === true || r.address === front || input.alerts?.needed === false || r.pending) { rowId.set(r.address, open()); continue; }
     const n = noteFor(card, r.path, r.askLine);
     const id = bind(mem, used, { kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }, now);
     rowId.set(r.address, id);
@@ -127,6 +128,7 @@ export function buildState(input, mem, done, now) {
   for (const [address, doneAt] of Object.entries(nextDone)) {
     const a = present.get(address);
     if (!a || a.status !== "done" || needing.has(address) || address === front || now - doneAt >= FINISHED_MS) continue;
+    if (readyRow.get(address)?.pending) continue;   // its hand-off read has not landed yet: no note that would flip to another id
     const h = readyRow.get(address)?.handoff ?? a.handoff ?? null;
     if (!h && input.alerts?.finished === false) continue;
     const kind = h ? "finishedHandoff" : "finished";
@@ -187,7 +189,8 @@ export const stateFile = (deps) => `${notchDir(deps)}/state.json`;
 
 // One copy's own state: its claim token and, while it holds the claim, its memory and caches. A reload starts over.
 export function newWriterState() {
-  return { token: newToken(), mem: null, user: null, folder: null, cards: new Map(), hand: new Map(), inflight: new Set(),
+  // `epoch` counts the claim's changes of hands (taken, lost): an answer that began in an older one is stale.
+  return { token: newToken(), epoch: 0, mem: null, user: null, folder: null, cards: new Map(), hand: new Map(), inflight: new Set(),
     expected: undefined, lastKey: null, lastWriteAt: 0, wroteNotes: false, writing: false };
 }
 // Forgets everything that belongs to one tenure of the claim: the next one draws a new generation (R2, R20).
@@ -235,14 +238,18 @@ export function limitsOf(data, now) {
 // The tab in front: the agent the visible Flockbook chat shows, else the focused terminal. Written from each top
 // view's 1 s timer, only while this window is the active one, and only when it changed or is a second old (R10, R21, R22).
 export function noteFront(now = Date.now(), deps = defaultDeps) {
-  let win = null;
-  try { win = deps.window(); } catch { return; }
-  if (win?.platform !== "macos" || !win.active) return;
-  const address = deps.shownScreen() === "chat" ? deps.currentAgent()?.address ?? null : deps.focused()?.terminal ?? null;
-  const rec = deps.shared(KEY_NOTCH_FRONT);
-  if (rec && rec.address === address && now - rec.at < FRONT_REFRESH_MS) return;
-  deps.setShared(KEY_NOTCH_FRONT, { address, at: now });
+  try {
+    const win = deps.window();
+    if (win?.platform !== "macos" || !win.active) return;
+    const address = deps.shownScreen() === "chat" ? deps.currentAgent()?.address ?? null : deps.focused()?.terminal ?? null;
+    const rec = deps.shared(KEY_NOTCH_FRONT);
+    if (rec && rec.address === address && now - rec.at < FRONT_REFRESH_MS) return;
+    deps.setShared(KEY_NOTCH_FRONT, { address, at: now });
+  } catch { /* the next second tries again */ }
 }
+
+// A read that has not landed yet and began under CARD_MS ago: its note is held back (counted, not shown).
+const holding = (e, now) => Boolean(e) && !e.read && now - e.firstSeen < CARD_MS;
 
 // Reads for one address run in the background, one in flight each; what comes back touches the cache only while this
 // copy still holds the claim and the cache is the one the read started for (R3, R18).
@@ -256,30 +263,34 @@ function startReads(st, deps, now, needs, fin) {
   for (const a of needs) {
     const key = `card:${a.address}`, prev = cards.get(a.address);
     if (st.inflight.has(key) || (prev && now - prev.at < CARD_MS)) continue;
-    const entry = prev ?? { card: null, path: null, at: now };
+    const entry = prev ?? { card: null, path: null, at: now, firstSeen: now, read: false };
     entry.at = now; cards.set(a.address, entry);
     go(key, async () => {
       const r = await deps.card(a.address);
       if (!live()) return;
-      const line = r?.error ? null : (r?.lines ?? []).find((l) => l.type === "card");
+      if (r?.error) { entry.read = true; return; }   // a failed read keeps the last good card (and its id)
+      const line = (r?.lines ?? []).find((l) => l.type === "card");
       const card = line?.kind ? line : null;
       let path = null;
       if (card?.kind === "approval" || card?.kind === "question") {
         const h = await deps.readHandoff(a.address);
         if (!live()) return;
+        if (h?.problem) { entry.read = true; return; }
         path = h?.seen?.path ?? null;
       }
-      entry.card = card; entry.path = path;
+      entry.card = card; entry.path = path; entry.read = true;
     });
   }
   for (const a of fin) {
     const key = `hand:${a.address}`, prev = hand.get(a.address);
     if (st.inflight.has(key) || (prev && now - prev.at < HANDOFF_MS)) continue;
-    const entry = prev ?? { value: null, path: null, at: now };
+    const entry = prev ?? { value: null, path: null, at: now, firstSeen: now, read: false };
     entry.at = now; hand.set(a.address, entry);
     go(key, async () => {
       const h = await deps.readHandoff(a.address);
       if (!live()) return;
+      if (h?.problem) { entry.read = true; return; }   // keeps the last good hand-off
+      entry.read = true;
       entry.path = h?.seen?.path ?? null;
       entry.value = h?.prompt ? { prompt: h.prompt, path: entry.path, file: h.file ?? null } : null;
     });
@@ -293,9 +304,9 @@ function gather(st, deps, now, all, need, fin) {
   const handoffOf = (a) => st.hand.get(a.address)?.value ?? null;
   const rec = deps.shared(KEY_NOTCH_FRONT);
   return {
-    needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, askLine: deps.askLine(a.address) }; }),
+    needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: holding(e, now), askLine: deps.askLine(a.address) }; }),
     agents: all.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, status: a.status, handoff: handoffOf(a) })),
-    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a) })),
+    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), pending: holding(st.hand.get(a.address), now) })),
     working: all.filter((a) => a.status === "working" && !needSet.has(a.address)).map((a) => ({ ...base(a), path: null })),
     idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address)).length,
     alerts: { needed: deps.alertOn("needed"), finished: deps.alertOn("finished") },
@@ -328,19 +339,28 @@ async function publish(st, deps, state, ok, key = null) {
 async function goOff(st, deps, now) {
   const mem = st.mem;
   if (!mem || !st.wroteNotes) { dropMemory(st); return; }
+  const epoch = st.epoch;
   const status = await folderStatus(deps);
+  if (st.epoch !== epoch || !mine(deps)) return;   // the tenure changed while the probe ran: its answer is stale
   st.folder = { at: now, status };
-  if (status !== "private") { dropMemory(st); if (status === "unsafe") setProblem(deps, PROBLEM); return; }
+  if (status !== "private") { dropMemory(st); folderProblem(deps, status); return; }
   const ok = () => mine(deps) && st.mem === mem;
   if (!ok()) return;
   const { state } = buildState({ settings: settingsOf(deps, false) }, mem, deps.shared(KEY_NOTCH_DONE) ?? {}, now);
   if (await publish(st, deps, state, ok)) dropMemory(st);
 }
-const setProblem = (deps, text) => { if ((deps.shared(KEY_NOTCH_PROBLEM) ?? null) !== text) deps.setShared(KEY_NOTCH_PROBLEM, text); };
+// The problem line follows the folder: set while it exists but is not private, cleared (on change) when it is private or gone.
+function folderProblem(deps, status) {
+  const want = status === "unsafe" ? PROBLEM : null;
+  if ((deps.shared(KEY_NOTCH_PROBLEM) ?? null) !== want) deps.setShared(KEY_NOTCH_PROBLEM, want);
+}
 
 // The timer's handler. Order matters and nothing slow is awaited: (1) macOS only; (2) the master switch; (3) take or
 // renew the claim; (4) off: one final state; (5) the folder; (6) background reads; (7) build and publish; (8) actions.
 export async function notchTimer(cx, now = Date.now(), deps = defaultDeps) {
+  try { await firing(cx, now, deps); } catch { /* a read or build that threw: this firing is lost, the next one tries again */ }
+}
+async function firing(cx, now, deps) {
   const st = deps.state;
   if (deps.platform() !== "macos") return;
   const on = await deps.readFlag();
@@ -350,19 +370,20 @@ export async function notchTimer(cx, now = Date.now(), deps = defaultDeps) {
     if (now - claim.at >= RENEW_MS) deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
   } else if (!claim || now - claim.at >= CLAIM_MS) {
     deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
-    dropMemory(st); st.folder = null;
-  } else { dropMemory(st); return; }
+    dropMemory(st); st.folder = null; st.epoch++;
+  } else { dropMemory(st); st.epoch++; return; }
   // (4)
   if (!on) { await goOff(st, deps, now); return; }
   // (5) A folder that is not there yet is left alone (the notch app makes it); one that is there but open is a problem.
   if (!st.folder || now - st.folder.at >= FOLDER_MS) {
-    const status = await folderStatus(deps);
-    st.folder = { at: now, status };
-    if (!mine(deps)) return;
+    const epoch = st.epoch;
+    const probed = await folderStatus(deps);
+    if (st.epoch !== epoch || !mine(deps)) return;   // lost (or lost and retook) the claim meanwhile: the answer is stale
+    st.folder = { at: now, status: probed };
   }
   const status = st.folder.status;
-  if (status !== "private") { dropMemory(st); if (status === "unsafe") setProblem(deps, PROBLEM); return; }
-  if (deps.shared(KEY_NOTCH_PROBLEM) != null) deps.setShared(KEY_NOTCH_PROBLEM, null);
+  folderProblem(deps, status);
+  if (status !== "private") { dropMemory(st); return; }
   if (!st.mem) st.mem = freshMemory(new Map(deps.agents().map((a) => [a.address, a.status])));
   const mem = st.mem;
   const ok = () => mine(deps) && st.mem === mem && st.folder?.status === "private";

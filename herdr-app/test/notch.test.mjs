@@ -285,12 +285,13 @@ function copy(w, name = "A", over = {}) {
   return { name, state: st, now: () => w.now, platform: () => w.platform, appHome: () => "/app",
     exec: async (cmd, args) => {
       note("exec", cmd);
-      if (cmd === "/usr/bin/stat" && w.statHold) await w.statHold.shift();
       if (cmd === "/usr/bin/id") return { code: 0, stdout: "me\n", stderr: "" };
-      if (w.folder.missing) return { code: 1, stdout: "", stderr: `stat: ${DIR}: No such file or directory` };
-      return { code: 0, stdout: `${w.folder.owner} ${w.folder.mode} ${w.folder.type}\n`, stderr: "" };
+      // the answer is what the folder is when asked; a held probe returns it late
+      const answer = w.folder.missing ? { code: 1, stdout: "", stderr: `stat: ${DIR}: No such file or directory` } : { code: 0, stdout: `${w.folder.owner} ${w.folder.mode} ${w.folder.type}\n`, stderr: "" };
+      if (w.statHold) await w.statHold.shift();
+      return answer;
     },
-    readTextFile: async (p) => { note("read", p); if (w.readHold) await w.readHold.shift(); return w.files.get(p) ?? null; },
+    readTextFile: async (p) => { note("read", p); if (w.readHold) await w.readHold.shift(); if (w.throwRead > 0) { w.throwRead--; throw new Error("disk"); } return w.files.get(p) ?? null; },
     writeTextFile: async (p, text, expected) => {
       note("write", p);
       if (w.rejectNext > 0) { w.rejectNext--; throw new Error("stale snapshot"); }
@@ -303,6 +304,7 @@ function copy(w, name = "A", over = {}) {
       note("card", a);
       const hold = w.holds[a]?.shift();
       if (hold) await hold;
+      if (w.cardError) return { lines: [], error: { code: "sidecar", message: "busy" } };
       return { lines: w.cards[a] ? [w.cards[a]] : [], error: null };
     },
     readHandoff: async (a) => { note("handoff", a); return w.hand?.[a] ?? { prompt: null, file: null, seen: { agent: "claude", path: `/log/${a}.jsonl` }, problem: null }; },
@@ -680,4 +682,111 @@ test("front record not rewritten when unchanged and under 1 s", () => {
   assert.equal(frontOf(w).address, "t2", "a changed address is written at once");
   noteFront(T0 + 1900, d); noteFront(T0 + 1950, d);
   assert.equal(w.sets.filter((s) => s[1] === KEY_NOTCH_FRONT).length, 3, "and a record a second old is refreshed");
+});
+
+// ---- fix round: first notes held for their read, last good card kept, tenure-checked probe, no thrown firings ----
+const notesOf = (w) => lastState(w).notes;
+const everyState = (w) => w.writes.filter((x) => x.p === STATE).map((x) => JSON.parse(x.text));
+
+test("a first card read held under 3 s: no note yet, still counted and listed; at 3 s an other note; a read that lands early gives the approval directly", async () => {
+  const w = world(); bothTabs(w);
+  const hold = deferred(); w.holds["pc/t2"] = [hold];
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  let s = lastState(w);
+  assert.deepEqual([s.notes.length, s.counts.needs, s.glance.needs.length], [0, 2, 2]);
+  await fire(a, w, 1000);
+  s = lastState(w);
+  assert.deepEqual(s.notes.map((n) => [n.kind, n.title]), [["approval", "Needs you · Fix the login"]], "the local read landed: approval directly");
+  assert.equal(s.counts.needs, 2);
+  await fire(a, w, 2900);
+  assert.equal(lastState(w).notes.length, 1, "the remote one is still held at 2.9 s");
+  await fire(a, w, 3000);
+  s = lastState(w);
+  assert.deepEqual(s.notes.map((n) => n.kind).sort(), ["approval", "other"]);
+  for (const st of everyState(w)) assert.ok(!st.notes.some((n) => n.kind === "other" && n.title.includes("Fix the login")), "the local tab never showed an other note");
+  hold.go(); await lag(); await lag();
+});
+
+test("a done tab's note is held until its hand-off read lands or 3 s pass", async () => {
+  const w = world();
+  const t3 = { address: "t3", status: "working", title: "✳ Ship it", space_name: "app", tab: "tb3" };
+  w.agents = [t3];
+  const hold = deferred(); let held = true;
+  const a = copy(w, "A", { readHandoff: async (addr) => { w.log.push(["A", "handoff", addr]); if (held) await hold; return { prompt: "P", file: null, seen: { agent: "claude", path: "/log/t3.jsonl" }, problem: null }; } });
+  await fire(a, w, 0);
+  w.agents = [{ ...t3, status: "done" }]; w.fin = ["t3"];
+  await fire(a, w, 1000); await fire(a, w, 2000);
+  assert.deepEqual([lastState(w).notes.length, lastState(w).glance.ready.length, lastState(w).counts.ready], [0, 1, 1], "held, but listed and counted");
+  await fire(a, w, 4000);
+  assert.deepEqual(notesOf(w).map((n) => n.kind), ["finished"], "after 3 s without the read: the plain note");
+  held = false; hold.go(); await lag(); await lag();
+  await fire(a, w, 5000);
+  assert.deepEqual(notesOf(w).map((n) => n.kind), ["finishedHandoff"], "late read: it upgrades");
+});
+
+test("a done tab whose hand-off read lands at once gets finishedHandoff directly", async () => {
+  const w = world();
+  const t3 = { address: "t3", status: "working", title: "✳ Ship it", space_name: "app", tab: "tb3" };
+  w.agents = [t3]; w.hand = { t3: { prompt: "P", file: null, seen: { agent: "claude", path: "/log/t3.jsonl" }, problem: null } };
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  w.agents = [{ ...t3, status: "done" }]; w.fin = ["t3"];
+  await fire(a, w, 1000); await fire(a, w, 2000);
+  for (const s of everyState(w)) assert.ok(!s.notes.some((n) => n.kind === "finished"), "never a plain finished note first");
+  assert.deepEqual(notesOf(w).map((n) => n.kind), ["finishedHandoff"]);
+});
+
+test("a read error keeps the last good card and hand-off (same id, same kind)", async () => {
+  const w = world(); w.agents = [A1, { address: "t3", status: "done", title: "x", space_name: "app", tab: "tb3" }]; w.needs = ["t1"]; w.fin = ["t3"]; w.cards = { t1: C.approval };
+  w.hand = { t3: { prompt: "P", file: null, seen: { agent: "claude", path: "/log/t3.jsonl" }, problem: null } };
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 1000);
+  const before = notesOf(w).map((n) => [n.id, n.kind]);
+  assert.deepEqual(before.map((x) => x[1]).sort(), ["approval"]);
+  assert.equal(lastState(w).glance.ready[0].id.length > 0, true);
+  const readyId = lastState(w).glance.ready[0].id;
+  w.cardError = true; w.hand.t3 = { prompt: null, file: null, seen: { agent: null, path: null }, problem: "busy" };
+  for (const t of [4000, 5000, 20_000, 21_000]) await fire(a, w, t);
+  assert.deepEqual(notesOf(w).map((n) => [n.id, n.kind]), before, "the standing approval keeps its id");
+  assert.equal(lastState(w).glance.ready[0].id, readyId, "and so does the hand-off row");
+});
+
+test("a folder probe from an older tenure is dropped (held stat across lose and retake)", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); w.statHold = [hold];
+  const a = copy(w, "A"), b = copy(w, "B");
+  const pending = fireHeld(a, w, 0);                 // A's probe says "private" when it returns
+  await fire(b, w, 6000);                            // B takes over ...
+  w.folder.mode = "755";                             // ... the folder opens, A retakes and sees it
+  await fire(a, w, 12_000);
+  assert.equal(a.state.folder.status, "unsafe");
+  const n = w.writes.length;
+  hold.go(); await pending; await lag();
+  assert.equal(a.state.folder.status, "unsafe", "the stale private answer is not stored");
+  assert.equal(a.state.mem, null);
+  assert.equal(w.writes.length, n, "nothing written");
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT);
+});
+
+test("a read that throws loses one firing, not the timer", async () => {
+  const w = world(); w.throwRead = 1;
+  const a = copy(w, "A");
+  await assert.doesNotReject(fire(a, w, 0));
+  assert.equal(w.files.has(STATE), false);
+  await fire(a, w, 1000);
+  assert.equal(w.files.has(STATE), true, "the next firing wrote it");
+  assert.equal(a.state.writing, false);
+});
+
+test("unsafe then missing clears the problem line", async () => {
+  const w = world();
+  const a = copy(w, "A");
+  w.folder.mode = "755";
+  await fire(a, w, 0);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT);
+  w.folder.mode = "700"; w.folder.missing = true;
+  await fire(a, w, 11_000);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], null);
+  assert.equal(w.writes.length, 0);
 });
