@@ -79,6 +79,12 @@ public struct NotchStore: Sendable {
         return .state(s)
     }
 
+    /// Reads the `hotkey` file only from a private folder (a symlinked, foreign or loose folder cannot set the hotkey).
+    public func readHotkey() -> String? {
+        guard NotchFolder.inspect(folder) == .ok else { return nil }
+        return try? String(contentsOf: folder.appendingPathComponent("hotkey"), encoding: .utf8)
+    }
+
     /// Adds `a` to `actions.json` (entries older than 30 s are dropped), atomically, mode 0600.
     public func append(_ a: NotchAction, now: Int64) throws {
         try requirePrivate()

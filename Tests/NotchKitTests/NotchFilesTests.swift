@@ -108,6 +108,22 @@ import Testing
         #expect(store.readState() == .missing)   // a folder that is not private shows nothing
     }
 
+    @Test func theHotkeyFileIsReadOnlyFromAPrivateFolder() throws {
+        let base = Self.tempDir()
+        let folder = base.appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        #expect(store.readHotkey() == nil)   // no file
+        try Data("ctrl+opt+space\n".utf8).write(to: folder.appendingPathComponent("hotkey"))
+        #expect(store.readHotkey() == "ctrl+opt+space\n")
+        chmod(folder.path, 0o755)
+        #expect(store.readHotkey() == nil)   // a loose folder cannot set the global hotkey
+        chmod(folder.path, 0o700)
+        let link = base.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        #expect(NotchStore(folder: link).readHotkey() == nil)   // nor can a symlink to a good one
+    }
+
     @Test func masterFlagOnlyOffTurnsItOff() {
         #expect(notchFlagOn(fileText: nil))
         #expect(notchFlagOn(fileText: "on\n"))

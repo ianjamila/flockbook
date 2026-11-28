@@ -14,9 +14,16 @@ public struct NotchSession: Sendable {
     public static let noAnswerHoldMs: Int64 = 4_000
     /// A nonce older than this is forgotten whatever happened to it.
     public static let tooLongMs: Int64 = 120_000
+    /// A note or row drawn for less than this long ignores answer-type clicks: the owner may have aimed at what stood
+    /// there a moment ago (a note left and the queued one took its place; a row was removed and the next slid up).
+    public static let answerClickGuardMs: Int64 = 500
+    /// Kinds that answer a request or act on a tab; open / later / copy / switch are never held back.
+    public static let guardedKinds: Set<String> = ["allow", "deny", "choose", "type", "reenter"]
 
     public var dismissed: Set<String> = []
     public var shownSince: [String: Int64] = [:]
+    /// glance Ready row id → when this app first drew it (only while the glance shows it).
+    public private(set) var rowShownSince: [String: Int64] = [:]
     public var pinned: String?
     public var drafts: [String: String] = [:]
     /// nonce → when this app sent it. Only result-writing kinds.
@@ -49,9 +56,27 @@ public struct NotchSession: Sendable {
         if pinned == id { pinned = nil }
     }
 
-    /// The note the queue just showed: remember when it first appeared.
+    /// The note the queue just showed: remember when it first appeared; same for the glance's Ready rows (rows no
+    /// longer shown are forgotten, so a row that comes back counts as new).
     public mutating func didShow(_ display: NotchDisplay, now: Int64) {
         if case .note(let n, _) = display, shownSince[n.id] == nil { shownSince[n.id] = now }
+        if case .glance(let g) = display {
+            let ids = Set(g.ready.map(\.id))
+            rowShownSince = rowShownSince.filter { ids.contains($0.key) }
+            for id in ids where rowShownSince[id] == nil { rowShownSince[id] = now }
+        } else {
+            rowShownSince = [:]
+        }
+    }
+
+    /// False for a key click (allow, deny, choose, type, re-enter) on a note or row first shown less than
+    /// `answerClickGuardMs` ago. An id the app never drew is not held back.
+    public func allowsClick(kind: String, id: String, now: Int64) -> Bool {
+        guard Self.guardedKinds.contains(kind) else { return true }
+        for since in [shownSince[id], rowShownSince[id]] {
+            if let since, now - since < Self.answerClickGuardMs { return false }
+        }
+        return true
     }
 
     /// Housekeeping once per frame: forget what belongs to notes that left, drop a nonce once its result was seen

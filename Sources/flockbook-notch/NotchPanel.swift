@@ -420,6 +420,7 @@ final class NotchController: NSObject {
         let now = nowMs()
         if NotchSession.resultKinds.contains(kind), session.isBusy(noteId: noteId, state: s, now: now) { return }
         if kind == "type", text == nil { return }
+        if !session.allowsClick(kind: kind, id: noteId, now: now) { return }   // aimed at what stood here a moment ago
         let action = makeNotchAction(kind: kind, noteId: noteId, choice: choice, text: text, generation: s.generation, now: now)
         do {
             try store.append(action, now: now)
@@ -457,7 +458,7 @@ final class NotchController: NSObject {
     }
 
     private func installHotkey(force: Bool) {
-        let text = try? String(contentsOf: store.folder.appendingPathComponent("hotkey"), encoding: .utf8)
+        let text = store.readHotkey()
         if !force, hotkeyLoaded, hotkeyText == text { return }
         hotkeyText = text
         hotkeyLoaded = true

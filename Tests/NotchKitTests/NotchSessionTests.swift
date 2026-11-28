@@ -102,6 +102,53 @@ import Testing
         #expect(notchDisplay(i) == .counts(st.counts))
     }
 
+    @Test func aNoteThatReplacedAnotherIgnoresKeyClicksFor500ms() {
+        var s = NotchSession()
+        let a = NotchModelTests.note("a"), b = NotchModelTests.note("b")
+        s.didShow(.note(a, more: 1), now: Self.now)
+        #expect(s.allowsClick(kind: "allow", id: "a", now: Self.now + 2_000))        // A has been up a while
+        // A leaves the state; B is drawn in the same place with the same buttons
+        let t = Self.now + 2_000
+        s.sync(state: NotchModelTests.state(notes: [b]), now: t)
+        s.didShow(.note(b, more: 0), now: t)
+        for k in ["allow", "deny", "choose", "type", "reenter"] {
+            #expect(!s.allowsClick(kind: k, id: "b", now: t + 1), "\(k) must wait")
+            #expect(!s.allowsClick(kind: k, id: "b", now: t + NotchSession.answerClickGuardMs - 1), "\(k) must wait")
+            #expect(s.allowsClick(kind: k, id: "b", now: t + NotchSession.answerClickGuardMs), "\(k) after the delay")
+        }
+    }
+
+    @Test func aGlanceRowThatSlidIntoPlaceIgnoresReenterFor500ms() {
+        var s = NotchSession()
+        let r1 = NotchReadyRow(id: "r1", title: "t", where: "w", doneAt: 1)
+        let r2 = NotchReadyRow(id: "r2", title: "t", where: "w", doneAt: 2)
+        let r3 = NotchReadyRow(id: "r3", title: "t", where: "w", doneAt: 3)
+        func glance(_ rows: [NotchReadyRow]) -> NotchDisplay {
+            var g = NotchModelTests.glance(); g.ready = rows
+            return .glance(g)
+        }
+        s.didShow(glance([r1, r2]), now: Self.now)
+        let t = Self.now + 3_000
+        #expect(s.allowsClick(kind: "reenter", id: "r2", now: t))                    // r2 has been there for 3 s
+        s.didShow(glance([r2]), now: t)                                              // r1 removed: r2 keeps its identity
+        #expect(s.allowsClick(kind: "reenter", id: "r2", now: t))
+        s.didShow(glance([r2, r3]), now: t + 10)
+        #expect(!s.allowsClick(kind: "reenter", id: "r3", now: t + 20))              // a row that is new is guarded
+        #expect(s.allowsClick(kind: "reenter", id: "r3", now: t + 10 + NotchSession.answerClickGuardMs))
+        // rows no longer shown are forgotten and come back as new
+        s.didShow(.counts(NotchModelTests.state().counts), now: t + 1_000)
+        s.didShow(glance([r2]), now: t + 2_000)
+        #expect(!s.allowsClick(kind: "reenter", id: "r2", now: t + 2_100))
+    }
+
+    @Test func copyOpenLaterAndSwitchAreNotDelayed() {
+        var s = NotchSession()
+        let b = NotchModelTests.note("b")
+        s.didShow(.note(b, more: 0), now: Self.now)
+        for k in ["copy", "open", "later", "switch"] { #expect(s.allowsClick(kind: k, id: "b", now: Self.now + 1), "\(k)") }
+        #expect(s.allowsClick(kind: "allow", id: "never-shown", now: Self.now))      // an id the app never drew is not held back
+    }
+
     @Test func switchActionCarriesTheAlertAndNoNote() {
         let on = makeSwitchAction(alert: "finished", on: true, generation: "g1", now: Self.now)
         #expect(on.kind == "switch" && on.noteId == "" && on.text == "finished" && on.choice == 1 && on.generation == "g1")

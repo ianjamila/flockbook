@@ -28,6 +28,9 @@ FLAGS=(--disable-keychain --disable-netrc)
 swift build --package-path "$ROOT" -c release --product flockbook-notch "${FLAGS[@]}"
 BIN="$(swift build --package-path "$ROOT" -c release --show-bin-path "${FLAGS[@]}")"
 
+# Stop the running copy BEFORE its bundle is replaced (bootout is asynchronous: the retry below waits for it to finish).
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+
 mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -54,7 +57,18 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-launchctl bootstrap "$DOMAIN" "$PLIST"
+# bootstrap can fail with an I/O error while the old job is still going away: retry for up to 5 s.
+STARTED=no
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then
+    STARTED=yes
+    break
+  fi
+  sleep 0.5
+done
+if [ "$STARTED" != "yes" ]; then
+  echo "Flockbook Notch is installed but launchd would not start it after 10 tries. Try:  launchctl bootstrap $DOMAIN $PLIST" >&2
+  exit 1
+fi
 echo "Flockbook Notch installed: $APP"
 echo "Check:  launchctl print $DOMAIN/$LABEL | grep -E 'state|pid'   ·   log: $LOG"
