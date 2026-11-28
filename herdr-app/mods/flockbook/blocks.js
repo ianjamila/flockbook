@@ -161,7 +161,21 @@ export function reentryPrompt(text, ask = null) {
     if (b.body && (named || after || looks || asked)) found = b.body;
     i = Math.max(i, b.end - 1);
   }
-  return found;
+  return found ?? afterRule(lines);
+}
+// flockbook#10 (owner 11-29): the short prompt CLAUDE.md asks for, as the reply's LAST paragraph, under a "---" rule, with
+// no label: taken only when it names its hand-off file ("Full prompt: ~/claude-notes/handoffs/<topic>.md").
+const RULE = /^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$/;
+function afterRule(lines) {
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
+  let start = end;
+  while (start > 0 && lines[start - 1].trim() && !ENDS_PARA.test(lines[start - 1])) start--;
+  if (start === end || start === 0 || !RULE.test(lines[start - 1])) return null;
+  const para = lines.slice(start, end);
+  if (para.some((l) => QUOTED.test(l) || /^\s*(?:```|~~~)/.test(l))) return null;
+  const body = para.join("\n").trim();
+  return /\bfull prompt\b/i.test(body) && handoffFile(body) ? body : null;
 }
 // The owner's message (a user row not from another agent) that the reply ending before row `end` answers, or null.
 export function askBefore(rows, end) {

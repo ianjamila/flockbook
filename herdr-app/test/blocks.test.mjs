@@ -100,6 +100,18 @@ test("reentryPrompt: the shapes real hand-off replies use", async () => {
   assert.equal(reentryPrompt("Run it, then paste the output:\n\n```sh\nnpm test\n```"), null);
 });
 
+// flockbook#10 (owner 11-29, PC + Mac t9f): the short prompt as the reply's last paragraph, after a "---" rule, unlabelled.
+test("reentryPrompt: an unlabelled last paragraph after a rule, naming its hand-off file", async () => {
+  const { reentryPrompt } = await import("../mods/flockbook/blocks.js");
+  const short = "Confirm #954 works live.\nSTART HERE: memory note cp-ruling-recommend-944 → HAND-OFF.\nFull prompt: ~/claude-notes/handoffs/cp-ruling-recommend-944.md — read it first\nEffort medium.";
+  assert.equal(reentryPrompt(`**Still open**\n- x\n\n**Yes, clear.** The context is past 200k.\n\n---\n${short}`), short);
+  assert.equal(reentryPrompt(`Done.\n\n---\n${short}\n`), short, "no \"Yes, clear\" needed; a trailing newline is fine");
+  // Not taken: no hand-off file line, or more text after the paragraph, or no rule.
+  assert.equal(reentryPrompt("Done.\n\n---\nConfirm #954 works live.\nEffort medium."), null, "no Full prompt line");
+  assert.equal(reentryPrompt(`Done.\n\n---\n${short}\n\nOne more note.`), null, "not the reply's last paragraph");
+  assert.equal(reentryPrompt(`Done.\n\n${short}`), null, "no rule above it");
+});
+
 test("replyHandoff: 'the re-entry prompt from my last message still applies' gives that reply's prompt", async () => {
   const { replyHandoff } = await import("../mods/flockbook/blocks.js");
   const r = (id, k, text) => ({ id, k, text });
