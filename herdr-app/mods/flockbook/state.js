@@ -55,6 +55,27 @@ export function toggleTablist() {
   setShared(KEY_TABLIST, show);
   run(show ? "layout.show" : "layout.hide", { id: "tablist" });
 }
+// One list on Finished and Needs you (owner 11-29, "Yes, fix both"): while the tab list shows, those screens drop their
+// own left list and a tab-list row click picks the tab in the middle. KEY_PICK carries the click to the screen's view
+// ({ screen, address, at }; `at` only grows, so each view applies a request once); KEY_SHOWN_ON = { needs, finished },
+// the tab each screen shows, for the tab list's picked row. setShared redraws every copy, so the click lands at once.
+export const KEY_PICK = "flockbook.pick", KEY_SHOWN_ON = "flockbook.shownOn";
+export function requestPick(screen, address) {
+  const at = Math.max(Date.now(), (shared(KEY_PICK)?.at ?? 0) + 1);
+  setShared(KEY_PICK, { screen, address, at });
+  noteShownOn(screen, address);
+}
+// The newest pick request for `screen` newer than `seen` (a view's last applied `at`), else null.
+export function newerPick(screen, seen) {
+  const p = shared(KEY_PICK);
+  return p && p.screen === screen && p.at > seen ? p : null;
+}
+export const shownOn = (screen) => shared(KEY_SHOWN_ON)?.[screen] ?? null;
+export function noteShownOn(screen, address) {
+  const cur = shared(KEY_SHOWN_ON) ?? {};
+  if ((cur[screen] ?? null) === (address ?? null)) return;
+  setShared(KEY_SHOWN_ON, { ...cur, [screen]: address ?? null });
+}
 // The pointer at the window's left edge floats the sidebar over the content (a frameless popup that
 // the side view draws as a panel), so the content does not move. It closes when the pointer leaves
 // it, on Esc or on a click beside it. KEY_PEEK holds the popup's id while it is open.

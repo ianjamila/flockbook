@@ -5,14 +5,15 @@
 // mark, the tab's name (background work in words on a second line), then a bell when the session waits for you, the "moved here" badge, and × on the
 // shown tab (else a faint ⌘1–⌘9 hint). The shown tab scrolls into sight. Click shows the tab, a double-click keeps its topic as its name (or renames), right-click is
 // the tab menu, and press-and-drag reorders. While the list shows, the top bar hides its own strip. On the Overview it
-// lists every workspace's tabs; on Needs you and Finished only the tabs those screens list (owner 11-28).
+// lists every workspace's tabs; on Needs you and Finished only the tabs those screens list (owner 11-28), and there a
+// click shows the tab in the screen's middle instead of opening it, as the screen's own list did (owner 11-29).
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { theme, run, openOverlay, props } from "herdr";
 import { spaces, withSnapshot } from "./parked.js";
 import { spaceTitle } from "./machines.js";
 import { openMenu, tabItems, suggestBadge } from "./menu.js";
-import { watchGrace, spaceTabs, shownScreen, openTab, tabAgents, tabLabel, sessionTitle, subStatus, tabStatus, needReason, keepOrRename, showTab, closeTab, icon, toggleTablist, answerInTerminal, noteWidth, KEY_LIST_W, needing, finished } from "./state.js";
+import { watchGrace, spaceTabs, shownScreen, openTab, tabAgents, tabLabel, sessionTitle, subStatus, tabStatus, needReason, keepOrRename, showTab, closeTab, icon, toggleTablist, answerInTerminal, noteWidth, KEY_LIST_W, needing, finished, requestPick, shownOn } from "./state.js";
 import { elicitOf } from "./asks.js";
 import { withHover } from "./hover.js";
 import { statusMark, BAR_H } from "./top.js";
@@ -117,11 +118,14 @@ function programMark(a, t, color, dance = null) {
 // A tab that waits on you: a question / ask (needReason, the row's bell) or results / a merge to see (subStatus owner).
 const waitsOnYou = (tab) => { const a = tabAgents(tab.id)[0]; return Boolean((a && needReason(a)) || subStatus(tab)?.owner); };
 
-// On Needs you / Finished: whether a tab is one that screen lists (its agent is in needing() / finished()); else null.
-function keepFor(mode) {
+// On Needs you / Finished: the addresses that screen lists (needing() / finished()); else null.
+function listedFor(mode) {
   if (mode !== "needs" && mode !== "finished") return null;
-  const listed = new Set((mode === "needs" ? needing() : finished()).map((a) => a.address));
-  return (tab) => tabAgents(tab.id).some((a) => listed.has(a.address));
+  return new Set((mode === "needs" ? needing() : finished()).map((a) => a.address));
+}
+// Whether a tab is one that screen lists (an agent of it is listed); else null.
+function keepFor(mode, listed = listedFor(mode)) {
+  return listed ? (tab) => tabAgents(tab.id).some((a) => listed.has(a.address)) : null;
 }
 
 function head(t) {
@@ -143,7 +147,9 @@ function list(t, view) {
   // row is picked, none has ×, the ⌘1–⌘9 hints (they select the shown workspace's tabs) are left out, a click opens the
   // tab in its workspace (as an Overview card does), and rows do not drag (reordering is per workspace). Needs you and
   // Finished show the same, with only their own tabs (every Needs you tab waits on you: no "waiting" split there).
-  const mode = listMode(shownScreen()), keep = keepFor(mode), all = mode !== "space";
+  const mode = listMode(shownScreen()), listed = listedFor(mode), keep = keepFor(mode, listed), all = mode !== "space";
+  // On Needs you / Finished: the tab the screen shows in its middle (state.js shownOn) has the picked look.
+  const picked = listed ? shownOn(mode) : null;
   const rows = all ? (keep ? allRows(spaces(), spaceTitle, undefined, keep) : allRows(spaces(), spaceTitle, waitsOnYou)) : null;
   const tabs = all ? rows.filter((r) => r.kind === "tab").map((r) => r.tab) : spaceTabs();
   // A newly shown tab scrolls into sight (rows already in sight stay put).
@@ -156,8 +162,12 @@ function list(t, view) {
 
   const row = (tab, space = null) => {
     const on = !space && tab.active;
+    // Needs you / Finished: the listed agent of the tab; a click shows it in the screen's middle (state.js requestPick).
+    const pickAt = listed ? tabAgents(tab.id).find((x) => listed.has(x.address))?.address ?? null : null;
+    const lit = on || (pickAt !== null && pickAt === picked);   // the picked look (no × unless it is the shown tab)
     const own = space ? (space.tabs ?? []).filter((x) => !x.settled) : tabs;   // the tab's own workspace, for the menu
-    const show = () => (space ? openTab(space.id, tab) : showTab(tab));
+    const open = () => (space ? openTab(space.id, tab) : showTab(tab));
+    const show = () => (pickAt ? requestPick(mode, pickAt) : open());
     const a = tabAgents(tab.id)[0] ?? null;
     const parts = rowParts({ label: tabLabel(tab), ss: subStatus(tab), title: sessionTitle(a), need: needReason(a), index: space ? null : tab.index });
     const moved = movedBadge(a?.address);
@@ -171,9 +181,9 @@ function list(t, view) {
     const el = h_flex().id(`vtab-${tab.id}`).relative().w_full().min_h(30).py(parts.sub ? 4 : 0).flex_none().pl(8).pr(on ? 4 : 8).gap(8).items_center().rounded(6).text_size(13)
       // A shell tab keeps the plain label; an agent's tab gets the hover box (hover.js, s11).
       .when(Boolean(parts.tip) && !a, (el) => el.tooltip(parts.tip))
-      .text_color(on ? t.foreground : t.muted)
-      .when(on, (el) => el.bg(t.selected).font_weight(600))
-      .when(!on, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+      .text_color(lit ? t.foreground : t.muted)
+      .when(lit, (el) => el.bg(t.selected).font_weight(600))
+      .when(!lit, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .when(dragging?.id === tab.id, (el) => el.opacity(0.45))
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation?.(); if (!space) drag.press(tab.id, e); })
       .on_mouse_move((e, cx) => { if (!space && drag.over(tab.id, e)) cx.notify?.(); })
@@ -188,7 +198,7 @@ function list(t, view) {
       })
       .when(Boolean(line), (el) => el.child(div().id("vdrop-line").absolute().left(4).right(4).h(3).rounded(2).bg(t.accent)
         .when(line.after, (l) => l.bottom(-2)).when(!line.after, (l) => l.top(-2))))
-      .child(programMark(a, t, on ? t.foreground : t.muted, dances({ agent: a, status: tabStatus(tab), setting: setting("dance") }) ? `vdance-${tab.id}` : null))
+      .child(programMark(a, t, lit ? t.foreground : t.muted, dances({ agent: a, status: tabStatus(tab), setting: setting("dance") }) ? `vdance-${tab.id}` : null))
       .child(statusMark(tabStatus(tab), t))
       .child(name)
       .when(parts.bell && !mcp, (el) => el.child(svg(icon("bell")).size(13).flex_none().text_color(t.blocked)))
@@ -208,7 +218,7 @@ function list(t, view) {
         .on_click((_e, cx) => { cx.stop_propagation(); closeTab(tab.id); }).child("×")));
     if (!a) return el;
     const ss = subStatus(tab);
-    return withHover("vt", el, tab, t, { title: sessionTitle(a) ?? tabLabel(tab), extra: [ss?.tip, parts.key ? `${parts.key} shows this tab` : null], always: true, anchor: "right_center", onOpen: show });   // opens to the LEFT of the row: never over the rows below (owner 11-12)
+    return withHover("vt", el, tab, t, { title: sessionTitle(a) ?? tabLabel(tab), extra: [ss?.tip, parts.key ? `${parts.key} shows this tab` : null], always: true, anchor: "right_center", onOpen: open });   // opens to the LEFT of the row: never over the rows below (owner 11-12)
   };
 
   // A workspace's heading in the "all" list: its name and tab count (and how many wait on you), small and muted, like

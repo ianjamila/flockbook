@@ -5,8 +5,8 @@
 // (an older helper, another agent) the owner types /clear in that tab and pastes. The tab's new turn takes it off the list.
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, notify } from "herdr";
-import { finished, agentName, showAgent, icon, watchEdge, reenterRuns } from "./state.js";
+import { theme, notify, shared } from "herdr";
+import { finished, agentName, showAgent, icon, watchEdge, reenterRuns, tablistShown, newerPick, noteShownOn, KEY_PICK } from "./state.js";
 import { agents } from "./parked.js";
 import * as sidecar from "./sidecar.js";
 import { readHandoff, readFull } from "./handoff-read.js";
@@ -27,6 +27,9 @@ const HINT = "Types /clear in this tab, then the prompt above. If the tab's box 
 export class FinishedView {
   constructor(cx) {
     this.picked = null;
+    // The last tab-list pick applied (state.js requestPick). A rebuilt view starts past the one already there, so a tab
+    // with a run stays shown (current()) rather than an older click.
+    this.pickSeen = shared(KEY_PICK)?.at ?? 0;
     this.barOver = barOver();
     this.top = {}; if (this.barOver) startTop(cx, this.top);
     this.shown = null;          // the tab on the right, from the last tick
@@ -83,7 +86,16 @@ export class FinishedView {
   // Every half second: which tab shows on the right; its prompt is read the first time it shows.
   tick(cx) { withSnapshot(() => this.tickBody(cx)); }
 
+  // A tab-list row click on this screen (owner 11-29): picked as a click on the left list would.
+  takePick() {
+    const p = newerPick("finished", this.pickSeen);
+    if (!p) return;
+    this.pickSeen = p.at;
+    this.pick(p.address);
+  }
+
   tickBody(cx) {
+    this.takePick();
     const list = this.listed();
     const cur = this.current(list);
     // A view rebuilt while a run was on repaints when that run's state or result changes (the run started in another view).
@@ -92,6 +104,7 @@ export class FinishedView {
     if ((cur?.address ?? null) !== this.shown || sig !== this.runSig) cx.notify?.();
     this.runSig = sig;
     this.shown = cur?.address ?? null;
+    noteShownOn("finished", this.shown);   // the tab list marks this row
     // A tab that left the list is read afresh if it comes back (a new hand-off, a new prompt). A tab with a run is not
     // read again: after its /clear the feed shows the new conversation, not the prompt that was sent.
     for (const k of [...this.read.keys()]) if (!list.some((a) => a.address === k) && !this.runs.has(k)) this.read.delete(k);
@@ -252,6 +265,7 @@ export class FinishedView {
   }
 
   content(t) {
+    this.takePick();
     const list = this.listed();
     if (!list.length) {
       return v_flex().size_full().items_center().justify_center().gap(8).text_color(t.muted)
@@ -289,11 +303,12 @@ export class FinishedView {
     const hasPrompt = Boolean(r?.prompt);
     // What the work (the PR) is about, as on Needs you (owner 11-28): above the prompt, so the owner sees what they re-enter.
     const about = aboutBox("fin-about", cur, t);
+    // The left list only while the tab list is hidden (⌥⌘B): else the tab list on the right lists these same tabs.
     return watchEdge(h_flex().id("finished-root").size_full().min_h(0).items_start())
-      .child(v_flex().id("finished-list").w(340).flex_none().h_full().p(10).gap(2).border_r(1).border_color(t.border)
+      .when(!tablistShown(), (el) => el.child(v_flex().id("finished-list").w(340).flex_none().h_full().p(10).gap(2).border_r(1).border_color(t.border)
         .overflow_y_scrollbar()
         .child(div().px(4).pb(6).text_size(15).font_semibold().text_color(t.foreground).child(`Finished · ${list.length}`))
-        .children(list.map(item)))
+        .children(list.map(item))))
       .child(v_flex().id("finished-detail").flex_1().min_w(0).h_full().overflow_y_scrollbar().p(24).gap(12)
         .child(div().text_size(18).font_semibold().text_color(t.foreground).child(agentName(cur)))
         .child(div().text_size(13).text_color(t.muted).child(cur.title || `${cur.space_name} · ${cur.tab_name}`))

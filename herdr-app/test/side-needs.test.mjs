@@ -19,6 +19,8 @@ beforeEach(() => {
   fake.spaces = [space("sp1", { name: "flock book", tabs: [tab("a", "working"), tab("b", null)] }),
     space("sp2", { name: "api", active: false, tabs: [1, 2, 3, 4, 5, 6].map((i) => tab(`x${i}`, "done")) })];
   fake.agents = [agent("t1", "blocked", { tab_name: "fix login" }), agent("t2", "working"), agent("t3", "blocked", { space: "sp2", space_name: "api" })];
+  // The screens' own left lists show only while the tab list is hidden (owner 11-29); most tests here look at them.
+  fake.shared["flockbook.tablist"] = false;
   passBlockGrace();   // plus build: blocked counts as Needs you only once it has lasted the grace (state.js BLOCK_GRACE_MS)
 });
 
@@ -153,6 +155,56 @@ test("tab list: Finished and Needs you list only their own tabs; the Overview li
   fake.shared["flockbook.screen"] = "finished";
   fake.shared["flockbook.handoff"] = {};
   assert.match(textOf(new TabsView(fakeCx()).render(fakeCx())), /Nothing finished/);
+});
+
+// Owner 11-29 ("Yes, fix both"): on Finished and Needs you the tab list on the right already lists the same tabs, so
+// the screen's own left list goes while the tab list shows. Catches: a tab-list click that opens the tab (leaving the
+// screen) instead of showing it in the middle, and the doubled list coming back.
+test("one list: on Finished / Needs you a tab-list click shows that tab in the middle and does not open it", async () => {
+  finishedSetup(["t4", "t6"]);
+  fake.agents.push(agent("t3", "blocked", { tab_name: "job t3" }));
+  fake.spaces = [space("sp1", { tabs: ["t1", "t3", "t4", "t6"].map((a, i) => ({ id: `tb-${a}`, index: i + 1 })) })];
+  fake.shared["flockbook.tablist"] = true;
+  const tabsEl = () => new TabsView(fakeCx()).render(fakeCx());
+  // Finished
+  const fv = new FinishedView(fakeCx());
+  feedOf(fv, { t4: "Re-entry prompt:\n\n> P4.", t6: "Re-entry prompt:\n\n> P6." });
+  fake.shared["flockbook.screen"] = "finished";
+  let el = (await load(fv), paint(fv));
+  assert.equal(byId(el, "finished-list"), null, "no left list while the tab list shows");
+  assert.match(textOf(byId(el, "finished-detail")), /P4\./);
+  assert.ok(byId(tabsEl(), "vtab-tb-t4")._a.bg, "the tab list marks the one shown (the first)");
+  const runs = log.run.length;
+  byId(tabsEl(), "vtab-tb-t6")._h.on_click({ click_count: 1 }, fakeCx());
+  assert.equal(log.run.length, runs, "the click opens no tab");
+  el = (await load(fv), paint(fv));
+  assert.match(textOf(byId(el, "finished-detail")), /P6\./, "t6 shows in the middle");
+  assert.ok(byId(tabsEl(), "vtab-tb-t6")._a.bg && !byId(tabsEl(), "vtab-tb-t4")._a.bg, "the tab list marks the one shown");
+  assert.equal(byId(tabsEl(), "vclose-tb-t6"), null, "no × on a picked row there");
+  // Needs you
+  const nv = new NeedsView(fakeCx());
+  fake.shared["flockbook.screen"] = "needs";
+  el = nv.render(fakeCx());
+  assert.equal(byId(el, "needs-list"), null);
+  assert.doesNotMatch(textOf(byId(el, "needs-detail")), /job t3/);
+  byId(tabsEl(), "vtab-tb-t3")._h.on_click({ click_count: 1 }, fakeCx());
+  assert.equal(log.run.length, runs, "the click opens no tab");
+  el = nv.render(fakeCx());
+  assert.match(textOf(byId(el, "needs-detail")), /job t3/);
+  nv.tick(fakeCx());
+  assert.ok(byId(tabsEl(), "vtab-tb-t3")._a.bg && !byId(tabsEl(), "vtab-tb-t1")._a.bg);
+});
+
+test("one list: the screen's own left list comes back only while the tab list is hidden", async () => {
+  finishedSetup();
+  const fv = new FinishedView(fakeCx());
+  feedOf(fv, { t4: "Re-entry prompt:\n\n> P4." });
+  await load(fv);
+  for (const [shown, want] of [[undefined, false], [true, false], [false, true]]) {
+    fake.shared["flockbook.tablist"] = shown;
+    assert.equal(Boolean(byId(paint(fv), "finished-list")), want, `Finished, tab list ${shown}`);
+    assert.equal(Boolean(byId(new NeedsView(fakeCx()).render(fakeCx()), "needs-list")), want, `Needs you, tab list ${shown}`);
+  }
 });
 
 test("finished screen: the picked tab leaves (it re-entered) → the first one shows; none left → Nothing finished", async () => {

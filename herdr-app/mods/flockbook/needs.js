@@ -2,8 +2,8 @@
 // The right side shows what the picked agent waits for (an approval or a question card) and opens its chat.
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme } from "herdr";
-import { needing, needReason, agentName, showAgent, icon, watchEdge, noteWindowHeight, sessionTopic } from "./state.js";
+import { theme, shared } from "herdr";
+import { needing, needReason, agentName, showAgent, icon, watchEdge, noteWindowHeight, sessionTopic, tablistShown, newerPick, noteShownOn, KEY_PICK } from "./state.js";
 import { aboutEntry, isStale, agoText } from "./ai.js";
 import { askOf, askLine, askDetail, prList, grantAsk, elicitOf } from "./asks.js";
 // How long each has waited on you ("waiting 2 h"; s13 C2, from history.js; age only, the order is unchanged).
@@ -28,6 +28,7 @@ export function aboutBox(id, a, t) {
 export class NeedsView {
   constructor(cx) {
     this.picked = null;
+    this.pickSeen = shared(KEY_PICK)?.at ?? 0;   // the last tab-list pick applied (state.js requestPick)
     this.cards = new Cards(cx);
     this.barOver = barOver();
     this.top = {}; if (this.barOver) startTop(cx, this.top);
@@ -42,10 +43,20 @@ export class NeedsView {
   // needing() asks for every agent's reason, each a look-up of the whole list).
   tick(cx) { withSnapshot(() => this.tickBody(cx)); }
 
+  // A tab-list row click on this screen (owner 11-29): picked as a click on the left list would.
+  takePick() {
+    const p = newerPick("needs", this.pickSeen);
+    if (!p) return;
+    this.pickSeen = p.at;
+    this.picked = p.address;
+  }
+
   tickBody(cx) {
+    this.takePick();
     const list = needing();
     const cur = list.find((a) => a.address === this.picked) ?? list[0] ?? null;
     this.shown = cur?.address ?? null;
+    noteShownOn("needs", this.shown);   // the tab list marks this row
     // Cards only for questions and approvals; an ask in the reply's text has none.
     if (cur && needReason(cur) === "question") cx.spawn((cx) => this.cards.poll(cx, cur.address, true));
   }
@@ -86,6 +97,7 @@ export class NeedsView {
   }
 
   content(t) {
+    this.takePick();
     const list = needing();
     const flash = this.flash && Date.now() < this.flash.until ? div().id("needs-flash").text_size(12).text_color(t.done).child(this.flash.text) : null;
     if (!list.length) {
@@ -109,14 +121,17 @@ export class NeedsView {
           .child(div().truncate().text_size(11.5).text_color(t.muted).child(`${a.space_name} · ${needReason(a) === "question" ? ((this.cards.card(a.address)?.kind === "elicitation" || elicitOf(a.address)) ? `MCP “${this.cards.card(a.address)?.server ?? elicitOf(a.address).server}” asks for input` : "waits for you") : askOf(a.address) ? askLine(askOf(a.address)) : "ready to merge"}${waitingFor(a.address) ? ` · ${waitingFor(a.address)}` : ""}`)))
         .child(div().size(8).flex_none().rounded(4).bg(t.blocked));
     };
-    // Both columns start at the top (h_flex centres its children by default).
+    // Both columns start at the top (h_flex centres its children by default). The left list only while the tab list is
+    // hidden (⌥⌘B): else the tab list on the right lists these same tabs, and the sent-answer line moves above the detail.
+    const listed = !tablistShown();
     return watchEdge(h_flex().id("needs-root").size_full().min_h(0).items_start())
-      .child(v_flex().id("needs-list").w(340).flex_none().h_full().p(10).gap(2).border_r(1).border_color(t.border)
+      .when(listed, (el) => el.child(v_flex().id("needs-list").w(340).flex_none().h_full().p(10).gap(2).border_r(1).border_color(t.border)
         .overflow_y_scrollbar()
         .child(div().px(4).pb(6).text_size(15).font_semibold().text_color(t.foreground).child(`Needs you · ${list.length}`))
         .when(Boolean(flash), (el) => el.child(div().px(4).pb(4).child(flash)))
-        .children(list.map(item)))
+        .children(list.map(item))))
       .child(v_flex().id("needs-detail").flex_1().min_w(0).h_full().overflow_y_scrollbar().p(24).gap(12)
+        .when(!listed && Boolean(flash), (el) => el.child(flash))
         .child(div().text_size(18).font_semibold().text_color(t.foreground).child(agentName(cur)))
         .child(div().text_size(13).text_color(t.muted).child(cur.title || `${cur.space_name} · ${cur.tab_name}`))
         // What the work is for (M3, owner 11-12): context beside the decision, labelled as a Haiku guess with its age;
