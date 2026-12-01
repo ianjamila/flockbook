@@ -28,15 +28,31 @@ FLAGS=(--disable-keychain --disable-netrc)
 swift build --package-path "$ROOT" -c release --product flockbook-notch "${FLAGS[@]}"
 BIN="$(swift build --package-path "$ROOT" -c release --show-bin-path "${FLAGS[@]}")"
 
+mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+
+# Build the new bundle BESIDE the old one and sign it there: a failing cp or codesign (set -e stops the script with that
+# command's own stderr) leaves the installed app untouched. Only then is the old one moved aside and the new one moved in.
+NEW="$APP.new"
+OLD="$APP.old"
+SWAPPED=no
+cleanup() {   # runs on every exit: a half-built bundle never stays; a swap that did not finish puts the old app back
+  rm -rf "$NEW"
+  if [ "$SWAPPED" = half ] && [ -d "$OLD" ]; then rm -rf "$APP"; mv "$OLD" "$APP"; fi
+}
+trap cleanup EXIT
+rm -rf "$NEW" "$OLD"
+mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
+cp "$BIN/flockbook-notch" "$NEW/Contents/MacOS/flockbook-notch"
+cp "$ROOT/scripts/notch/Info.plist" "$NEW/Contents/Info.plist"
+codesign -s - --force "$NEW"
+
 # Stop the running copy BEFORE its bundle is replaced (bootout is asynchronous: the retry below waits for it to finish).
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-
-mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/flockbook-notch" "$APP/Contents/MacOS/flockbook-notch"
-cp "$ROOT/scripts/notch/Info.plist" "$APP/Contents/Info.plist"
-codesign -s - --force "$APP"
+if [ -d "$APP" ]; then mv "$APP" "$OLD"; fi
+SWAPPED=half
+mv "$NEW" "$APP"
+SWAPPED=done
+rm -rf "$OLD"
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -58,7 +74,7 @@ cat > "$PLIST" <<EOF
 EOF
 
 # bootstrap fails with an I/O error while the old job is still going away (live 12-01: longer than 5 s, twice in a
-# row): retry for up to 30 s, then show launchd's last answer.
+# row): retry for up to 30 s. Every failed attempt's stderr is printed (try N: ...), so a changing reason is not lost.
 STARTED=no
 WHY=""
 for i in $(seq 1 60); do
@@ -67,10 +83,11 @@ for i in $(seq 1 60); do
     if [ "$i" -gt 1 ]; then echo "launchd started it on try $i"; fi
     break
   fi
+  echo "launchctl bootstrap, try $i: $WHY" >&2
   sleep 0.5
 done
 if [ "$STARTED" != "yes" ]; then
-  echo "Flockbook Notch is installed but launchd would not start it within 30 s ($WHY). Try:  launchctl bootstrap $DOMAIN $PLIST" >&2
+  echo "Flockbook Notch is installed but launchd would not start it within 30 s (last answer above). Try:  launchctl bootstrap $DOMAIN $PLIST" >&2
   exit 1
 fi
 echo "Flockbook Notch installed: $APP"
