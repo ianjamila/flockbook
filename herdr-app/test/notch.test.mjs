@@ -1939,6 +1939,29 @@ test("a_tab_done_while_needing_gets_its_finished_note_when_the_need_clears", () 
   assert.deepEqual(r3.state.notes, []);
 });
 
+// Catches: a finished tab whose status flickers into "needs" for one tick and back restarting its finished note at the
+// blip's end (a later createdAt, so the note's 45 s window and its banner start over, and it is shown again).
+test("a_done_tab_that_blips_into_needs_for_under_3_s_keeps_its_finished_time", () => {
+  const mem = freshMemory({ t1: "working" });
+  const done = { address: "t1", path: "/log/t1.jsonl", status: "done", title: "x", where: "app", handoff: null };
+  const r1 = build(input({ agents: [done] }), mem, {}, T0);
+  assert.deepEqual(r1.state.notes.map((n) => [n.kind, n.createdAt]), [["finished", T0]], "it finished at T0");
+  const r2 = build(input({ agents: [done], needs: [needRow("t1", C.approval)] }), mem, r1.done, T0 + 1000);
+  assert.deepEqual(r2.state.notes.map((n) => n.kind), ["approval"], "the blip shows its need");
+  const r3 = build(input({ agents: [done] }), mem, r2.done, T0 + 2000);
+  assert.deepEqual(r3.state.notes.map((n) => [n.kind, n.createdAt]), [["finished", T0]], "the blip (1 s) did not restart the finished note");
+  assert.equal(r3.done.t1, T0);
+  // a need that stood for CARD_MS or more does restart it (the existing rule, at the boundary)
+  const r4 = build(input({ agents: [done], needs: [needRow("t1", C.approval)] }), mem, r3.done, T0 + 3000);
+  const r5 = build(input({ agents: [done] }), mem, r4.done, T0 + 6000);
+  assert.deepEqual(r5.state.notes.map((n) => [n.kind, n.createdAt]), [["finished", T0 + 6000]], "a 3 s need restarts it");
+  // and a tab with no finish time at all (first seen done, as after a takeover) is not handed an old one
+  const mem2 = freshMemory({});
+  const n1 = build(input({ agents: [done], needs: [needRow("t1", C.approval)] }), mem2, {}, T0);
+  const n2 = build(input({ agents: [done] }), mem2, n1.done, T0 + 1000);
+  assert.deepEqual(n2.state.notes.map((n) => [n.kind, n.createdAt]), [["finished", T0 + 1000]], "a short need with no earlier finish time starts it now");
+});
+
 test("the_off_state_prunes_ready_times_and_results", () => {
   const mem = mem0();
   const ready = [{ address: "t1", path: "/log/t1.jsonl", title: "x", where: "app", handoff: handoff("t1") }];

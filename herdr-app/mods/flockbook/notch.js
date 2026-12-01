@@ -47,7 +47,7 @@ export const newToken = () => randomBytes(16).toString("base64").replace(/\+/g, 
 export function freshMemory(statuses = {}) {
   const seed = statuses instanceof Map ? [...statuses] : Object.entries(statuses ?? {});
   return { generation: newToken(), ids: new Map(), nonces: new Map(), spent: new Map(), results: new Map(), lastStatus: new Map(seed), readyAt: new Map(),
-    busy: new Set(), inboxAt: 0, needing: new Set() };
+    busy: new Set(), inboxAt: 0, needing: new Set(), needingAt: new Map() };
 }
 
 // What a card lets the notch offer (R6, R15-R17): { kind, actions, choices, choiceDetails, hint }. choiceDetails is each
@@ -141,10 +141,16 @@ export function buildState(input, mem, done, now, seenMap = {}) {
   for (const k of [...mem.lastStatus.keys()]) if (!seen.has(k)) mem.lastStatus.delete(k);
   // A tab that was needing and is done when its need clears finishes then: its note starts now, not at the status change
   // that happened while it was still waiting for an answer (a takeover starts with no memory of needing: silent, R23).
+  // A need that stood under CARD_MS (a one-tick blip of the status) does not restart a finish time the tab already has:
+  // that would give its note a new id and a later createdAt, so it could show (and banner) again.
   const needingNow = new Set(needs.map((r) => r.address));
   for (const address of mem.needing) {
-    if (!needingNow.has(address) && present.get(address)?.status === "done" && nextDone[address] !== int(now)) { edit(); nextDone[address] = int(now); }
+    if (needingNow.has(address) || present.get(address)?.status !== "done" || nextDone[address] === int(now)) continue;
+    const blip = nextDone[address] !== undefined && now - (mem.needingAt.get(address) ?? now) < CARD_MS;
+    if (!blip) { edit(); nextDone[address] = int(now); }
   }
+  for (const address of needingNow) if (!mem.needingAt.has(address)) mem.needingAt.set(address, now);   // when it began needing
+  for (const address of [...mem.needingAt.keys()]) if (!needingNow.has(address)) mem.needingAt.delete(address);
   mem.needing = needingNow;
   for (const [address, at] of Object.entries(nextDone)) {
     const a = present.get(address);
