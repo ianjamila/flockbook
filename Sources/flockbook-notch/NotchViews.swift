@@ -29,7 +29,9 @@ final class NotchViewModel: ObservableObject {
     /// A glance switch just clicked, until the state confirms it.
     @Published var pendingSwitch: [String: Bool] = [:]
 
-    var onSize: (CGSize) -> Void = { _ in }
+    /// The size damper's generation when the shown thing was last set: a view reports its sizes under the value it was drawn with.
+    @Published var sizeGeneration = 0
+    var onSize: (CGSize, Int) -> Void = { _, _ in }
     /// kind, note id, choice, text
     var onSend: (String, String, Int?, String?) -> Void = { _, _, _, _ in }
     /// note id: send the several-question answer in progress
@@ -66,7 +68,7 @@ struct NotchRootView: View {
         ZStack(alignment: .top) {
             content
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.88, anchor: .top).combined(with: .opacity))
-                .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { model.onSize($0) })
+                .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { [generation = model.sizeGeneration] in model.onSize($0, generation) })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.78), value: model.display)

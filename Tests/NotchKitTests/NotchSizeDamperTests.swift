@@ -19,6 +19,22 @@ import Testing
         #expect(d.report(Self.a, now: Self.t + 64) == nil)
     }
 
+    // Catches (live 12-01 s68, the owner's screenshot): a new question note replaced another note; the new view reported
+    // its size (the window grew), then the OLD view, still fading out, reported its smaller size, and the window shrank
+    // back: the new note's top was cut off until a pick or a page turn laid it out again. A size reported by a view
+    // drawn for an earlier shown thing (an older generation) must never resize the window.
+    @Test func aLateSizeFromTheViewBeingReplacedIsIgnored() {
+        var d = NotchSizeDamper()
+        let old = d.generation
+        #expect(d.report(Self.a, now: Self.t, generation: old) == Self.a)   // the old note
+        d.reset()                                                          // the new note is shown
+        let new = d.generation
+        #expect(new != old)
+        #expect(d.report(Self.b, now: Self.t + 16, generation: new) == Self.b)
+        #expect(d.report(Self.a, now: Self.t + 32, generation: old) == nil)   // the fading old view: ignored
+        #expect(d.report(Self.b, now: Self.t + 48, generation: new) == nil)   // the window is already at B
+    }
+
     @Test func aFlipStartingOnTheLargerSizeAlsoStops() {
         var d = NotchSizeDamper()
         #expect(d.report(Self.b, now: Self.t) == Self.b)

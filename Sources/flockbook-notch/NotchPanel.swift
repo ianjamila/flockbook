@@ -238,6 +238,7 @@ final class NotchController: NSObject {
         if model.problem != problem { model.problem = problem }
         if model.display != display {
             sizeDamper.reset() // a new thing shown: its sizes are real changes, not echoes of the last resize
+            model.sizeGeneration = sizeDamper.generation
             model.display = display
         }
         if let g = geometry, model.geometry != g { model.geometry = g }
@@ -364,10 +365,11 @@ final class NotchController: NSObject {
     }
 
     private func wireModel() {
-        model.onSize = { [weak self] size in
+        model.onSize = { [weak self] size, generation in
             MainActor.assumeIsolated {
-                // The damper stops a resize → relayout → new size → resize loop (live 12-01, a long question note).
-                guard let self, let target = self.sizeDamper.report(NotchSize(width: size.width, height: size.height), now: nowMs())
+                // The damper stops a resize → relayout → new size → resize loop (live 12-01, a long question note), and drops
+                // a size from a view drawn for an earlier shown thing (live 12-01 s68: the fading old note shrank the window).
+                guard let self, let target = self.sizeDamper.report(NotchSize(width: size.width, height: size.height), now: nowMs(), generation: generation)
                 else { return }
                 self.contentSize = CGSize(width: target.width, height: target.height)
                 self.place()
@@ -477,7 +479,7 @@ final class NotchController: NSObject {
     private func editAnswer(_ note: NotchNote, _ change: (inout NotchAnswerDraft) -> Void) {
         let page = session.answerDrafts.draft(for: note)?.page
         session.editAnswer(note, change)
-        if session.answerDrafts.draft(for: note)?.page != page { sizeDamper.reset() }
+        if session.answerDrafts.draft(for: note)?.page != page { sizeDamper.reset(); model.sizeGeneration = sizeDamper.generation }
         model.answerDrafts = session.answerDrafts
     }
 

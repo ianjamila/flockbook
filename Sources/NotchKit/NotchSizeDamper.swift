@@ -22,11 +22,16 @@ public struct NotchSizeDamper {
     private var placed: NotchSize?
     private var recent: [(size: NotchSize, at: Int64)] = []
     private var muted: [NotchSize] = []
+    /// Counts the shown things (`reset()`). A view captures it when drawn; a size it reports later under an older value
+    /// comes from a view being replaced (still fading out) and is ignored (live 12-01 s68: the old note's late, smaller
+    /// size shrank the window under the new note, cutting off its top until a pick laid it out again).
+    public private(set) var generation = 0
 
     public init(echoMs: Int64 = 3_000) { self.echoMs = echoMs }
 
     /// The size to give the window, or nil to leave it as it is.
-    public mutating func report(_ size: NotchSize, now: Int64) -> NotchSize? {
+    public mutating func report(_ size: NotchSize, now: Int64, generation from: Int? = nil) -> NotchSize? {
+        if let from, from != generation { return nil }
         recent.removeAll { now - $0.at > echoMs }
         guard size != placed, !muted.contains(size) else { return nil }
         var target = size
@@ -44,6 +49,7 @@ public struct NotchSizeDamper {
 
     /// The shown thing changed (another note, the glance, hidden): sizes seen before it say nothing about the new one.
     public mutating func reset() {
+        generation = generation == Int.max ? 0 : generation + 1
         recent.removeAll()
         muted.removeAll()
     }
