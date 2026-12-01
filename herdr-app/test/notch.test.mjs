@@ -729,7 +729,7 @@ test("front record not rewritten when unchanged and under 1 s", () => {
 const notesOf = (w) => lastState(w).notes;
 const everyState = (w) => w.writes.filter((x) => x.p === STATE).map((x) => JSON.parse(x.text));
 
-test("a first card read held under 3 s: no note yet, still counted and listed; at 3 s an other note; a read that lands early gives the approval directly", async () => {
+test("a first card read held under 3 s: the local approval is out at once; the held remote row has no note yet but is counted and listed; at 3 s an other note", async () => {
   const w = world(); bothTabs(w);
   const hold = deferred(); w.holds["pc/t2"] = [hold];
   const a = copy(w, "A");
@@ -1686,4 +1686,38 @@ test("a_read_landing_between_ticks_publishes_once_with_a_stable_id", async () =>
   assert.equal(new Set(s.map((x) => x.notes[0].id)).size, 1, "one id across the early publish and the ticks");
   for (const x of s) assert.deepEqual(x.notes[0].actions, ["allow", "deny", "open", "later"], "never an Open/Later state in between");
   assert.equal(s.filter((x) => x.at === T0 + 200).length, 1, "published once at the landing");
+});
+
+test("the_row_stays_pending_until_both_reads_land_then_shows_allow_directly", async () => {
+  const { w, a } = heldScene();
+  const cardHold = w.holds.t1[0], handHold = w.handHold[0];
+  await fire(a, w, 0);
+  w.now = T0 + 200; cardHold.go(); await lag(); await lag(); await lag();
+  assert.equal(approvalStates(w).length, 0, "the card landed but the hand-off has not: no note, no Open/Later row");
+  assert.equal(lastState(w).counts.needs, 1, "the row is still counted");
+  w.now = T0 + 400; handHold.go(); await lag(); await lag(); await lag();
+  const s = approvalStates(w);
+  assert.equal(s.length, 1);
+  assert.deepEqual(s[0].notes[0].actions, ["allow", "deny", "open", "later"], "Allow directly");
+  await fire(a, w, 500); await fire(a, w, 3500);
+  assert.equal(new Set(approvalStates(w).map((x) => x.notes[0].id)).size, 1, "the same id from then on");
+});
+
+test("publish_now_writes_nothing_after_the_claim_moved_or_the_switch_went_off", async () => {
+  // another copy took the claim while A's reads were out
+  let { w, a, release } = heldScene();
+  const b = copy(w, "B");
+  await fire(a, w, 0);
+  await fire(b, w, 6000);
+  const aWrites = stateWrites(w, "A").length, all = stateWrites(w).length;
+  w.now = T0 + 6100; await release();
+  assert.equal(stateWrites(w, "A").length, aWrites, "A writes nothing after losing the claim");
+  assert.equal(stateWrites(w).length, all, "and nobody else is written over");
+  // the master switch went off in the last firing
+  ({ w, a, release } = heldScene());
+  await fire(a, w, 0);
+  w.flag = false; await fire(a, w, 500);
+  const n = stateWrites(w).length;
+  w.now = T0 + 700; await release();
+  assert.equal(stateWrites(w).length, n, "no note is written once the switch is off");
 });
