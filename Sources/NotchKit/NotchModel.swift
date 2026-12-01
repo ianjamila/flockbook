@@ -44,11 +44,15 @@ public struct NotchNote: Decodable, Equatable, Identifiable, Sendable {
     public var choices: [String]
     public var hint: String?
     public var createdAt: Int64
+    /// Each choice's description, in the order of `choices` ("" when it has none). Absent from a mod older than this
+    /// field, so it is optional: the note then shows labels only.
+    public var choiceDetails: [String]?
 
     public init(id: String, kind: NotchKind, title: String, where: String, detail: String, actions: [String],
-                choices: [String], hint: String?, createdAt: Int64) {
+                choices: [String], hint: String?, createdAt: Int64, choiceDetails: [String]? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.where = `where`; self.detail = detail
         self.actions = actions; self.choices = choices; self.hint = hint; self.createdAt = createdAt
+        self.choiceDetails = choiceDetails
     }
 }
 
@@ -80,25 +84,17 @@ public struct NotchAlerts: Decodable, Equatable, Sendable {
     public init(needed: Bool, finished: Bool) { self.needed = needed; self.finished = finished }
 }
 
-public struct NotchLimits: Decodable, Equatable, Sendable {
-    public var week: String
-    public var resetsAt: Int64
-
-    public init(week: String, resetsAt: Int64) { self.week = week; self.resetsAt = resetsAt }
-}
-
 public struct NotchGlance: Decodable, Equatable, Sendable {
     public var needs: [NotchGlanceRow]
     public var working: [NotchGlanceRow]
     public var ready: [NotchReadyRow]
     public var idleNoHandoff: Int
     public var alerts: NotchAlerts
-    public var limits: NotchLimits?
 
     public init(needs: [NotchGlanceRow], working: [NotchGlanceRow], ready: [NotchReadyRow], idleNoHandoff: Int,
-                alerts: NotchAlerts, limits: NotchLimits?) {
+                alerts: NotchAlerts) {
         self.needs = needs; self.working = working; self.ready = ready; self.idleNoHandoff = idleNoHandoff
-        self.alerts = alerts; self.limits = limits
+        self.alerts = alerts
     }
 }
 
@@ -151,6 +147,8 @@ public enum NotchDisplay: Equatable, Sendable {
     case hidden
     case counts(NotchCounts)
     case note(NotchNote, more: Int)
+    /// The shown note's answer is on its way: the buttons give way to "Sending…" until the result arrives.
+    case sending(NotchNote, more: Int)
     case confirmation(String)
     case glance(NotchGlance)
 }
@@ -168,12 +166,15 @@ public struct NotchInputs: Sendable {
     /// nonce → when this app sent it.
     public var myNonces: [String: Int64]
     public var flagOn: Bool
+    /// Note ids whose answer was sent and has no result yet (`NotchSession.isBusy`).
+    public var busy: Set<String>
 
     public init(state: NotchState?, now: Int64, hasNotch: Bool, hoverIdle: Bool, glanceKey: Bool, dismissed: Set<String>,
-                shownSince: [String: Int64], pinned: String?, myNonces: [String: Int64], flagOn: Bool) {
+                shownSince: [String: Int64], pinned: String?, myNonces: [String: Int64], flagOn: Bool,
+                busy: Set<String> = []) {
         self.state = state; self.now = now; self.hasNotch = hasNotch; self.hoverIdle = hoverIdle
         self.glanceKey = glanceKey; self.dismissed = dismissed; self.shownSince = shownSince; self.pinned = pinned
-        self.myNonces = myNonces; self.flagOn = flagOn
+        self.myNonces = myNonces; self.flagOn = flagOn; self.busy = busy
     }
 }
 
@@ -203,10 +204,10 @@ public func notchDisplay(_ i: NotchInputs) -> NotchDisplay {
     }
 
     // Notes the queue may still show: not dismissed, and a finished one is gone 8 s after it was first shown
-    // (unless pinned).
+    // (unless pinned, or its answer is on its way: it must not vanish under "Sending…").
     let visible = s.notes.filter { n in
         if i.dismissed.contains(n.id) { return false }
-        if n.id == i.pinned { return true }
+        if n.id == i.pinned || i.busy.contains(n.id) { return true }
         if n.kind.isFinished, let since = i.shownSince[n.id], i.now - since >= NotchTiming.finishedAutoHideMs { return false }
         return true
     }
@@ -219,7 +220,10 @@ public func notchDisplay(_ i: NotchInputs) -> NotchDisplay {
     let shown = pinnedNote ?? queue.first
 
     if s.settings.glance, let g = s.glance, i.glanceKey || (i.hoverIdle && shown == nil) { return .glance(g) }
-    if let shown { return .note(shown, more: visible.filter { $0.id != shown.id }.count) }
+    if let shown {
+        let more = visible.filter { $0.id != shown.id }.count
+        return i.busy.contains(shown.id) ? .sending(shown, more: more) : .note(shown, more: more)
+    }
     if s.settings.counts { return .counts(s.counts) }
     return .hidden
 }
@@ -240,17 +244,28 @@ public struct NotchAction: Codable, Equatable, Sendable {
     }
 }
 
-/// `actions.json` with `a` added and entries older than 30 s dropped. An unreadable `json` starts a fresh file.
-public func appendAction(_ a: NotchAction, to json: Data?, now: Int64) -> Data {
+/// `actions.json` exists but cannot be read or decoded. It is never replaced: whatever sits there may hold actions the
+/// mod has not taken yet, so the caller keeps its action queued and tries again.
+public struct NotchActionsUnreadable: Error, Equatable, CustomStringConvertible, Sendable {
+    public var description: String
+    public init(_ d: String) { description = d }
+}
+
+/// `actions.json` with `new` added and entries older than 30 s dropped. `json` nil = the file is missing (start
+/// fresh); bytes that do not decode throw `NotchActionsUnreadable` rather than become a fresh file.
+public func appendActions(_ new: [NotchAction], to json: Data?, now: Int64) throws -> Data {
     struct File: Codable { var v: Int; var actions: [NotchAction] }
     var kept: [NotchAction] = []
-    if let json, let old = try? JSONDecoder().decode(File.self, from: json) {
+    if let json {
+        guard let old = try? JSONDecoder().decode(File.self, from: json) else {
+            throw NotchActionsUnreadable("actions.json is not readable as {v, actions}")
+        }
         kept = old.actions.filter { now - $0.at <= NotchTiming.actionKeepMs }
     }
-    kept.append(a)
+    kept.append(contentsOf: new)
     let enc = JSONEncoder()
     enc.outputFormatting = [.sortedKeys]
-    return (try? enc.encode(File(v: 1, actions: kept))) ?? Data(#"{"v":1,"actions":[]}"#.utf8)
+    return try enc.encode(File(v: 1, actions: kept))
 }
 
 public struct NotchHeartbeat: Codable, Equatable, Sendable {

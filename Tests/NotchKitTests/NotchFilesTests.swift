@@ -80,6 +80,99 @@ import Testing
         #expect(left == ["actions.json"])
     }
 
+    // Without this, a click made while actions.json could not be read replaced the file with a one-action file and
+    // dropped every other pending action (and an unreadable file stayed replaced for good).
+    @Test func anUnreadableActionsFileIsNeverReplaced() throws {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        let now: Int64 = 1_764_400_000_000
+        // a missing file starts fresh
+        try store.append(Self.act("first", at: now), now: now)
+        // garbage: nothing is written, the bytes stay as they were
+        let junk = Data("{\"v\":1,\"actions\":[half".utf8)
+        try junk.write(to: store.actionsURL)
+        #expect(throws: NotchActionsUnreadable.self) { try store.append(Self.act("second", at: now + 1), now: now + 1) }
+        #expect(try Data(contentsOf: store.actionsURL) == junk)
+        // valid JSON of the wrong shape counts as undecodable too
+        let wrong = Data("[1,2,3]".utf8)
+        try wrong.write(to: store.actionsURL)
+        #expect(throws: NotchActionsUnreadable.self) { try store.append(Self.act("third", at: now + 2), now: now + 2) }
+        #expect(try Data(contentsOf: store.actionsURL) == wrong)
+        // a file that cannot be read (mode 000) is left alone as well
+        let good = try appendActions([Self.act("kept", at: now)], to: nil, now: now)
+        try good.write(to: store.actionsURL)
+        chmod(store.actionsURL.path, 0)
+        defer { chmod(store.actionsURL.path, 0o600) }
+        if (try? Data(contentsOf: store.actionsURL)) == nil {   // (root can read anything: then there is nothing to prove)
+            #expect(throws: NotchActionsUnreadable.self) { try store.append(Self.act("fourth", at: now + 3), now: now + 3) }
+            chmod(store.actionsURL.path, 0o600)
+            #expect(try Data(contentsOf: store.actionsURL) == good)
+        }
+        chmod(store.actionsURL.path, 0o600)
+        // once it reads again, the next append goes through and keeps what was there
+        try store.append(Self.act("fifth", at: now + 4), now: now + 4)
+        struct File: Decodable { let v: Int; let actions: [NotchAction] }
+        let f = try JSONDecoder().decode(File.self, from: Data(contentsOf: store.actionsURL))
+        #expect(f.actions.map(\.nonce) == ["kept", "fifth"])
+    }
+
+    @Test func aClickQueuedWhileTheFileIsUnreadableIsWrittenWhenItReadsAgainAndOnlyThen() throws {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        let now: Int64 = 1_764_400_000_000
+        let junk = Data("not json".utf8)
+        try junk.write(to: store.actionsURL)
+        var box = NotchOutbox()
+        let queuedA = box.enqueue(Self.act("a", at: now))
+        let wroteA = try box.flush(to: store, now: now)
+        #expect(queuedA && !wroteA)                                      // unreadable: kept for the next tick
+        #expect(box.queued.map(\.nonce) == ["a"])
+        #expect(try Data(contentsOf: store.actionsURL) == junk)
+        let queuedB = box.enqueue(Self.act("b", at: now + 500))
+        let wroteB = try box.flush(to: store, now: now + 500)
+        #expect(queuedB && !wroteB)
+        try FileManager.default.removeItem(at: store.actionsURL)         // the file is fixed (here: gone)
+        let wroteBoth = try box.flush(to: store, now: now + 1_000)
+        #expect(wroteBoth && box.queued.isEmpty)
+        struct File: Decodable { let v: Int; let actions: [NotchAction] }
+        let f = try JSONDecoder().decode(File.self, from: Data(contentsOf: store.actionsURL))
+        #expect(f.actions.map(\.nonce) == ["a", "b"])                    // each once, in click order
+        let again = try box.flush(to: store, now: now + 1_500)             // nothing queued: nothing written twice
+        #expect(again)
+        #expect(try JSONDecoder().decode(File.self, from: Data(contentsOf: store.actionsURL)).actions.count == 2)
+    }
+
+    @Test func theQueueHoldsAtMost20AndNeverWritesAClickOlderThan30s() throws {
+        var box = NotchOutbox()
+        let now: Int64 = 1_764_400_000_000
+        for i in 0..<NotchOutbox.maxQueued { let ok = box.enqueue(Self.act("n\(i)", at: now)); #expect(ok) }
+        #expect(NotchOutbox.maxQueued == 20)
+        let extra = box.enqueue(Self.act("one-too-many", at: now))
+        #expect(!extra)
+        #expect(box.queued.count == 20 && !box.queued.contains { $0.nonce == "one-too-many" })
+        // a click that waited past the keep time is dropped, not written late to a request that may have changed
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        let flushed = try box.flush(to: store, now: now + NotchTiming.actionKeepMs + 1)
+        #expect(flushed && box.queued.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: store.actionsURL.path))
+        // a folder problem throws and keeps the queue (the caller decides)
+        var b2 = NotchOutbox()
+        let queuedX = b2.enqueue(Self.act("x", at: now))
+        #expect(queuedX)
+        let loose = Self.tempDir().appendingPathComponent("loose")
+        try FileManager.default.createDirectory(at: loose, withIntermediateDirectories: true)
+        chmod(loose.path, 0o755)
+        do { _ = try b2.flush(to: NotchStore(folder: loose), now: now); Issue.record("a loose folder was written to") }
+        catch is NotchFileError {}
+        #expect(b2.queued.count == 1)
+        b2.remove(nonce: "x")
+        #expect(b2.queued.isEmpty)
+    }
+
     @Test func heartbeatIsWrittenMode600AndDecodes() throws {
         let folder = Self.tempDir().appendingPathComponent("notch")
         _ = NotchFolder.ensure(folder)

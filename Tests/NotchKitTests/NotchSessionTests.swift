@@ -118,20 +118,107 @@ import Testing
         #expect(notchDisplay(i) == .counts(st.counts))
     }
 
+    /// What render does: the frame that uncovers a note, and the one after the grow animation has run.
+    static func draw(_ s: inout NotchSession, _ d: NotchDisplay, at t: Int64) {
+        s.didShow(d, now: t)
+        s.didShow(d, now: t + NotchSession.growAnimationMs)
+    }
+
     @Test func aNoteThatReplacedAnotherIgnoresKeyClicksFor500ms() {
         var s = NotchSession()
         let a = NotchModelTests.note("a"), b = NotchModelTests.note("b")
-        s.didShow(.note(a, more: 1), now: Self.now)
+        Self.draw(&s, .note(a, more: 1), at: Self.now)
         #expect(s.allowsClick(kind: "allow", id: "a", now: Self.now + 2_000))        // A has been up a while
         // A leaves the state; B is drawn in the same place with the same buttons
         let t = Self.now + 2_000
         s.sync(state: NotchModelTests.state(notes: [b]), now: t)
-        s.didShow(.note(b, more: 0), now: t)
+        Self.draw(&s, .note(b, more: 0), at: t)
+        let drawn = t + NotchSession.growAnimationMs
         for k in ["allow", "deny", "choose", "type", "reenter"] {
-            #expect(!s.allowsClick(kind: k, id: "b", now: t + 1), "\(k) must wait")
-            #expect(!s.allowsClick(kind: k, id: "b", now: t + NotchSession.answerClickGuardMs - 1), "\(k) must wait")
-            #expect(s.allowsClick(kind: k, id: "b", now: t + NotchSession.answerClickGuardMs), "\(k) after the delay")
+            #expect(!s.allowsClick(kind: k, id: "b", now: drawn + 1), "\(k) must wait")
+            #expect(!s.allowsClick(kind: k, id: "b", now: drawn + NotchSession.answerClickGuardMs - 1), "\(k) must wait")
+            #expect(s.allowsClick(kind: k, id: "b", now: drawn + NotchSession.answerClickGuardMs), "\(k) after the delay")
         }
+    }
+
+    // Item 4 of #12: a note brought back (a confirmation or the glance covered it, a pin ended) is clickable at once,
+    // so a click aimed at what stood there a moment ago landed on the re-shown request.
+    @Test func aNoteUncoveredAgainIsGuardedFor500ms() {
+        var s = NotchSession()
+        let a = NotchModelTests.note("a")
+        Self.draw(&s, .note(a, more: 0), at: Self.now)
+        #expect(s.allowsClick(kind: "allow", id: "a", now: Self.now + 5_000))
+        for cover in [NotchDisplay.confirmation("Sent"), .glance(NotchModelTests.glance()), .counts(NotchModelTests.state().counts), .hidden] {
+            s.didShow(cover, now: Self.now + 6_000)
+            let back = Self.now + 7_000
+            Self.draw(&s, .note(a, more: 0), at: back)
+            let drawn = back + NotchSession.growAnimationMs
+            #expect(!s.allowsClick(kind: "allow", id: "a", now: back + 1), "\(cover): just uncovered")
+            #expect(!s.allowsClick(kind: "deny", id: "a", now: drawn + NotchSession.answerClickGuardMs - 1), "\(cover)")
+            #expect(s.allowsClick(kind: "allow", id: "a", now: drawn + NotchSession.answerClickGuardMs), "\(cover): after the delay")
+            #expect(s.allowsClick(kind: "open", id: "a", now: back + 1), "Open is never held back")
+            s.didShow(.hidden, now: back + 10_000)
+        }
+    }
+
+    @Test func theGuardCountsFromTheEndOfTheGrowAnimation() {
+        var s = NotchSession()
+        let a = NotchModelTests.note("a")
+        let t = Self.now
+        s.didShow(.note(a, more: 0), now: t)
+        // still growing: nothing may be clicked, and 500 ms after the first frame is not yet "drawn"
+        #expect(!s.allowsClick(kind: "allow", id: "a", now: t + NotchSession.answerClickGuardMs))
+        #expect(s.nextGuardEvent(now: t + 1) == t + NotchSession.growAnimationMs)
+        s.didShow(.note(a, more: 0), now: t + NotchSession.growAnimationMs - 1)       // a frame before the animation ends
+        #expect(!s.allowsClick(kind: "allow", id: "a", now: t + NotchSession.growAnimationMs + NotchSession.answerClickGuardMs))
+        s.didShow(.note(a, more: 0), now: t + NotchSession.growAnimationMs)           // the frame at its end stamps it
+        let drawn = t + NotchSession.growAnimationMs
+        #expect(s.drawnSince["a"] == drawn)
+        #expect(!s.allowsClick(kind: "allow", id: "a", now: drawn + NotchSession.answerClickGuardMs - 1))
+        #expect(s.allowsClick(kind: "allow", id: "a", now: drawn + NotchSession.answerClickGuardMs))
+        #expect(s.guardHolds(id: "a", now: drawn + 1) && !s.guardHolds(id: "a", now: drawn + NotchSession.answerClickGuardMs))
+        #expect(s.nextGuardEvent(now: drawn + 1) == drawn + NotchSession.answerClickGuardMs)
+        #expect(s.nextGuardEvent(now: drawn + NotchSession.answerClickGuardMs) == nil)    // nothing left to wait for
+        // an extra frame never restarts the clock
+        s.didShow(.note(a, more: 0), now: drawn + 300)
+        #expect(s.drawnSince["a"] == drawn)
+    }
+
+    // "Sending…" (#12 comment 1): the note stays up and says so until the result arrives; it never stays forever.
+    @Test func sendingGivesWayToTheResultOrNoAnswer() {
+        var s = NotchSession()
+        let a = NotchModelTests.note("a")
+        s.record(Self.act("n", "allow", note: "a"))
+        func display(_ results: [String: String], at t: Int64) -> NotchDisplay {
+            let st = NotchModelTests.state(at: t, notes: [a], results: results)
+            return notchDisplay(s.inputs(state: st, now: t, hasNotch: true, hoverIdle: false, glanceKey: false, flagOn: true))
+        }
+        #expect(display([:], at: Self.now + 100) == .sending(a, more: 0))
+        #expect(display([:], at: Self.now + NotchTiming.noAnswerAfterMs) == .sending(a, more: 0))
+        #expect(display(["n": "Sent"], at: Self.now + 700) == .confirmation("Sent"))                      // the result replaces it
+        #expect(display(["n": "Not sent"], at: Self.now + 700) == .confirmation("Not sent"))
+        #expect(display([:], at: Self.now + NotchTiming.noAnswerAfterMs + 1) == .confirmation(NotchTiming.noAnswerText))
+        // Open is fire-and-forget: it never makes a note "Sending…"
+        var o = NotchSession()
+        o.record(Self.act("o", "open", note: "a"))
+        let st = NotchModelTests.state(notes: [a])
+        #expect(notchDisplay(o.inputs(state: st, now: Self.now, hasNotch: true, hoverIdle: false, glanceKey: false, flagOn: true)) == .note(a, more: 0))
+    }
+
+    // Live 12-01: Open stayed dead while a Copy read ran, though it needs no answer from the mod.
+    @Test func openIsAllowedWhileACopyReadIsInFlight() {
+        var s = NotchSession()
+        let st = NotchModelTests.state(notes: [NotchModelTests.note("a")])
+        s.record(Self.act("c", "copy", note: "a"))
+        let t = Self.now + 100
+        #expect(s.isBusy(noteId: "a", state: st, now: t))
+        for k in ["open", "later"] { #expect(s.canSend(kind: k, noteId: "a", state: st, now: t), "\(k) works while busy") }
+        for k in ["allow", "deny", "choose", "type", "reenter", "copy"] { #expect(!s.canSend(kind: k, noteId: "a", state: st, now: t), "\(k) waits for the result") }
+        #expect(NotchSession.busyAllowedKinds == ["open", "later"])
+        // another note is not affected, and the result ends the wait
+        #expect(s.canSend(kind: "copy", noteId: "b", state: st, now: t))
+        let done = NotchModelTests.state(notes: [NotchModelTests.note("a")], results: ["c": "Copied"])
+        #expect(s.canSend(kind: "copy", noteId: "a", state: done, now: t))
     }
 
     @Test func aGlanceRowThatSlidIntoPlaceIgnoresReenterFor500ms() {
@@ -143,17 +230,18 @@ import Testing
             var g = NotchModelTests.glance(); g.ready = rows
             return .glance(g)
         }
-        s.didShow(glance([r1, r2]), now: Self.now)
+        Self.draw(&s, glance([r1, r2]), at: Self.now)
         let t = Self.now + 3_000
         #expect(s.allowsClick(kind: "reenter", id: "r2", now: t))                    // r2 has been there for 3 s
         s.didShow(glance([r2]), now: t)                                              // r1 removed: r2 keeps its identity
         #expect(s.allowsClick(kind: "reenter", id: "r2", now: t))
-        s.didShow(glance([r2, r3]), now: t + 10)
-        #expect(!s.allowsClick(kind: "reenter", id: "r3", now: t + 20))              // a row that is new is guarded
-        #expect(s.allowsClick(kind: "reenter", id: "r3", now: t + 10 + NotchSession.answerClickGuardMs))
+        Self.draw(&s, glance([r2, r3]), at: t + 10)
+        let drawn = t + 10 + NotchSession.growAnimationMs
+        #expect(!s.allowsClick(kind: "reenter", id: "r3", now: drawn + 20))          // a row that is new is guarded
+        #expect(s.allowsClick(kind: "reenter", id: "r3", now: drawn + NotchSession.answerClickGuardMs))
         // rows no longer shown are forgotten and come back as new
         s.didShow(.counts(NotchModelTests.state().counts), now: t + 1_000)
-        s.didShow(glance([r2]), now: t + 2_000)
+        Self.draw(&s, glance([r2]), at: t + 2_000)
         #expect(!s.allowsClick(kind: "reenter", id: "r2", now: t + 2_100))
     }
 

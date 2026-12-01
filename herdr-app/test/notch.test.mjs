@@ -116,6 +116,22 @@ test("a question with an option label over 80 characters is Open/Later with the 
   assert.deepEqual([note.actions, note.choices, note.hint], [["open", "later"], [], "Read it in the terminal"]);
 });
 
+// Option descriptions (#12): the notch shows each option's description under its label, in the same order as the choices.
+test("question_notes_carry_choice_details", () => {
+  const q0 = C.singleQuestion.question.questions[0];
+  const card = { ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...q0, options: [{ label: "Red", detail: "warm" }, { label: "Plain" }, { label: "Blue", detail: "  cool\n  tint " }, { label: "Long", detail: "d".repeat(500) }] }] } };
+  const n = noteFor(card, "/log/a.jsonl");
+  assert.deepEqual(n.choices, ["Red", "Plain", "Blue", "Long"]);
+  assert.equal(n.choiceDetails.length, n.choices.length);
+  assert.deepEqual(n.choiceDetails.slice(0, 3), ["warm", "", "cool tint"]);   // "" when none; whitespace collapsed to one line
+  assert.ok(n.choiceDetails[3].length <= 201 && n.choiceDetails[3].endsWith("…"));
+  const note = build(input({ needs: [needRow("t1", card)] }), mem0()).state.notes[0];
+  assert.deepEqual([note.choices, note.choiceDetails.slice(0, 3)], [["Red", "Plain", "Blue", "Long"], ["warm", "", "cool tint"]]);
+  // a note that offers no choice has no details to show
+  const plain = build(input({ needs: [needRow("t1", C.approval)] }), mem0()).state.notes[0];
+  assert.deepEqual(plain.choiceDetails, []);
+});
+
 test("a needing tab without a card gets an other note with its ask line (R17)", () => {
   for (const card of [C.noCard, null, undefined]) {
     const { state } = build(input({ needs: [needRow("t1", card, { askLine: "Merge #12 · round 2" })] }), mem0());
@@ -144,10 +160,10 @@ test("takeover keeps a recent completion's note; after expiry none (R23)", () =>
 
 test("card kinds map as R6", () => {
   const f = (card) => noteFor(card, "/log/a.jsonl");
-  assert.deepEqual(f(C.approval), { kind: "approval", actions: ["allow", "deny", "open", "later"], choices: [], hint: null });
-  assert.deepEqual(f(C.singleQuestion), { kind: "question", actions: ["choose", "type", "open", "later"], choices: ["Red", "Blue"], hint: null });
+  assert.deepEqual(f(C.approval), { kind: "approval", actions: ["allow", "deny", "open", "later"], choices: [], choiceDetails: [], hint: null });
+  assert.deepEqual(f(C.singleQuestion), { kind: "question", actions: ["choose", "type", "open", "later"], choices: ["Red", "Blue"], choiceDetails: ["warm", "cool"], hint: null });
   for (const [card, kind] of [[C.multiSelect, "question"], [C.twoQuestions, "question"], [C.unreadQuestion, "question"], [C.blockedQuestion, "question"], [C.unknownKind, "other"]]) {
-    assert.deepEqual(f(card), { kind, actions: ["open", "later"], choices: [], hint: "Answer this one in Herdr" }, card.request);
+    assert.deepEqual(f(card), { kind, actions: ["open", "later"], choices: [], choiceDetails: [], hint: "Answer this one in Herdr" }, card.request);
   }
   // an answered card leaves no note at all
   const { state } = build(input({ needs: [needRow("t1", C.answeredApproval)] }), mem0());
@@ -274,7 +290,7 @@ test("the wire stays strict: integer times, known kinds, the contract's keys", (
   for (const r of state.glance.ready) assert.ok(Number.isInteger(r.doneAt));
   assert.equal(state.glance.limits, null, "owner 12-01: no weekly limit in the notch");
   assert.deepEqual(Object.keys(state).sort(), ["at", "counts", "generation", "glance", "noteTerminals", "notes", "problem", "results", "settings", "v"]);
-  assert.deepEqual(Object.keys(state.notes[0]).sort(), ["actions", "choices", "createdAt", "detail", "hint", "id", "kind", "title", "where"]);
+  assert.deepEqual(Object.keys(state.notes[0]).sort(), ["actions", "choiceDetails", "choices", "createdAt", "detail", "hint", "id", "kind", "title", "where"]);
   assert.equal(state.generation, mem.generation);
   assert.equal(state.problem, null);
 });
@@ -1584,7 +1600,7 @@ test("after 60 s the same request, asked again, can be answered", async () => {
 
 test("an empty option label: no choices are offered, Open only", () => {
   const card = { ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...C.singleQuestion.question.questions[0], options: [{ label: "Red" }, { label: "" }, { label: "Blue" }] }] } };
-  assert.deepEqual(noteFor(card, "/log/a.jsonl"), { kind: "question", actions: ["open", "later"], choices: [], hint: "Answer this one in Herdr" });
+  assert.deepEqual(noteFor(card, "/log/a.jsonl"), { kind: "question", actions: ["open", "later"], choices: [], choiceDetails: [], hint: "Answer this one in Herdr" });
 });
 
 test("nonces older than 60 s are pruned, and a replay of one is still refused by its age", async () => {

@@ -10,6 +10,8 @@ public struct NotchButton: Equatable, Sendable {
     public var label: String
     public var primary: Bool
     public var shortcut: String?
+    /// A choice's description, shown under its label (nil: none).
+    public var detail: String? = nil
 }
 
 public struct NotchNoteLayout: Equatable, Sendable {
@@ -37,7 +39,9 @@ public func noteLayout(_ n: NotchNote) -> NotchNoteLayout {
     if has.contains("choose") {
         for (i, c) in n.choices.enumerated() {
             let label = c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Option \(i + 1)" : c
-            buttons.append(NotchButton(kind: "choose", choice: i, label: label, primary: false, shortcut: nil))
+            let detail = (n.choiceDetails.flatMap { i < $0.count ? $0[i] : nil })?.trimmingCharacters(in: .whitespacesAndNewlines)
+            buttons.append(NotchButton(kind: "choose", choice: i, label: label, primary: false, shortcut: nil,
+                                       detail: detail?.isEmpty == false ? detail : nil))
         }
     }
     if has.contains("reenter") { buttons.append(NotchButton(kind: "reenter", choice: nil, label: "Clear & re-enter", primary: true, shortcut: "⌘⏎")) }

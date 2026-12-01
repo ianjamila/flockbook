@@ -12,7 +12,7 @@ import Testing
 
     static func glance() -> NotchGlance {
         NotchGlance(needs: [], working: [], ready: [], idleNoHandoff: 0,
-                    alerts: NotchAlerts(needed: true, finished: false), limits: nil)
+                    alerts: NotchAlerts(needed: true, finished: false))
     }
 
     static func state(at: Int64 = now, notes: [NotchNote] = [], results: [String: String] = [:],
@@ -25,9 +25,10 @@ import Testing
 
     static func inputs(_ s: NotchState?, hasNotch: Bool = true, hoverIdle: Bool = false, glanceKey: Bool = false,
                        dismissed: Set<String> = [], shownSince: [String: Int64] = [:], pinned: String? = nil,
-                       myNonces: [String: Int64] = [:], flagOn: Bool = true) -> NotchInputs {
+                       myNonces: [String: Int64] = [:], flagOn: Bool = true, busy: Set<String> = []) -> NotchInputs {
         NotchInputs(state: s, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle, glanceKey: glanceKey,
-                    dismissed: dismissed, shownSince: shownSince, pinned: pinned, myNonces: myNonces, flagOn: flagOn)
+                    dismissed: dismissed, shownSince: shownSince, pinned: pinned, myNonces: myNonces, flagOn: flagOn,
+                    busy: busy)
     }
 
     static let v1JSON = """
@@ -47,7 +48,7 @@ import Testing
         let s = try JSONDecoder().decode(NotchState.self, from: Data(Self.v1JSON.utf8))
         #expect(s.generation == "abc" && s.settings.floating == false && s.counts.ready == 2)
         #expect(s.notes[0].kind == .finishedHandoff && s.notes[0].where == "ws · pc" && s.notes[0].hint == nil)
-        #expect(s.glance?.ready[0].doneAt == 1_764_399_000_000 && s.glance?.limits?.week == "62%")
+        #expect(s.glance?.ready[0].doneAt == 1_764_399_000_000)   // the old "limits" key in the fixture is an unknown key now
         #expect(s.glance?.needs[0].where == "w" && s.glance?.idleNoHandoff == 4)
         #expect(s.results == ["n": "Sent"] && s.noteTerminals == ["t3", "pc/t5"] && s.problem == nil)
         let v2 = Self.v1JSON.replacingOccurrences(of: "\"v\":1", with: "\"v\":2")
@@ -163,19 +164,60 @@ import Testing
         #expect(notchDisplay(Self.inputs(Self.state(settings: off))) == .hidden)
     }
 
-    @Test func appendActionPrunesOld() throws {
+    @Test func appendActionsPrunesOld() throws {
         func act(_ n: String, at: Int64) -> NotchAction {
             NotchAction(nonce: n, generation: "g", noteId: "id", kind: "allow", choice: nil, text: nil, at: at)
         }
-        let first = appendAction(act("old", at: Self.now - 30_001), to: nil, now: Self.now - 30_001)
-        let second = appendAction(act("edge", at: Self.now - 30_000), to: first, now: Self.now - 30_001)
-        let third = appendAction(act("new", at: Self.now), to: second, now: Self.now)
+        let first = try appendActions([act("old", at: Self.now - 30_001)], to: nil, now: Self.now - 30_001)
+        let second = try appendActions([act("edge", at: Self.now - 30_000)], to: first, now: Self.now - 30_001)
+        let third = try appendActions([act("new", at: Self.now)], to: second, now: Self.now)
         struct File: Decodable { let v: Int; let actions: [NotchAction] }
         let f = try JSONDecoder().decode(File.self, from: third)
         #expect(f.v == 1 && f.actions.map(\.nonce) == ["edge", "new"])
-        // garbage input starts a fresh file
-        let g = try JSONDecoder().decode(File.self, from: appendAction(act("x", at: Self.now), to: Data("nope".utf8), now: Self.now))
-        #expect(g.actions.map(\.nonce) == ["x"])
+        // garbage is never silently replaced by a one-action file
+        #expect(throws: NotchActionsUnreadable.self) { try appendActions([act("x", at: Self.now)], to: Data("nope".utf8), now: Self.now) }
+    }
+
+    @Test func aBusyNoteDisplaysSending() {
+        let a = Self.note("a")
+        let st = Self.state(notes: [a])
+        #expect(notchDisplay(Self.inputs(st)) == .note(a, more: 0))
+        #expect(notchDisplay(Self.inputs(st, busy: ["a"])) == .sending(a, more: 0))
+        // busy is about the shown note only: another note's click never changes this one
+        #expect(notchDisplay(Self.inputs(st, busy: ["b"])) == .note(a, more: 0))
+        // a finished note clicked at 7.9 s stays up (as "Sending…") instead of vanishing at 8 s
+        let f = Self.note("f", .finishedHandoff)
+        let fs = Self.state(notes: [f])
+        let old = [f.id: Self.now - NotchTiming.finishedAutoHideMs - 1]
+        #expect(notchDisplay(Self.inputs(fs, shownSince: old)) == .counts(fs.counts))
+        #expect(notchDisplay(Self.inputs(fs, shownSince: old, busy: ["f"])) == .sending(f, more: 0))
+        // the glance, when asked for, still wins
+        #expect(notchDisplay(Self.inputs(st, glanceKey: true, busy: ["a"])) == .glance(Self.glance()))
+    }
+
+    @Test func choiceDetailsDecodeAndOldStateWithoutThemStillDecodes() throws {
+        func note(_ extra: String) -> String {
+            """
+            {"v":1,"at":1,"generation":"g","settings":{"notes":true,"counts":true,"glance":true,"floating":true},
+             "counts":{"working":0,"needs":1,"ready":0},
+             "notes":[{"id":"q","kind":"question","title":"t","where":"w","detail":"d","actions":["choose","type","open","later"],
+                       "choices":["Red","Blue"],"hint":null,"createdAt":1\(extra)}],
+             "glance":null,"results":{},"noteTerminals":[],"problem":null}
+            """
+        }
+        let withDetails = try JSONDecoder().decode(NotchState.self, from: Data(note(#","choiceDetails":["warm",""]"#).utf8))
+        #expect(withDetails.notes[0].choiceDetails == ["warm", ""])
+        let old = try JSONDecoder().decode(NotchState.self, from: Data(note("").utf8))   // a mod from before this change
+        #expect(old.notes[0].choiceDetails == nil && old.notes[0].choices == ["Red", "Blue"])
+        // the buttons carry the detail of their own choice; a missing or blank one is none (never another choice's)
+        var n = old.notes[0]
+        n.choiceDetails = ["warm"]
+        let l = noteLayout(n)
+        #expect(l.buttons.filter { $0.kind == "choose" }.map(\.detail) == ["warm", nil])
+        n.choiceDetails = ["  ", "cool"]
+        #expect(noteLayout(n).buttons.filter { $0.kind == "choose" }.map(\.detail) == [nil, "cool"])
+        n.choiceDetails = nil
+        #expect(noteLayout(n).buttons.allSatisfy { $0.detail == nil })
     }
 
     @Test func heartbeatRoundTrips() throws {

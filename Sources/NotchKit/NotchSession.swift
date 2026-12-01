@@ -14,16 +14,25 @@ public struct NotchSession: Sendable {
     public static let noAnswerHoldMs: Int64 = 4_000
     /// A nonce older than this is forgotten whatever happened to it.
     public static let tooLongMs: Int64 = 120_000
-    /// A note or row drawn for less than this long ignores answer-type clicks: the owner may have aimed at what stood
-    /// there a moment ago (a note left and the queued one took its place; a row was removed and the next slid up).
+    /// A note or row fully drawn for less than this long ignores answer-type clicks: the owner may have aimed at what
+    /// stood there a moment ago (a note left and the queued one took its place; a row was removed and the next slid
+    /// up; a confirmation or the glance covered a note and it came back).
     public static let answerClickGuardMs: Int64 = 500
+    /// How long the shape takes to grow out of the notch (the spring in `NotchRootView`, settled). The guard counts
+    /// from the end of it: what is still growing is not yet "drawn".
+    public static let growAnimationMs: Int64 = 400
     /// Kinds that answer a request or act on a tab; open / later / copy / switch are never held back.
     public static let guardedKinds: Set<String> = ["allow", "deny", "choose", "type", "reenter"]
+    /// Kinds that need no answer from the mod, so they work while another action on the note waits for its result.
+    public static let busyAllowedKinds: Set<String> = ["open", "later"]
 
     public var dismissed: Set<String> = []
+    /// note id → when this app first showed it (drives the 8 s hide of a finished note).
     public var shownSince: [String: Int64] = [:]
-    /// glance Ready row id → when this app first drew it (only while the glance shows it).
-    public private(set) var rowShownSince: [String: Int64] = [:]
+    /// Note ids and glance Ready row ids on screen right now → the frame that uncovered them. Gone when covered.
+    private var uncoveredAt: [String: Int64] = [:]
+    /// The same ids → when the grow animation had ended (the frame that saw it end); the 500 ms guard counts from here.
+    public private(set) var drawnSince: [String: Int64] = [:]
     public var pinned: String?
     public var drafts: [String: String] = [:]
     /// nonce → when this app sent it. Only result-writing kinds.
@@ -75,27 +84,61 @@ public struct NotchSession: Sendable {
         if pinned == id { pinned = nil }
     }
 
-    /// The note the queue just showed: remember when it first appeared; same for the glance's Ready rows (rows no
-    /// longer shown are forgotten, so a row that comes back counts as new).
+    /// What this frame shows: remember when a note first appeared (the finished auto-hide), and which notes and Ready
+    /// rows are on screen. Each one that was not on the frame before is uncovered anew (a note left and came back
+    /// counts as new), and is stamped `drawnSince` by the first frame at or after its grow animation's end.
     public mutating func didShow(_ display: NotchDisplay, now: Int64) {
-        if case .note(let n, _) = display, shownSince[n.id] == nil { shownSince[n.id] = now }
-        if case .glance(let g) = display {
-            let ids = Set(g.ready.map(\.id))
-            rowShownSince = rowShownSince.filter { ids.contains($0.key) }
-            for id in ids where rowShownSince[id] == nil { rowShownSince[id] = now }
-        } else {
-            rowShownSince = [:]
+        var onScreen: Set<String> = []
+        switch display {
+        case .note(let n, _), .sending(let n, _):
+            if shownSince[n.id] == nil { shownSince[n.id] = now }
+            onScreen = [n.id]
+        case .glance(let g):
+            onScreen = Set(g.ready.map(\.id))
+        case .hidden, .counts, .confirmation:
+            break
         }
+        uncoveredAt = uncoveredAt.filter { onScreen.contains($0.key) }
+        drawnSince = drawnSince.filter { onScreen.contains($0.key) }
+        for id in onScreen where uncoveredAt[id] == nil { uncoveredAt[id] = now }
+        for (id, at) in uncoveredAt where drawnSince[id] == nil && now - at >= Self.growAnimationMs { drawnSince[id] = now }
     }
 
-    /// False for a key click (allow, deny, choose, type, re-enter) on a note or row first shown less than
-    /// `answerClickGuardMs` ago. An id the app never drew is not held back.
+    /// True while a note or row on screen is still growing or was fully drawn less than `answerClickGuardMs` ago.
+    /// An id that is not on screen is not held back.
+    public func guardHolds(id: String, now: Int64) -> Bool {
+        guard uncoveredAt[id] != nil else { return false }
+        guard let drawn = drawnSince[id] else { return true }
+        return now - drawn < Self.answerClickGuardMs
+    }
+
+    /// False for a key click (allow, deny, choose, type, re-enter) while `guardHolds`.
     public func allowsClick(kind: String, id: String, now: Int64) -> Bool {
-        guard Self.guardedKinds.contains(kind) else { return true }
-        for since in [shownSince[id], rowShownSince[id]] {
-            if let since, now - since < Self.answerClickGuardMs { return false }
+        !Self.guardedKinds.contains(kind) || !guardHolds(id: id, now: now)
+    }
+
+    /// The click gate of the controller: a result-writing kind waits while an earlier action on the note has no
+    /// result (no double send); Open and Later never wait for that; key clicks also honour the guard.
+    public func canSend(kind: String, noteId: String, state: NotchState?, now: Int64) -> Bool {
+        if !Self.busyAllowedKinds.contains(kind), Self.resultKinds.contains(kind),
+           isBusy(noteId: noteId, state: state, now: now) { return false }
+        return allowsClick(kind: kind, id: noteId, now: now)
+    }
+
+    /// When the guard next changes for something on screen (the animation ends, or the guard lifts): the frame that
+    /// draws the buttons at full strength is scheduled for then. nil = nothing pending.
+    public func nextGuardEvent(now: Int64) -> Int64? {
+        var next: Int64?
+        for (id, at) in uncoveredAt {
+            let due = drawnSince[id].map { $0 + Self.answerClickGuardMs } ?? at + Self.growAnimationMs
+            if due > now, due < (next ?? Int64.max) { next = due }
         }
-        return true
+        return next
+    }
+
+    /// The ids the guard holds right now (their key buttons are drawn dimmed).
+    public func guardedIds(now: Int64) -> Set<String> {
+        Set(uncoveredAt.keys.filter { guardHolds(id: $0, now: now) })
     }
 
     /// Housekeeping once per frame: forget what belongs to notes that left, drop a nonce once its result was seen
@@ -129,8 +172,10 @@ public struct NotchSession: Sendable {
     }
 
     public func inputs(state: NotchState?, now: Int64, hasNotch: Bool, hoverIdle: Bool, glanceKey: Bool, flagOn: Bool) -> NotchInputs {
-        NotchInputs(state: state, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle, glanceKey: glanceKey,
-                    dismissed: dismissed, shownSince: shownSince, pinned: pinned, myNonces: myNonces, flagOn: flagOn)
+        let busy = Set((state?.notes ?? []).map(\.id).filter { isBusy(noteId: $0, state: state, now: now) })
+        return NotchInputs(state: state, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle, glanceKey: glanceKey,
+                           dismissed: dismissed, shownSince: shownSince, pinned: pinned, myNonces: myNonces, flagOn: flagOn,
+                           busy: busy)
     }
 }
 

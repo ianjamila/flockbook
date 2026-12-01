@@ -86,10 +86,23 @@ public struct NotchStore: Sendable {
     }
 
     /// Adds `a` to `actions.json` (entries older than 30 s are dropped), atomically, mode 0600.
-    public func append(_ a: NotchAction, now: Int64) throws {
+    public func append(_ a: NotchAction, now: Int64) throws { try append([a], now: now) }
+
+    /// Adds `actions` in order. A missing file starts fresh; a file that exists but cannot be read or decoded throws
+    /// `NotchActionsUnreadable` and is left exactly as it is (it may hold actions the mod has not taken yet).
+    public func append(_ actions: [NotchAction], now: Int64) throws {
         try requirePrivate()
-        let current = try? Data(contentsOf: actionsURL)
-        try atomicWrite(appendAction(a, to: current, now: now), to: actionsURL)
+        try atomicWrite(appendActions(actions, to: try readActionsData(), now: now), to: actionsURL)
+    }
+
+    /// nil = no such file; throws when it exists but cannot be read.
+    private func readActionsData() throws -> Data? {
+        var st = stat()
+        if lstat(actionsURL.path, &st) != 0 {
+            if errno == ENOENT { return nil }
+            throw NotchActionsUnreadable("cannot inspect actions.json (errno \(errno))")
+        }
+        do { return try Data(contentsOf: actionsURL) } catch { throw NotchActionsUnreadable("cannot read actions.json: \(error)") }
     }
 
     public func writeHeartbeat(_ hb: NotchHeartbeat) throws {
@@ -142,4 +155,36 @@ public func randomHex(_ n: Int = 16) -> String {
 public func heartbeatPresenting(state: NotchState?, now: Int64, flagOn: Bool, hasNotch: Bool) -> Bool {
     guard flagOn, let s = state, s.settings.notes, now - s.at <= NotchTiming.staleAfterMs else { return false }
     return hasNotch || s.settings.floating
+}
+
+/// Clicks waiting for `actions.json` to be readable again: kept in memory, written in click order, each once. A click
+/// older than the file's own keep time is dropped rather than written late to a request that may have changed.
+public struct NotchOutbox: Sendable {
+    public static let maxQueued = 20
+    public private(set) var queued: [NotchAction] = []
+
+    public init() {}
+
+    /// False when the queue is full: the click is refused (nothing is dropped from what is waiting).
+    public mutating func enqueue(_ a: NotchAction) -> Bool {
+        guard queued.count < Self.maxQueued else { return false }
+        queued.append(a)
+        return true
+    }
+
+    public mutating func remove(nonce: String) { queued.removeAll { $0.nonce == nonce } }
+
+    /// Tries to write everything queued. true = nothing is left waiting; false = `actions.json` could not be read, the
+    /// queue is kept for the next try. A folder that is not private throws `NotchFileError` (the queue is kept).
+    public mutating func flush(to store: NotchStore, now: Int64) throws -> Bool {
+        queued.removeAll { now - $0.at > NotchTiming.actionKeepMs }
+        guard !queued.isEmpty else { return true }
+        do {
+            try store.append(queued, now: now)
+            queued = []
+            return true
+        } catch is NotchActionsUnreadable {
+            return false
+        }
+    }
 }

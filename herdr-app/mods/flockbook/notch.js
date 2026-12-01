@@ -49,17 +49,18 @@ export function freshMemory(statuses = {}) {
     busy: new Set(), inboxAt: 0, needing: new Set() };
 }
 
-// What a card lets the notch offer (R6, R15-R17): { kind, actions, choices, hint }. `path` is the conversation log the
+// What a card lets the notch offer (R6, R15-R17): { kind, actions, choices, choiceDetails, hint }. choiceDetails is each
+// option's description in the order of `choices` ("" when it has none; one line, cut at CHOICE_DETAIL_MAX). `path` is the conversation log the
 // id will be bound to; without it nothing may be sent.
 export function noteFor(card, path) {
   const kind = card?.kind === "approval" || card?.kind === "question" ? card.kind : "other";
-  const plain = (hint) => ({ kind, actions: [...OPEN_LATER], choices: [], hint });
+  const plain = (hint) => ({ kind, actions: [...OPEN_LATER], choices: [], choiceDetails: [], hint });
   if (kind === "other") return plain(card?.kind ? HINT_HERDR : null);
   if (kind === "approval") {
     const command = String(card.command ?? "");
     if (card.title === CLIPPED_TITLE || command.trim() === "" || command.endsWith("…") || detailCut(card)) return plain(HINT_TERMINAL);
     if (!path || !card.request) return plain(HINT_HERDR);
-    return { kind, actions: ["allow", "deny", "open", "later"], choices: [], hint: null };
+    return { kind, actions: ["allow", "deny", "open", "later"], choices: [], choiceDetails: [], hint: null };
   }
   const qs = card.question?.questions ?? [];
   const labels = (qs[0]?.options ?? []).map((o) => String(o?.label ?? ""));
@@ -67,9 +68,12 @@ export function noteFor(card, path) {
   if (!path || !card.request || qs.length !== 1 || qs[0].multi || card.unread > 0 || card.blocked) return plain(HINT_HERDR);
   if (labels.some((l) => l === "")) return plain(HINT_HERDR);   // an empty label would shift the shown index against the option sent
   const choices = labels;
-  return { kind, actions: [...(choices.length ? ["choose"] : []), "type", "open", "later"], choices, hint: null };
+  const choiceDetails = (qs[0]?.options ?? []).map((o) => detailLine(o?.detail));
+  return { kind, actions: [...(choices.length ? ["choose"] : []), "type", "open", "later"], choices, choiceDetails, hint: null };
 }
 
+const CHOICE_DETAIL_MAX = 200;
+const detailLine = (d) => { const t = String(d ?? "").replace(/\s+/g, " ").trim(); return t.length > CHOICE_DETAIL_MAX ? `${t.slice(0, CHOICE_DETAIL_MAX)}…` : t; };
 const clip = (s) => (s.length > DETAIL_MAX ? `${s.slice(0, DETAIL_MAX)}…` : s);
 // The full text a note would show for an approval or a question, before any cut.
 const rawDetail = (card) => card?.kind === "approval" ? [card.tool, card.command].filter(Boolean).join(" ").trim() || String(card.title ?? "")
@@ -159,11 +163,11 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     if (card?.answered === true || r.address === front || input.alerts?.needed === false || r.pending) { rowId.set(r.address, open()); continue; }
     let n = noteFor(card, r.path);
     // A request answered through a note stays spent for SPENT_MS: its re-issued note offers no button that would answer "Not sent".
-    if (mem.spent.has(keyOf({ kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }))) n = { kind: n.kind, actions: [...OPEN_LATER], choices: [], hint: null };
+    if (mem.spent.has(keyOf({ kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }))) n = { kind: n.kind, actions: [...OPEN_LATER], choices: [], choiceDetails: [], hint: null };
     if (nextSeen[seenKey] === undefined) { editSeen(); nextSeen[seenKey] = int(now); }   // when it first appeared, kept across a takeover
     const id = bind(mem, used, { kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions, createdAt: nextSeen[seenKey] }, now);
     rowId.set(r.address, id);
-    notes.push({ id, kind: n.kind, title: `Needs you · ${r.title || "Agent"}`, where: whereOf(r), detail: detailOf(card, r.askLine), actions: n.actions, choices: n.choices, hint: n.hint, createdAt: mem.ids.get(id).createdAt });
+    notes.push({ id, kind: n.kind, title: `Needs you · ${r.title || "Agent"}`, where: whereOf(r), detail: detailOf(card, r.askLine), actions: n.actions, choices: n.choices, choiceDetails: n.choiceDetails, hint: n.hint, createdAt: mem.ids.get(id).createdAt });
   }
   for (const [k, at] of Object.entries(nextSeen)) {
     const gone = !liveSeen.has(k) && !unread.has(JSON.parse(k)[0]);
@@ -181,7 +185,7 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     const kind = h ? "finishedHandoff" : "finished";
     const actions = h ? ["reenter", "copy", "open", "later"] : [...OPEN_LATER];
     const id = bind(mem, used, { kind, address, path: h?.path ?? a.path, prompt: h?.prompt, file: h?.file, actions, doneAt, createdAt: doneAt, expiresAt: doneAt + FINISHED_MS }, now);
-    notes.push({ id, kind, title: `Finished · ${a.title || "Agent"}`, where: whereOf(a), detail: h ? "Ready to continue" : "", actions, choices: [], hint: null, createdAt: int(doneAt) });
+    notes.push({ id, kind, title: `Finished · ${a.title || "Agent"}`, where: whereOf(a), detail: h ? "Ready to continue" : "", actions, choices: [], choiceDetails: [], hint: null, createdAt: int(doneAt) });
   }
   notes.sort((x, y) => x.createdAt - y.createdAt);   // stable: ties keep the list's order
 

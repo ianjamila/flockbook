@@ -22,6 +22,8 @@ final class NotchViewModel: ObservableObject {
     @Published var drafts: [String: String] = [:]
     /// Note ids whose last action has no result yet: their buttons wait (no double send).
     @Published var busy: Set<String> = []
+    /// Note and Ready-row ids the 500 ms click guard holds right now: their key buttons are drawn dimmed.
+    @Published var guarded: Set<String> = []
     /// A glance switch just clicked, until the state confirms it.
     @Published var pendingSwitch: [String: Bool] = [:]
 
@@ -75,7 +77,11 @@ struct NotchRootView: View {
         case .counts(let c):
             CountsView(counts: c, g: g, problem: model.problem)
         case .note(let n, let more):
-            Shell(g: g, width: Width.note) { NoteView(model: model, note: n, more: more) }
+            Shell(g: g, width: Width.note) { NoteView(model: model, note: n, more: more, sending: false) }
+        case .sending(let n, let more):
+            // The same view with the answer buttons swapped for "Sending…" (a separate branch would play the grow
+            // animation again).
+            Shell(g: g, width: Width.note) { NoteView(model: model, note: n, more: more, sending: true) }
         case .confirmation(let text):
             Shell(g: g, width: Width.confirm) { ConfirmationView(text: text) }
         case .glance(let gl):
@@ -177,11 +183,14 @@ private struct NoteView: View {
     @ObservedObject var model: NotchViewModel
     let note: NotchNote
     let more: Int
+    /// The answer was sent and has no result yet: "Sending…" takes the place of the answer buttons; Open and Later stay.
+    let sending: Bool
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
         let layout = noteLayout(note)
-        let busy = model.busy.contains(note.id)
+        let held = model.guarded.contains(note.id)
+        let buttons = sending ? layout.buttons.filter { NotchSession.busyAllowedKinds.contains($0.kind) } : layout.buttons
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -216,23 +225,33 @@ private struct NoteView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 FlowLayout(spacing: 8) {
-                    ForEach(Array(layout.buttons.enumerated()), id: \.offset) { _, b in
+                    if sending { SendingLabel() }
+                    ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in
                         Button {
                             model.onSend(b.kind, note.id, b.choice, nil)
                         } label: {
                             HStack(spacing: 5) {
-                                // A long label wraps inside the note instead of running past its edge (the Shell clips what overflows).
-                                Text(b.label)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .multilineTextAlignment(.leading)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    // A long label wraps inside the note instead of running past its edge (the Shell clips what overflows).
+                                    Text(b.label)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .multilineTextAlignment(.leading)
+                                    // An option's description, under its label (wraps like the label).
+                                    if let d = b.detail {
+                                        Text(d).font(.system(size: 10.5, weight: .regular)).foregroundStyle(.white.opacity(0.6))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                }
                                 if let sc = b.shortcut { Text(sc).font(.system(size: 10)).opacity(0.6) }
                             }
                         }
-                        .buttonStyle(NotchButtonStyle(primary: b.primary))
-                        .disabled(busy)
+                        .buttonStyle(NotchButtonStyle(primary: b.primary, tall: b.detail != nil))
+                        .opacity(held && NotchSession.guardedKinds.contains(b.kind) ? 0.5 : 1)   // the 500 ms guard (#12), full strength once it lifts
                     }
                 }
-                if layout.hasTypeField { typeField(busy: busy) }
+                .animation(.easeOut(duration: 0.15), value: held)
+                if layout.hasTypeField && !sending { typeField(held: held) }
             }
             .onHover { model.onHoverButtons(note.id, $0) }
             if more > 0 {
@@ -248,7 +267,7 @@ private struct NoteView: View {
         .onChange(of: fieldFocused) { _, focused in model.onFieldFocus(note.id, focused) }
     }
 
-    private func typeField(busy: Bool) -> some View {
+    private func typeField(held: Bool) -> some View {
         let draft = Binding(get: { model.drafts[note.id] ?? "" }, set: { model.drafts[note.id] = $0 })
         return TextField("Type an answer…", text: draft)
             .textFieldStyle(.plain)
@@ -257,7 +276,7 @@ private struct NoteView: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(Capsule().fill(Color.white.opacity(0.12)))
             .focused($fieldFocused)
-            .disabled(busy)
+            .opacity(held ? 0.5 : 1)
             .onSubmit {
                 if let answer = normalizedAnswer(draft.wrappedValue) { model.onSend("type", note.id, nil, answer) }
             }
@@ -291,16 +310,8 @@ private struct GlanceView: View {
             Divider().overlay(Color.white.opacity(0.15))
             toggle("Alert when a tab needs me", "needed", glance.alerts.needed)
             toggle("Alert when a tab finishes", "finished", glance.alerts.finished)
-            if let l = glance.limits {
-                Text("Weekly limit \(l.week) · resets \(Self.resetText(l.resetsAt))")
-                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
-            }
             if let p = model.problem { Text(p).font(.system(size: 11)).foregroundStyle(Palette.needs) }
         }
-    }
-
-    private static func resetText(_ ms: Int64) -> String {
-        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
     @ViewBuilder
@@ -343,8 +354,13 @@ private struct GlanceView: View {
                 Text(r.where).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button("Re-enter") { model.onSend("reenter", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: true, small: true)).disabled(busy)
-            Button("Copy") { model.onSend("copy", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: false, small: true)).disabled(busy)
+            if busy {
+                SendingLabel(small: true)
+            } else {
+                Button("Re-enter") { model.onSend("reenter", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: true, small: true))
+                    .opacity(model.guarded.contains(r.id) ? 0.5 : 1)
+                Button("Copy") { model.onSend("copy", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: false, small: true))
+            }
         }
     }
 
@@ -357,16 +373,32 @@ private struct GlanceView: View {
     }
 }
 
+/// "Sending…" in the place of the answer buttons, sized like one so the row does not jump when the result arrives.
+private struct SendingLabel: View {
+    var small = false
+
+    var body: some View {
+        Text("Sending…")
+            .font(.system(size: small ? 11 : 12, weight: .medium))
+            .foregroundStyle(.white.opacity(0.7))
+            .padding(.horizontal, small ? 9 : 12).padding(.vertical, small ? 3 : 5)
+            .accessibilityLabel("Sending")
+    }
+}
+
 private struct NotchButtonStyle: ButtonStyle {
     var primary: Bool
     var small = false
+    /// A choice with a description under its label: a rounded block instead of a capsule.
+    var tall = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: small ? 11 : 12, weight: primary ? .semibold : .medium))
             .foregroundStyle(primary ? Color.black : Color.white)
             .padding(.horizontal, small ? 9 : 12).padding(.vertical, small ? 3 : 5)
-            .background(Capsule().fill(primary ? Color.white : Color.white.opacity(0.16)))
+            .background(tall ? AnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).fill(Color.white.opacity(0.16))
+                             : AnyShape(Capsule()).fill(primary ? Color.white : Color.white.opacity(0.16)))
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }

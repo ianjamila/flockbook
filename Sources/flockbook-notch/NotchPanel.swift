@@ -81,6 +81,12 @@ final class NotchController: NSObject {
     private var tapPin: String?
     private var hoverTimer: Timer?
     private var hideWork: DispatchWorkItem?
+    /// The frame that draws a note's buttons at full strength once the guard lifts (see `NotchSession.nextGuardEvent`).
+    private var guardWork: DispatchWorkItem?
+    private var guardWorkAt: Int64?
+    /// Clicks not yet in `actions.json` (it could not be read); retried every tick, never written over it.
+    private var outbox = NotchOutbox()
+    private var outboxWaitLogged = false
 
     private var lastFolderProblem: String?
     private var lastPresenting: Bool?
@@ -142,13 +148,14 @@ final class NotchController: NSObject {
 
     private func tick() {
         let now = nowMs()
-        if now - lastPoll >= 2_000 {   // the 2 s fallback: a watcher can miss a rename
+        if now - lastPoll >= 2_000 {   // every 2 s: the folder, the hotkey and the watchers (a watcher can miss a rename)
             lastPoll = now
             checkFolder()
-            readFiles()
             installHotkey(force: false)
             for w in watchers { w.rearmIfNeeded() }
         }
+        readFiles()   // the 0.5 s fallback poll: a result the watcher missed must not leave "Sending…" up
+        flushOutbox(now: now)
         render()
         beat(force: false)
     }
@@ -211,12 +218,15 @@ final class NotchController: NSObject {
         var display = notchDisplay(inputs)
         if geometry == nil { display = .hidden }
         session.didShow(display, now: now)
+        scheduleGuardRender(now: now)
 
         // Busy notes (an action sent, no result yet) and the glance's rows ids.
         var busy = Set<String>()
         for n in state?.notes ?? [] where session.isBusy(noteId: n.id, state: state, now: now) { busy.insert(n.id) }
         for r in state?.glance?.ready ?? [] where session.isBusy(noteId: r.id, state: state, now: now) { busy.insert(r.id) }
         if model.busy != busy { model.busy = busy }
+        let guarded = session.guardedIds(now: now)
+        if model.guarded != guarded { model.guarded = guarded }
 
         session.syncSwitches(needed: state?.glance?.alerts.needed, finished: state?.glance?.alerts.finished, now: now)
         if model.pendingSwitch != session.pendingSwitchValues { model.pendingSwitch = session.pendingSwitchValues }
@@ -228,6 +238,28 @@ final class NotchController: NSObject {
         // Key status is only for a pinned note (its answer field, or ⌘⏎ after a click on it).
         if window.isKeyWindow, session.pinned == nil { giveUpKey() }
         updateWindowVisibility(display: display, now: now)
+    }
+
+    /// Draws the frame at which the grow animation has ended, and the one at which the 500 ms guard lifts (the buttons
+    /// come to full strength then), instead of waiting for the next tick.
+    private func scheduleGuardRender(now: Int64) {
+        guard let at = session.nextGuardEvent(now: now) else {
+            guardWork?.cancel(); guardWork = nil; guardWorkAt = nil
+            return
+        }
+        if guardWorkAt == at, guardWork != nil { return }
+        guardWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.guardWork = nil
+                self.guardWorkAt = nil
+                self.render()
+            }
+        }
+        guardWork = work
+        guardWorkAt = at
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(max(at - now, 0)) / 1000 + 0.005, execute: work)
     }
 
     private var pointerInside: Bool {
@@ -429,13 +461,19 @@ final class NotchController: NSObject {
     private func send(kind: String, noteId: String, choice: Int?, text: String?) {
         guard let s = state else { return }
         let now = nowMs()
-        if NotchSession.resultKinds.contains(kind), session.isBusy(noteId: noteId, state: s, now: now) { return }
         if kind == "type", text == nil { return }
-        if !session.allowsClick(kind: kind, id: noteId, now: now) { return }   // aimed at what stood here a moment ago
+        // One click, one action: an answer waits while the note's last one has no result; key clicks wait out the
+        // guard (aimed at what stood here a moment ago). Open and Later never wait for a result.
+        if !session.canSend(kind: kind, noteId: noteId, state: s, now: now) { return }
         let action = makeNotchAction(kind: kind, noteId: noteId, choice: choice, text: text, generation: s.generation, now: now)
+        guard outbox.enqueue(action) else {
+            notchLog("action \(kind) not sent: \(NotchOutbox.maxQueued) clicks are already waiting for actions.json")
+            return
+        }
         do {
-            try store.append(action, now: now)
+            _ = try outbox.flush(to: store, now: now)   // false = actions.json unreadable: it stays queued, tried every tick
         } catch {
+            outbox.remove(nonce: action.nonce)
             notchLog("action \(kind) not sent: \(error)")
             return
         }
@@ -446,6 +484,21 @@ final class NotchController: NSObject {
         if kind == "open" || kind == "later" { hoverPin = nil }
         render()
         if window.isKeyWindow, session.pinned == nil { giveUpKey() }
+    }
+
+    /// Writes the clicks that waited for `actions.json` to be readable (never over it: see `NotchStore.append`).
+    private func flushOutbox(now: Int64) {
+        guard !outbox.queued.isEmpty else { outboxWaitLogged = false; return }
+        do {
+            if try outbox.flush(to: store, now: now) {
+                outboxWaitLogged = false
+            } else if !outboxWaitLogged {
+                outboxWaitLogged = true
+                notchLog("actions.json cannot be read: keeping \(outbox.queued.count) click(s) queued and not replacing it")
+            }
+        } catch {
+            if !outboxWaitLogged { outboxWaitLogged = true; notchLog("queued clicks not written: \(error)") }
+        }
     }
 
     private func sendSwitch(alert: String, on: Bool) {
