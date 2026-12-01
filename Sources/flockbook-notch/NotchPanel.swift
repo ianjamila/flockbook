@@ -466,14 +466,15 @@ final class NotchController: NSObject {
         // guard (aimed at what stood here a moment ago). Open and Later never wait for a result.
         if !session.canSend(kind: kind, noteId: noteId, state: s, now: now) { return }
         let action = makeNotchAction(kind: kind, noteId: noteId, choice: choice, text: text, generation: s.generation, now: now)
-        guard outbox.enqueue(action) else {
-            notchLog("action \(kind) not sent: \(NotchOutbox.maxQueued) clicks are already waiting for actions.json")
-            return
-        }
         do {
-            _ = try outbox.flush(to: store, now: now)   // false = actions.json unreadable: it stays queued, tried every tick
+            // queued = actions.json unreadable: an answer stays queued and tried every tick; an Open / Later is refused
+            switch try outbox.submit(action, to: store, now: now) {
+            case .written, .queued: break
+            case .refused:
+                notchLog("action \(kind) not sent: actions.json cannot be written now (or \(NotchOutbox.maxQueued) clicks are waiting)")
+                return   // no record, no dismiss: the note stays and can be clicked again
+            }
         } catch {
-            outbox.remove(nonce: action.nonce)
             notchLog("action \(kind) not sent: \(error)")
             return
         }

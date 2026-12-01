@@ -144,6 +144,37 @@ import Testing
         #expect(try JSONDecoder().decode(File.self, from: Data(contentsOf: store.actionsURL)).actions.count == 2)
     }
 
+    // Before: with a corrupt actions.json an Open/Later was queued, its note dismissed at once, and nothing ever reported
+    // it (no nonce tracks them); a late write could open a tab the owner had left.
+    @Test func anOpenOrLaterThatCannotBeWrittenIsRefusedNotQueued() throws {
+        let folder = Self.tempDir().appendingPathComponent("notch")
+        _ = NotchFolder.ensure(folder)
+        let store = NotchStore(folder: folder)
+        let now: Int64 = 1_764_400_000_000
+        let junk = Data("not json".utf8)
+        try junk.write(to: store.actionsURL)
+        var box = NotchOutbox()
+        func act(_ n: String, _ kind: String, at: Int64) -> NotchAction {
+            NotchAction(nonce: n, generation: "g", noteId: "id", kind: kind, choice: nil, text: nil, at: at)
+        }
+        for k in ["open", "later"] {
+            let r = try box.submit(act("n-\(k)", k, at: now), to: store, now: now)
+            #expect(r == .refused, "\(k) is refused")
+        }
+        #expect(box.queued.isEmpty)                                       // nothing waits to be written late
+        #expect(try Data(contentsOf: store.actionsURL) == junk)
+        // an answer still waits (it reports "Sending…" and a result or "No answer")
+        let q = try box.submit(act("n-allow", "allow", at: now), to: store, now: now)
+        #expect(q == .queued && box.queued.map(\.nonce) == ["n-allow"])
+        // the file recovers: the answer is written once, and Open writes at once
+        try FileManager.default.removeItem(at: store.actionsURL)
+        let o = try box.submit(act("n-open2", "open", at: now + 1_000), to: store, now: now + 1_000)
+        #expect(o == .written && box.queued.isEmpty)
+        struct File: Decodable { let v: Int; let actions: [NotchAction] }
+        let f = try JSONDecoder().decode(File.self, from: Data(contentsOf: store.actionsURL))
+        #expect(f.actions.map(\.nonce) == ["n-allow", "n-open2"])
+    }
+
     @Test func theQueueHoldsAtMost20AndNeverWritesAClickOlderThan30s() throws {
         var box = NotchOutbox()
         let now: Int64 = 1_764_400_000_000

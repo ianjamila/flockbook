@@ -174,6 +174,32 @@ public struct NotchOutbox: Sendable {
 
     public mutating func remove(nonce: String) { queued.removeAll { $0.nonce == nonce } }
 
+    public enum Submitted: Equatable, Sendable {
+        /// In `actions.json` now.
+        case written
+        /// Not written yet (`actions.json` unreadable); kept and retried. Only result-writing kinds wait: they show
+        /// "Sending…" and end in a result or "No answer".
+        case queued
+        /// Not sent and not kept: the queue is full, or an Open / Later could not be written now (they have no result
+        /// to report, so a late write would only open a tab the owner has moved on from). The note stays as it was.
+        case refused
+    }
+
+    /// One click: enqueue and try to write at once. A folder that is not private throws `NotchFileError` and the click is
+    /// not kept.
+    public mutating func submit(_ a: NotchAction, to store: NotchStore, now: Int64) throws -> Submitted {
+        guard enqueue(a) else { return .refused }
+        do {
+            if try flush(to: store, now: now) { return .written }
+        } catch {
+            remove(nonce: a.nonce)
+            throw error
+        }
+        if NotchSession.resultKinds.contains(a.kind) { return .queued }
+        remove(nonce: a.nonce)
+        return .refused
+    }
+
     /// Tries to write everything queued. true = nothing is left waiting; false = `actions.json` could not be read, the
     /// queue is kept for the next try. A folder that is not private throws `NotchFileError` (the queue is kept).
     public mutating func flush(to store: NotchStore, now: Int64) throws -> Bool {
