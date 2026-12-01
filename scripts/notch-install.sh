@@ -40,7 +40,10 @@ cleanup() {   # runs on every exit: a half-built bundle never stays; a swap that
   if [ "$SWAPPED" = half ] && [ -d "$OLD" ]; then rm -rf "$APP"; mv "$OLD" "$APP"; fi
 }
 trap cleanup EXIT
-rm -rf "$NEW" "$OLD"
+rm -rf "$NEW"
+if [ -d "$OLD" ]; then   # left by a run that was killed between the two mv: when the app is missing it IS the app
+  if [ -d "$APP" ]; then rm -rf "$OLD"; else mv "$OLD" "$APP"; fi
+fi
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
 cp "$BIN/flockbook-notch" "$NEW/Contents/MacOS/flockbook-notch"
 cp "$ROOT/scripts/notch/Info.plist" "$NEW/Contents/Info.plist"

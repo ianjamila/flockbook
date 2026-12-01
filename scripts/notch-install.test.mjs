@@ -3,7 +3,7 @@
 //   node --test scripts/notch-install.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -14,7 +14,7 @@ const worlds = [];
 after(() => { for (const w of worlds) rmSync(w, { recursive: true, force: true }); });
 
 // Runs the installer in a fresh world. `codesign` / `bootstrap` = "ok" | "fail". The old app holds the text OLD.
-function install({ codesign = "ok", bootstrap = "ok" } = {}) {
+function install({ codesign = "ok", bootstrap = "ok", killedMidSwap = false } = {}) {
   const w = mkdtempSync(join(tmpdir(), "notch-install-"));
   worlds.push(w);
   const apps = join(w, "home", "Applications");
@@ -24,6 +24,8 @@ function install({ codesign = "ok", bootstrap = "ok" } = {}) {
   mkdirSync(join(w, "build"));
   writeFileSync(oldBin, "OLD");
   writeFileSync(join(w, "build", "flockbook-notch"), "NEWBIN");
+  // a run killed between "mv app app.old" and "mv app.new app": the only copy of the app is the .old folder
+  if (killedMidSwap) renameSync(join(apps, "Flockbook Notch.app"), join(apps, "Flockbook Notch.app.old"));
   const tool = (name, body) => { writeFileSync(join(w, "fake", name), `#!/bin/sh\n${body}\n`); chmodSync(join(w, "fake", name), 0o755); };
   tool("swift", `case "$*" in *--show-bin-path*) echo "${join(w, "build")}" ;; esac\nexit 0`);
   tool("codesign", codesign === "fail" ? 'echo "codesign boom: cannot sign" >&2\nexit 1' : "exit 0");
@@ -52,4 +54,11 @@ test("a launchd that never takes the job: non-zero, and every attempt's stderr i
   const { r, out } = install({ bootstrap: "fail" });
   assert.notEqual(r.status, 0);
   assert.ok((out.match(/Input\/output error/g) || []).length >= 60, "one line per attempt (60) plus the final message");
+});
+
+test("a leftover .old that is the only copy is put back, not deleted, when the next run's build fails", () => {
+  const { r, oldBin, beside } = install({ codesign: "fail", killedMidSwap: true });
+  assert.notEqual(r.status, 0);
+  assert.equal(readFileSync(oldBin, "utf8"), "OLD", "the app is back where it belongs");
+  assert.deepEqual(beside, []);
 });
