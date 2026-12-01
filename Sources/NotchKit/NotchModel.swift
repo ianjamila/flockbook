@@ -168,13 +168,15 @@ public struct NotchInputs: Sendable {
     public var flagOn: Bool
     /// Note ids whose answer was sent and has no result yet (`NotchSession.isBusy`).
     public var busy: Set<String>
+    /// The note whose answer is on its way, as the owner saw it (`NotchSession.sendingNote`), even when its id has left the state.
+    public var sending: NotchNote?
 
     public init(state: NotchState?, now: Int64, hasNotch: Bool, hoverIdle: Bool, glanceKey: Bool, dismissed: Set<String>,
                 shownSince: [String: Int64], pinned: String?, myNonces: [String: Int64], flagOn: Bool,
-                busy: Set<String> = []) {
+                busy: Set<String> = [], sending: NotchNote? = nil) {
         self.state = state; self.now = now; self.hasNotch = hasNotch; self.hoverIdle = hoverIdle
         self.glanceKey = glanceKey; self.dismissed = dismissed; self.shownSince = shownSince; self.pinned = pinned
-        self.myNonces = myNonces; self.flagOn = flagOn; self.busy = busy
+        self.myNonces = myNonces; self.flagOn = flagOn; self.busy = busy; self.sending = sending
     }
 }
 
@@ -217,12 +219,15 @@ public func notchDisplay(_ i: NotchInputs) -> NotchDisplay {
         if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
         return a.id < b.id
     }
-    let shown = pinnedNote ?? queue.first
+    // The note being answered stays in front, whatever the state shows now: its id may have been replaced by a twin.
+    let shown = i.sending ?? pinnedNote ?? queue.first
 
     if s.settings.glance, let g = s.glance, i.glanceKey || (i.hoverIdle && shown == nil) { return .glance(g) }
     if let shown {
-        let more = visible.filter { $0.id != shown.id }.count
-        return i.busy.contains(shown.id) ? .sending(shown, more: more) : .note(shown, more: more)
+        let more = visible.filter { n in
+            n.id != shown.id && !(i.sending != nil && n.title == shown.title && n.where == shown.where)   // the twin is the same request
+        }.count
+        return i.sending != nil || i.busy.contains(shown.id) ? .sending(shown, more: more) : .note(shown, more: more)
     }
     if s.settings.counts { return .counts(s.counts) }
     return .hidden

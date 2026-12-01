@@ -39,6 +39,16 @@ public struct NotchSession: Sendable {
     public private(set) var myNonces: [String: Int64] = [:]
     /// note id → (nonce, at) of the newest result-writing action on it.
     private var lastSent: [String: (nonce: String, at: Int64)] = [:]
+    /// nonce → what the owner clicked on (the note as it stood, or the Ready row's title and place), for as long as the nonce is
+    /// tracked. The mod spends the clicked id at once and re-issues the request under a new one: "Sending…" must not depend on the
+    /// old id still being in `state.notes`.
+    private var sent: [String: SentSnapshot] = [:]
+    private struct SentSnapshot {
+        var at: Int64
+        var note: NotchNote?
+        var title: String
+        var place: String
+    }
     private var resultSeenAt: [String: Int64] = [:]
     private var noAnswerSince: [String: Int64] = [:]
 
@@ -63,13 +73,38 @@ public struct NotchSession: Sendable {
         }
     }
 
-    /// Records a sent action. Returns true when it is tracked for a confirmation.
+    /// Records a sent action. Returns true when it is tracked for a confirmation. `note` / `row`: what was clicked on, kept
+    /// until the result or the 30 s end so "Sending…" outlives the clicked id.
     @discardableResult
-    public mutating func record(_ a: NotchAction) -> Bool {
+    public mutating func record(_ a: NotchAction, note: NotchNote? = nil, row: NotchReadyRow? = nil) -> Bool {
         guard Self.resultKinds.contains(a.kind) else { return false }
         myNonces[a.nonce] = a.at
         lastSent[a.noteId] = (a.nonce, a.at)
+        if let note { sent[a.nonce] = SentSnapshot(at: a.at, note: note, title: note.title, place: note.where) }
+        else if let row { sent[a.nonce] = SentSnapshot(at: a.at, note: nil, title: row.title, place: row.where) }
         return true
+    }
+
+    private func pending(_ nonce: String, _ snap: SentSnapshot, state: NotchState?, now: Int64) -> Bool {
+        myNonces[nonce] != nil && state?.results[nonce] == nil && now - snap.at <= NotchTiming.noAnswerAfterMs
+    }
+
+    /// The note the owner answered, as it was shown, while its action has no result and is under 30 s old: the newest one.
+    /// Its own id may be gone by now (the same request comes back under a new id); then it has no buttons, because none of
+    /// them would find an id on the mod's side.
+    public func sendingNote(state: NotchState?, now: Int64) -> NotchNote? {
+        let live = sent.filter { $0.value.note != nil && pending($0.key, $0.value, state: state, now: now) }
+        guard let snap = live.max(by: { $0.value.at != $1.value.at ? $0.value.at < $1.value.at : $0.key < $1.key })?.value,
+              var note = snap.note else { return nil }
+        if let fresh = state?.notes.first(where: { $0.id == note.id }) { return fresh }
+        note.actions = []
+        return note
+    }
+
+    /// True while a Ready row with this title and place has an answer on its way (its id changes when the mod re-issues it).
+    public func isBusyRow(_ row: NotchReadyRow, state: NotchState?, now: Int64) -> Bool {
+        isBusy(noteId: row.id, state: state, now: now)
+            || sent.contains { pending($0.key, $0.value, state: state, now: now) && $0.value.title == row.title && $0.value.place == row.where }
     }
 
     /// True while the newest result-writing action on this note has no result yet (buttons wait; no double send).
@@ -169,13 +204,14 @@ public struct NotchSession: Sendable {
             }
         }
         lastSent = lastSent.filter { myNonces[$0.value.nonce] != nil }
+        sent = sent.filter { myNonces[$0.key] != nil }
     }
 
     public func inputs(state: NotchState?, now: Int64, hasNotch: Bool, hoverIdle: Bool, glanceKey: Bool, flagOn: Bool) -> NotchInputs {
         let busy = Set((state?.notes ?? []).map(\.id).filter { isBusy(noteId: $0, state: state, now: now) })
         return NotchInputs(state: state, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle, glanceKey: glanceKey,
                            dismissed: dismissed, shownSince: shownSince, pinned: pinned, myNonces: myNonces, flagOn: flagOn,
-                           busy: busy)
+                           busy: busy, sending: sendingNote(state: state, now: now))
     }
 }
 

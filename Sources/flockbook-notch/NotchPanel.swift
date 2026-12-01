@@ -223,7 +223,7 @@ final class NotchController: NSObject {
         // Busy notes (an action sent, no result yet) and the glance's rows ids.
         var busy = Set<String>()
         for n in state?.notes ?? [] where session.isBusy(noteId: n.id, state: state, now: now) { busy.insert(n.id) }
-        for r in state?.glance?.ready ?? [] where session.isBusy(noteId: r.id, state: state, now: now) { busy.insert(r.id) }
+        for r in state?.glance?.ready ?? [] where session.isBusyRow(r, state: state, now: now) { busy.insert(r.id) }
         if model.busy != busy { model.busy = busy }
         let guarded = session.guardedIds(now: now)
         if model.guarded != guarded { model.guarded = guarded }
@@ -478,7 +478,8 @@ final class NotchController: NSObject {
             notchLog("action \(kind) not sent: \(error)")
             return
         }
-        session.record(action)
+        // What was clicked on is kept with the nonce: the mod spends this id and re-issues the request under a new one.
+        session.record(action, note: s.notes.first { $0.id == noteId }, row: s.glance?.ready.first { $0.id == noteId })
         if kind == "open" || kind == "later" { session.dismiss(noteId) }   // fire-and-forget: the note has done its job
         if kind == "type" { model.drafts[noteId] = nil; fieldPin = nil }
         if NotchSession.resultKinds.contains(kind) || kind == "open" || kind == "later" { tapPin = nil }

@@ -205,6 +205,48 @@ import Testing
         #expect(notchDisplay(o.inputs(state: st, now: Self.now, hasNotch: true, hoverIdle: false, glanceKey: false, flagOn: true)) == .note(a, more: 0))
     }
 
+    // Final review I1: the mod spends the clicked id at once, so the next state re-issues the same request under a NEW id
+    // (Open / Later for an approval, full buttons for a finished note). The clicked id is gone from `notes`, so "Sending…"
+    // used to give way to that twin until the result came. It stays until the result or the 30 s "No answer".
+    @Test func sendingSurvivesTheClickedIdBeingReplacedByATwin() {
+        var s = NotchSession()
+        let clicked = NotchModelTests.note("a")
+        let twin = NotchNote(id: "b", kind: .approval, title: clicked.title, where: clicked.where, detail: "ls",
+                             actions: ["open", "later"], choices: [], hint: nil, createdAt: 1)
+        let other = NotchModelTests.note("c", .approval, createdAt: 2)
+        s.record(Self.act("n", "allow", note: "a"), note: clicked)
+        func display(_ results: [String: String], at t: Int64) -> NotchDisplay {
+            let st = NotchModelTests.state(at: t, notes: [twin, other], results: results)
+            return notchDisplay(s.inputs(state: st, now: t, hasNotch: true, hoverIdle: false, glanceKey: false, flagOn: true))
+        }
+        var shown = clicked
+        shown.actions = []   // its id is gone: no Open / Later that the mod would ignore
+        #expect(display([:], at: Self.now + 700) == .sending(shown, more: 1), "the twin does not replace Sending…")
+        #expect(display([:], at: Self.now + NotchTiming.noAnswerAfterMs) == .sending(shown, more: 1))
+        #expect(display(["n": "Sent"], at: Self.now + 700) == .confirmation("Sent"))
+        #expect(display([:], at: Self.now + NotchTiming.noAnswerAfterMs + 1) == .confirmation(NotchTiming.noAnswerText))
+        // a click on a note the app is not showing (no snapshot) keeps the old behaviour: no Sending…
+        var plain = NotchSession()
+        plain.record(Self.act("p", "allow", note: "a"))
+        let st = NotchModelTests.state(notes: [twin])
+        #expect(notchDisplay(plain.inputs(state: st, now: Self.now + 700, hasNotch: true, hoverIdle: false, glanceKey: false, flagOn: true)) == .note(twin, more: 0))
+    }
+
+    // Same for a glance Ready row: Re-enter's row comes back under a new id while the run goes on; it must not show live buttons.
+    @Test func aReadyRowStaysSendingWhenItsIdChanges() {
+        var s = NotchSession()
+        let row = NotchReadyRow(id: "r1", title: "Ship it", where: "app", doneAt: 1)
+        s.record(Self.act("n", "reenter", note: "r1"), row: row)
+        let t = Self.now + 700
+        let moved = NotchReadyRow(id: "r2", title: "Ship it", where: "app", doneAt: 1)
+        let elsewhere = NotchReadyRow(id: "r3", title: "Other", where: "app", doneAt: 1)
+        let st = NotchModelTests.state(at: t)
+        #expect(s.isBusyRow(moved, state: st, now: t))
+        #expect(!s.isBusyRow(elsewhere, state: st, now: t))
+        #expect(!s.isBusyRow(moved, state: NotchModelTests.state(at: t, results: ["n": "Sent"]), now: t))
+        #expect(!s.isBusyRow(moved, state: st, now: Self.now + NotchTiming.noAnswerAfterMs + 1), "never stuck forever")
+    }
+
     // Live 12-01: Open stayed dead while a Copy read ran, though it needs no answer from the mod.
     @Test func openIsAllowedWhileACopyReadIsInFlight() {
         var s = NotchSession()
