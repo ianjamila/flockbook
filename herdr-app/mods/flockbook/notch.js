@@ -330,15 +330,20 @@ function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
     const entry = prev ?? { card: null, path: null, at: now, firstSeen: now, read: false };
     entry.at = now; cards.set(a.address, entry);
     go(key, async (live) => {
-      // The card and the hand-off (the log path the answer buttons need, R15) are read side by side; the row stays
-      // pending until both land (or CARD_MS passes), so a note never swaps from Open/Later to Allow (ruling 5).
-      const [r, h] = await Promise.all([deps.card(a.address), Promise.resolve().then(() => deps.readHandoff(a.address)).catch(() => ({ problem: "read" }))]);
+      // The card is read first; only an approval or a question uses the log path its answer buttons need (R15), so only
+      // then is the hand-off read. The row stays pending until both land (or CARD_MS passes), so a note never swaps from
+      // Open/Later to Allow (ruling 5). `live()` is checked after each await.
+      const r = await deps.card(a.address);
       if (!live()) return;
       if (r?.error) { entry.read = true; return; }   // a failed read keeps the last good card (and its id)
       const line = (r?.lines ?? []).find((l) => l.type === "card");
       const card = line?.kind ? line : null;
       let path = null;
-      if (card?.kind === "approval" || card?.kind === "question") path = h?.problem ? entry.path : (h?.seen?.path ?? null);   // a hand-off problem keeps the fresh card and the last known path
+      if (card?.kind === "approval" || card?.kind === "question") {
+        const h = await Promise.resolve().then(() => deps.readHandoff(a.address)).catch(() => ({ problem: "read" }));
+        if (!live()) return;
+        path = h?.problem ? entry.path : (h?.seen?.path ?? null);   // a hand-off problem keeps the fresh card and the last known path
+      }
       entry.card = card; entry.path = path; entry.read = true;
     });
   }

@@ -1683,11 +1683,29 @@ test("a_card_read_landing_between_ticks_publishes_the_note_without_waiting_for_t
   assert.equal(stateWrites(w).at(-1).at, T0 + 200);
 });
 
-test("card_and_hand_off_are_read_in_parallel", async () => {
-  const { w, a } = heldScene();
+// Catches: reading the hand-off beside every card, so each needing tab of every kind paid a second helper call per 3 s
+// for a log path only an approval or a question uses; and a hand-off read that started before the card said which kind.
+test("the_hand_off_is_read_only_after_the_card_lands_and_only_for_approval_or_question", async () => {
+  const { w, a, release } = heldScene();
   await fire(a, w, 0);
   assert.equal(calls(w, "card").length, 1, "the card read started");
-  assert.equal(calls(w, "handoff").length, 1, "and the hand-off read started in the same firing, while the card is still out");
+  assert.equal(calls(w, "handoff").length, 0, "the hand-off read waits for the card, which is still out");
+  w.now = T0 + 200; await release();
+  assert.equal(calls(w, "handoff").length, 1, "the card landed as an approval: now the hand-off is read");
+  assert.equal(w.log.findIndex((l) => l[1] === "card") < w.log.findIndex((l) => l[1] === "handoff"), true, "in that order");
+  assert.deepEqual(approvalStates(w)[0].notes[0].actions, ["allow", "deny", "open", "later"], "and the approval still gets its path (Allow offered)");
+  for (const [name, cards] of [["another kind", { t1: C.unknownKind }], ["no card", {}]]) {
+    const w2 = world(); w2.agents = [A1]; w2.needs = ["t1"]; w2.cards = cards;
+    const b = copy(w2, "A");
+    await fire(b, w2, 0); await fire(b, w2, 3500);
+    assert.equal(calls(w2, "card").length >= 1, true, `${name}: the card was read`);
+    assert.equal(calls(w2, "handoff").length, 0, `${name}: the hand-off is never read`);
+  }
+  const w3 = world(); w3.agents = [A1]; w3.needs = ["t1"]; w3.cards = { t1: C.singleQuestion };
+  const q = copy(w3, "A");
+  await fire(q, w3, 0); await fire(q, w3, 500);
+  assert.equal(calls(w3, "handoff").length >= 1, true, "a question card reads its hand-off too");
+  assert.deepEqual(notesOf(w3)[0].actions.slice(-2), ["open", "later"]);
 });
 
 test("a_hand_off_read_problem_keeps_the_fresh_card", async () => {
@@ -1791,6 +1809,7 @@ test("publish_now_writes_nothing_after_the_claim_moved_or_the_switch_went_off", 
   let { w, a, release } = heldScene();
   const b = copy(w, "B");
   await fire(a, w, 0);
+  w.handHold = undefined;   // the hand-off read follows the card, so A never reached it: B's own read must not take A's hold
   await fire(b, w, 6000);
   const aWrites = stateWrites(w, "A").length, all = stateWrites(w).length;
   w.now = T0 + 6100; await release();
