@@ -735,10 +735,11 @@ test("a first card read held under 3 s: no note yet, still counted and listed; a
   const a = copy(w, "A");
   await fire(a, w, 0);
   let s = lastState(w);
-  assert.deepEqual([s.notes.length, s.counts.needs, s.glance.needs.length], [0, 2, 2]);
+  assert.deepEqual(s.notes.map((n) => [n.kind, n.title]), [["approval", "Needs you · Fix the login"]], "the local read landed within the firing: approval directly, the held remote tab has no note yet");
+  assert.deepEqual([s.counts.needs, s.glance.needs.length], [2, 2], "the held row is still counted and listed");
   await fire(a, w, 1000);
   s = lastState(w);
-  assert.deepEqual(s.notes.map((n) => [n.kind, n.title]), [["approval", "Needs you · Fix the login"]], "the local read landed: approval directly");
+  assert.deepEqual(s.notes.map((n) => [n.kind, n.title]), [["approval", "Needs you · Fix the login"]]);
   assert.equal(s.counts.needs, 2);
   await fire(a, w, 2900);
   assert.equal(lastState(w).notes.length, 1, "the remote one is still held at 2.9 s");
@@ -1605,4 +1606,84 @@ test("glance: Ready to continue lists the newest finished tab first", () => {
   build(input({ ready: [old] }), mem, {}, T0);
   const { state } = build(input({ ready: [old, fresh] }), mem, {}, T0 + 60_000);
   assert.deepEqual(state.glance.ready.map((r) => r.title), ["fresh", "old"]);
+});
+
+// ---- Task 2 (notch polish): the note shows as soon as its card is read ----
+// A needing tab whose card and hand-off reads are held; `release` lets both land at once.
+function heldScene(card = C.approval) {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: card };
+  const cardHold = deferred(), handHold = deferred();
+  w.holds.t1 = [cardHold]; w.handHold = [handHold];
+  const release = async () => { cardHold.go(); handHold.go(); await lag(); await lag(); await lag(); };
+  return { w, a: copy(w, "A"), release };
+}
+const approvalStates = (w) => everyState(w).filter((s) => s.notes.length);
+
+test("a_card_read_landing_between_ticks_publishes_the_note_without_waiting_for_the_next_tick", async () => {
+  const { w, a, release } = heldScene();
+  await fire(a, w, 0);
+  assert.equal(approvalStates(w).length, 0, "no note while the reads are out (ruling 5)");
+  w.now = T0 + 200; await release();
+  const s = approvalStates(w);
+  assert.equal(s.length, 1, "a state with the note was written at 200 ms, before the 500 ms tick");
+  assert.equal(s[0].notes[0].kind, "approval");
+  assert.deepEqual(s[0].notes[0].actions, ["allow", "deny", "open", "later"]);
+  assert.equal(stateWrites(w).at(-1).at, T0 + 200);
+});
+
+test("card_and_hand_off_are_read_in_parallel", async () => {
+  const { w, a } = heldScene();
+  await fire(a, w, 0);
+  assert.equal(calls(w, "card").length, 1, "the card read started");
+  assert.equal(calls(w, "handoff").length, 1, "and the hand-off read started in the same firing, while the card is still out");
+});
+
+test("a_hand_off_read_problem_keeps_the_fresh_card", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  w.hand = { t1: { prompt: null, file: null, seen: { agent: null, path: null }, problem: "busy" } };
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 500);
+  const n = notesOf(w);
+  assert.equal(n.length, 1, "the fresh card is not discarded");
+  assert.equal(n[0].kind, "approval");
+  assert.deepEqual(n[0].actions, ["open", "later"], "no path was ever known: Open and Later only");
+  // once a path is known, a later problem keeps the card and that path
+  w.hand = undefined;
+  await fire(a, w, 3000); await fire(a, w, 3500);
+  assert.deepEqual(notesOf(w)[0].actions, ["allow", "deny", "open", "later"]);
+  w.hand = { t1: { prompt: null, file: null, seen: { agent: null, path: null }, problem: "busy" } };
+  await fire(a, w, 6000); await fire(a, w, 6500);
+  assert.deepEqual(notesOf(w)[0].actions, ["allow", "deny", "open", "later"], "the last known path is kept");
+});
+
+test("publish_now_never_consumes_an_action", async () => {
+  const { w, a, cx, note } = await scene();
+  const A2 = { address: "t2", status: "blocked", title: "Second", space_name: "app", tab: "tb2" };
+  w.agents = [A1, A2]; w.needs = ["t1", "t2"]; w.cards.t2 = { ...C.approval, request: "r-2" };
+  const cardHold = deferred(); w.holds.t2 = [cardHold];
+  await fireWith(a, w, 2000, cx);   // starts t2's reads; nothing in the inbox yet
+  const c = clickOn(w, note, "allow"); post(w, c);
+  const reads = () => w.log.filter((l) => l[0] === "A" && l[1] === "read" && l[2] === INBOX).length;
+  const before = reads();
+  w.now = T0 + 2200; cardHold.go(); await lag(); await lag(); await lag();
+  assert.ok(lastState(w).notes.some((n) => n.title.includes("Second")), "the read landing published");
+  assert.equal(reads(), before, "the publish-only step never reads the inbox");
+  assert.equal(calls(w, "approve").length, 0, "the click is still unhandled");
+  await fireWith(a, w, 2500, cx);
+  assert.deepEqual(calls(w, "approve").map((l) => l.slice(2)), [["t1", "toolu_01AB", true]], "the next full firing handles it");
+});
+
+test("a_read_landing_between_ticks_publishes_once_with_a_stable_id", async () => {
+  const { w, a, release } = heldScene();
+  await fire(a, w, 0);
+  w.now = T0 + 200; await release();
+  const early = approvalStates(w).length;
+  await fire(a, w, 500); await fire(a, w, 1000);
+  assert.equal(approvalStates(w).length, early, "an unchanged state is not rewritten by the ticks");
+  await fire(a, w, 3500);   // the periodic refresh
+  const s = approvalStates(w);
+  assert.ok(s.length >= 2);
+  assert.equal(new Set(s.map((x) => x.notes[0].id)).size, 1, "one id across the early publish and the ticks");
+  for (const x of s) assert.deepEqual(x.notes[0].actions, ["allow", "deny", "open", "later"], "never an Open/Later state in between");
+  assert.equal(s.filter((x) => x.at === T0 + 200).length, 1, "published once at the landing");
 });

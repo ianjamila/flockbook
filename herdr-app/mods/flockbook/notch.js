@@ -1,7 +1,7 @@
 // The notch's writer side (design 2026-11-29-flockbook-notch, R1-R28): what the "Needs you" / "Finished" notes and the
 // glance say, built as the state.json the native notch app reads (v1; the contract is in the plan's Task 2 notes).
 // This file holds the writer's memory (note ids and what they are bound to: never in shared(), R2), the pure state
-// builder, and the writer's 1 s timer (one writer by a short shared claim, the fail-closed folder check, the live
+// builder, and the writer's 0.5 s timer (one writer by a short shared claim, the fail-closed folder check, the live
 // state.json, the front-tab record), and the action runner: what the notch app's clicks (notch/actions.json) are allowed to
 // do. One observed click authorises at most one action, on the exact request shown (R1-R5, R15, R19).
 import { randomBytes } from "crypto";
@@ -185,12 +185,12 @@ export function buildState(input, mem, done, now) {
 const agentOf = (n, mem) => mem.ids.get(n.id).address;
 
 // ---------------------------------------------------------------------------------------------------------------
-// The writer's 1 s timer (R3, R8-R11, R18-R22). One copy of the mod writes state.json: the one holding a short shared
+// The writer's 0.5 s timer (R3, R8-R11, R18-R22). One copy of the mod writes state.json: the one holding a short shared
 // claim. Slow work (a remote card read) runs in the background and never blocks the handler, so the claim, the master
 // switch and the publication always go on. Every side effect goes through `deps`, so tests can pause and fake them.
 export const KEY_NOTCH_BUSY = "flockbook.notch.busy";    // shared: { at, token } of the writer, renewed every 2 s
 export const KEY_NOTCH_FRONT = "flockbook.notch.front";  // shared: { address, at }: the tab in front, valid 2 s
-export const NOTCH_MS = 1000;
+export const NOTCH_MS = 500;      // the timer's tick; a read that lands between ticks also publishes at once (publishNow)
 export const RENEW_MS = 2000;      // the claim is renewed this often (the only periodic shared write, R21)
 export const CLAIM_MS = 6000;      // and expires this long after its last renewal
 export const REFRESH_MS = 3000;    // state.json is rewritten at least this often, so a standing note stays live (R8)
@@ -207,12 +207,12 @@ export const stateFile = (deps) => `${notchDir(deps)}/state.json`;
 export function newWriterState() {
   // `epoch` counts the claim's changes of hands (taken, lost): an answer that began in an older one is stale.
   return { token: newToken(), epoch: 0, mem: null, user: null, folder: null, cards: new Map(), hand: new Map(), inflight: new Set(),
-    expected: undefined, lastKey: null, lastWriteAt: 0, wroteNotes: false, writing: false };
+    expected: undefined, lastKey: null, lastWriteAt: 0, wroteNotes: false, writing: false, on: false };
 }
 // Forgets everything that belongs to one tenure of the claim: the next one draws a new generation (R2, R20).
 function dropMemory(st) {
   st.mem = null; st.cards = new Map(); st.hand = new Map();
-  st.expected = undefined; st.lastKey = null; st.lastWriteAt = 0; st.wroteNotes = false;
+  st.expected = undefined; st.lastKey = null; st.lastWriteAt = 0; st.wroteNotes = false; st.on = false;
 }
 // This copy's claim is the standing one and has not run out.
 export function mine(deps) {
@@ -256,12 +256,12 @@ const holding = (e, now) => Boolean(e) && !e.read && now - e.firstSeen < CARD_MS
 
 // Reads for one address run in the background, one in flight each; what comes back touches the cache only while this
 // copy still holds the claim and the cache is the one the read started for (R3, R18).
-function startReads(st, deps, now, needs, fin) {
+function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
   const cards = st.cards, hand = st.hand;
   const live = () => st.cards === cards && mine(deps);
   const go = (key, body) => {
     st.inflight.add(key);
-    (async () => { try { await body(); } catch { /* the entry keeps what it had */ } finally { st.inflight.delete(key); } })();
+    (async () => { try { await body(); if (live()) onLanded(); } catch { /* the entry keeps what it had */ } finally { st.inflight.delete(key); } })();
   };
   for (const a of needs) {
     const key = `card:${a.address}`, prev = cards.get(a.address);
@@ -269,18 +269,15 @@ function startReads(st, deps, now, needs, fin) {
     const entry = prev ?? { card: null, path: null, at: now, firstSeen: now, read: false };
     entry.at = now; cards.set(a.address, entry);
     go(key, async () => {
-      const r = await deps.card(a.address);
+      // The card and the hand-off (the log path the answer buttons need, R15) are read side by side; the row stays
+      // pending until both land (or CARD_MS passes), so a note never swaps from Open/Later to Allow (ruling 5).
+      const [r, h] = await Promise.all([deps.card(a.address), Promise.resolve().then(() => deps.readHandoff(a.address)).catch(() => ({ problem: "read" }))]);
       if (!live()) return;
       if (r?.error) { entry.read = true; return; }   // a failed read keeps the last good card (and its id)
       const line = (r?.lines ?? []).find((l) => l.type === "card");
       const card = line?.kind ? line : null;
       let path = null;
-      if (card?.kind === "approval" || card?.kind === "question") {
-        const h = await deps.readHandoff(a.address);
-        if (!live()) return;
-        if (h?.problem) { entry.read = true; return; }
-        path = h?.seen?.path ?? null;
-      }
+      if (card?.kind === "approval" || card?.kind === "question") path = h?.problem ? entry.path : (h?.seen?.path ?? null);   // a hand-off problem keeps the fresh card and the last known path
       entry.card = card; entry.path = path; entry.read = true;
     });
   }
@@ -357,6 +354,36 @@ function folderProblem(deps, status) {
   if ((deps.shared(KEY_NOTCH_PROBLEM) ?? null) !== want) deps.setShared(KEY_NOTCH_PROBLEM, want);
 }
 
+// Gather, build and (when it changed, or when due) publish one state. `refresh` also publishes an unchanged state once the
+// last write is REFRESH_MS old (the timer's job; a read landing between ticks publishes only a changed state).
+async function buildAndPublish(st, deps, now, mem, ok, all, need, fin, refresh) {
+  const input = gather(st, deps, now, all, need, fin);
+  const prevDone = deps.shared(KEY_NOTCH_DONE) ?? {};
+  const { state, done } = buildState(input, mem, prevDone, now);
+  if (done !== prevDone) deps.setShared(KEY_NOTCH_DONE, done);
+  const key = JSON.stringify({ ...state, at: 0 });
+  if (key !== st.lastKey || (refresh && now - st.lastWriteAt >= REFRESH_MS)) {
+    if (await publish(st, deps, state, ok, key)) st.wroteNotes = true;
+  }
+}
+
+// The publish-only step (R3, R8): a background read just landed, so the state is built again and written now instead
+// of at the next tick. It is gated by the same claim, memory and folder checks as a firing and by the last firing
+// having seen the master switch on; it takes or changes no claim and no epoch, reads and runs no action (a read
+// callback has no valid `cx`, and a full firing here could consume a reenter or copy action), and shares publish()'s
+// one-write-at-a-time guard (a write already running makes this a no-op: the next tick publishes). Time comes from
+// deps.now(). True when a state was written.
+export async function publishNow(deps = defaultDeps) {
+  try {
+    const st = deps.state, mem = st.mem;
+    if (!mem || !st.on || deps.platform() !== "macos" || st.folder?.status !== "private" || !mine(deps)) return false;
+    const ok = () => mine(deps) && st.mem === mem && st.folder?.status === "private" && st.on;
+    const before = st.lastWriteAt;
+    await buildAndPublish(st, deps, deps.now(), mem, ok, deps.agents(), deps.needing(), deps.finished(), false);
+    return st.lastWriteAt !== before;
+  } catch { return false; }   // the next tick publishes
+}
+
 // The timer's handler. Order matters and nothing slow is awaited: (1) macOS only; (2) the master switch; (3) take or
 // renew the claim; (4) off: one final state; (5) the folder; (6) background reads; (7) build and publish; (8) actions.
 export async function notchTimer(cx, now = Date.now(), deps = defaultDeps) {
@@ -366,6 +393,7 @@ async function firing(cx, now, deps) {
   const st = deps.state;
   if (deps.platform() !== "macos") return;
   const on = await deps.readFlag();
+  if (!on) st.on = false;   // a read landing between ticks may publish only while the last firing saw the master switch on
   // (3) The standing claim is mine: renewed every 2 s, same generation. Free or run out: taken, new generation. Else not mine.
   const claim = deps.shared(KEY_NOTCH_BUSY);
   if (claim?.token === st.token) {
@@ -394,17 +422,11 @@ async function firing(cx, now, deps) {
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
   for (const k of [...st.cards.keys()]) if (!needSet.has(k)) st.cards.delete(k);
   for (const k of [...st.hand.keys()]) if (!finSet.has(k)) st.hand.delete(k);
-  startReads(st, deps, now, need, fin);
-  const input = gather(st, deps, now, all, need, fin);
+  st.on = true;
+  startReads(st, deps, now, need, fin, () => { void publishNow(deps); });
   // (7)
   if (!ok()) return;
-  const prevDone = deps.shared(KEY_NOTCH_DONE) ?? {};
-  const { state, done } = buildState(input, mem, prevDone, now);
-  if (done !== prevDone) deps.setShared(KEY_NOTCH_DONE, done);
-  const key = JSON.stringify({ ...state, at: 0 });
-  if (key !== st.lastKey || now - st.lastWriteAt >= REFRESH_MS) {
-    if (await publish(st, deps, state, ok, key)) st.wroteNotes = true;
-  }
+  await buildAndPublish(st, deps, now, mem, ok, all, need, fin, true);
   // (8)
   if (ok()) void startActions(cx, mem, now, deps);
 }

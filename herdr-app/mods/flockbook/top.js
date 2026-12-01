@@ -113,7 +113,7 @@ export function startTop(cx, owner) {
     }
   });
   cx?.spawn?.(async (cx) => { await loadSidebar(); cx.notify(); });
-  // The notch (notch.js): every second this window's front tab is noted (only while it is the active window), and the
+  // The notch (notch.js): every tick (0.5 s) this window's front tab is noted (only while it is the active window), and the
   // writer tick runs as its own task so nothing slow can hold the next firing (the claim, the master switch, publication).
   cx?.timer?.every(NOTCH_MS, (cx) => { noteFront(Date.now()); cx.spawn(async (cx) => { await notchTimer(cx); }); });
   // The settings file, read again each minute (someone may edit it), and the update check (pollUpdate
