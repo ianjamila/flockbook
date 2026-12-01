@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT, KEY_NOTCH_SEEN, REQUEST_CHANGED, guarded, runAction, startActions, publishNow } from "../mods/flockbook/notch.js";
-import { answersFor, UNTYPEABLE, HELPER_NOT_SENT, STOPPED_ANSWER } from "../mods/flockbook/cards.js";
+import { answersFor, UNTYPEABLE, HELPER_NOT_SENT, STOPPED_ANSWER, REVIEW_OWN } from "../mods/flockbook/cards.js";
 import { CHANGED, COPY_FAILED } from "../mods/flockbook/reenter-run.js";
 import { reenterRuns, reentering } from "../mods/flockbook/state.js";
 import { KEY_NOTCH_FLAG, KEY_NOTCH_PROBLEM, readNotchFlag } from "../mods/flockbook/alerts.js";
@@ -162,7 +162,7 @@ test("card kinds map as R6", () => {
   const f = (card) => noteFor(card, "/log/a.jsonl");
   assert.deepEqual(f(C.approval), { kind: "approval", actions: ["allow", "deny", "open", "later"], choices: [], choiceDetails: [], hint: null });
   assert.deepEqual(f(C.singleQuestion), { kind: "question", actions: ["choose", "type", "open", "later"], choices: ["Red", "Blue"], choiceDetails: ["warm", "cool"], hint: null });
-  for (const [card, kind] of [[C.multiSelect, "question"], [C.twoQuestions, "question"], [C.unreadQuestion, "question"], [C.blockedQuestion, "question"], [C.unknownKind, "other"]]) {
+  for (const [card, kind] of [[C.unreadQuestion, "question"], [C.blockedQuestion, "question"], [C.unknownKind, "other"]]) {
     assert.deepEqual(f(card), { kind, actions: ["open", "later"], choices: [], choiceDetails: [], hint: "Answer this one in Herdr" }, card.request);
   }
   // an answered card leaves no note at all
@@ -1115,7 +1115,7 @@ test("choose out of range, or without a number, is ignored", async () => {
 });
 
 test("choose on an Open-only card is ignored", async () => {
-  for (const card of [C.multiSelect, C.twoQuestions, C.unreadQuestion, C.blockedQuestion]) {
+  for (const card of [C.unreadQuestion, C.blockedQuestion]) {
     const { w, a, cx, note } = await scene(card);
     assert.deepEqual(note.actions, ["open", "later"]);
     post(w, clickOn(w, note, "choose", { choice: 0 }), clickOn(w, note, "type", { text: "hello" }));
@@ -2096,4 +2096,189 @@ test("ready_row_lists_only_open_while_a_reenter_runs", () => {
     assert.deepEqual(state.glance.ready[0].actions, ["open"]);
     assert.deepEqual(mem.ids.get(state.glance.ready[0].id).actions, ["open"], "the row and the bound click agree");
   } finally { reenterRuns.clear(); }
+});
+
+// ---- #9: multi-select and several-question cards are answered from the notch with one `answer` action ----
+const withQs = (card, fn, extra = {}) => ({ ...card, question: { ...card.question, ...extra, questions: fn(card.question.questions) } });
+const textOf = (card, i, text) => withQs(card, (qs) => qs.map((q, k) => (k === i ? { ...q, text } : q)));
+const labelOf = (card, i, label) => withQs(card, (qs) => qs.map((q, k) => (k === i ? { ...q, options: [...q.options, { label }] } : q)));
+const answerNote = (card) => noteFor(card, "/log/a.jsonl");
+const ANSWER_ACTIONS = ["answer", "open", "later"];
+
+test("multi_select_card_offers_answer_with_questions", () => {
+  assert.deepEqual(answerNote(C.multiSelect), { kind: "question", actions: ANSWER_ACTIONS, choices: [], choiceDetails: [], hint: null,
+    questions: [{ text: "Pick colors?", multi: true, choices: ["Red", "Blue"], choiceDetails: ["warm", "cool"] }] });
+  const note = build(input({ needs: [needRow("t1", C.multiSelect)] }), mem0()).state.notes[0];
+  assert.deepEqual(note.questions, answerNote(C.multiSelect).questions);
+  assert.equal(note.detail, "Pick colors?", "old apps (no questions field) still show the first question");
+  assert.deepEqual([note.actions, note.choices], [ANSWER_ACTIONS, []]);
+});
+
+test("two_question_card_offers_answer", () => {
+  const n = answerNote(C.twoQuestions);
+  assert.deepEqual([n.actions, n.choices, n.hint], [ANSWER_ACTIONS, [], null]);
+  assert.deepEqual(n.questions.map((q) => [q.text, q.multi]), [["Pick a color?", false], ["Pick a size?", false]]);
+  const note = build(input({ needs: [needRow("t1", C.twoQuestions)] }), mem0()).state.notes[0];
+  assert.equal(note.detail, "Pick a color?");
+  const five = withQs(C.twoQuestions, (qs) => [...qs, ...qs, ...qs]);   // 6 questions: more than the card shows
+  assert.deepEqual([answerNote(five).actions, answerNote(five).hint], [["open", "later"], "Answer this one in Herdr"]);
+  assert.deepEqual(noteFor(C.twoQuestions, null).actions, ["open", "later"], "no log path: nothing may be sent");
+});
+
+test("unread_card_stays_answer_in_herdr", () => {
+  for (const card of [{ ...C.twoQuestions, unread: 1 }, { ...C.multiSelect, unread: 2 }, { ...C.twoQuestions, blocked: "option" }]) {
+    assert.deepEqual(answerNote(card), { kind: "question", actions: ["open", "later"], choices: [], choiceDetails: [], hint: "Answer this one in Herdr" });
+  }
+});
+
+test("cut_question_text_on_any_page_says_answer_in_terminal", () => {
+  assert.ok(answerNote(textOf(C.twoQuestions, 1, "q".repeat(2000))).actions.includes("answer"));
+  for (const card of [textOf(C.twoQuestions, 1, "q".repeat(2001)), labelOf(C.twoQuestions, 1, "l".repeat(81)), labelOf(C.multiSelect, 0, "l".repeat(81))]) {
+    assert.deepEqual(answerNote(card), { kind: "question", actions: ["open", "later"], choices: [], choiceDetails: [], hint: "Read it in the terminal" });
+  }
+  assert.ok(answerNote(labelOf(C.twoQuestions, 1, "l".repeat(80))).actions.includes("answer"));
+  assert.equal(answerNote(labelOf(C.twoQuestions, 1, "")).hint, "Answer this one in Herdr", "an empty label on any page");
+});
+
+test("single_question_single_select_note_is_unchanged", () => {
+  assert.deepEqual(answerNote(C.singleQuestion), { kind: "question", actions: ["choose", "type", "open", "later"], choices: ["Red", "Blue"], choiceDetails: ["warm", "cool"], hint: null });
+  const note = build(input({ needs: [needRow("t1", C.singleQuestion)] }), mem0()).state.notes[0];
+  assert.equal("questions" in note, false, "no questions field on a note the app draws as today");
+});
+
+// A Claude card asked through its tool (not a screen id) with two questions: the review screen rule applies (cards.js reviewBlocked).
+const hooked = withQs(C.twoQuestions, (qs) => [{ ...qs[0], multi: true }, qs[1]], { toolUseId: "toolu_RV" });
+const answerScene = (card = C.twoQuestions) => scene(card);
+const answers = (w) => calls(w, "answer").map((l) => l.slice(2));
+const ANS = { picks: [[1], [0]], texts: ["", ""] };
+
+test("answer_sends_answersFor_of_every_question", async () => {
+  const { w, a, cx, note } = await answerScene(C.twoQuestions);
+  const c = clickOn(w, note, "answer", { picks: [[1], []], texts: ["", "XL, wide"] }); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  const want = answersFor(C.twoQuestions.question, new Map([[0, new Set([1])], [1, new Set()]]), new Map([[1, "XL, wide"]]));
+  assert.deepEqual(answers(w), [["t1", "screen-3", want]]);
+  assert.deepEqual(want, [{ picks: [1] }, { picks: [], other: "XL, wide" }]);
+  assert.equal(resultOf(w, c.nonce), "Sent");
+  // a pick AND own text on one question both go out, as on the Herdr card (ruling W)
+  const s2 = await answerScene(C.twoQuestions);
+  post(s2.w, clickOn(s2.w, s2.note, "answer", { picks: [[0], [1]], texts: ["green", ""] }));
+  await fireWith(s2.a, s2.w, 2000, s2.cx);
+  assert.deepEqual(answers(s2.w)[0][2], [{ picks: [0], other: "green" }, { picks: [1] }]);
+  // multi-select: picks go out ascending, as many as were chosen
+  const s3 = await answerScene(C.multiSelect);
+  post(s3.w, clickOn(s3.w, s3.note, "answer", { picks: [[0, 1]], texts: [""] }));
+  await fireWith(s3.a, s3.w, 2000, s3.cx);
+  assert.deepEqual(answers(s3.w)[0][2], [{ picks: [0, 1] }]);
+});
+
+test("answer_refuses_an_unanswered_question", async () => {
+  const { w, a, cx, note } = await answerScene(C.twoQuestions);
+  const c1 = clickOn(w, note, "answer", { picks: [[1], []], texts: ["", "  "] });
+  const c2 = clickOn(w, note, "answer", { picks: [[], []], texts: ["", ""] });
+  post(w, c1);
+  await fireWith(a, w, 2000, cx);
+  post(w, c2);   // one at a time: a note answers one click at a time
+  await fireWith(a, w, 2500, cx);
+  assert.equal(answers(w).length, 0);
+  assert.equal(a.state.mem.results.get(c1.nonce).text, "Not sent: answer every question");
+  assert.equal(a.state.mem.results.get(c2.nonce).text, "Not sent: answer every question");
+  assert.equal(a.state.mem.ids.has(note.id), true, "the id is kept: a complete answer can still go");
+  post(w, clickOn(w, note, "answer", ANS));
+  await fireWith(a, w, 3000, cx);
+  assert.equal(answers(w).length, 1);
+});
+
+test("answer_refuses_out_of_range_or_two_picks_on_a_single_select", async () => {
+  const { w, a, cx, note } = await answerScene(C.twoQuestions);
+  const bad = [
+    { picks: [[2], [0]], texts: ["", ""] }, { picks: [[-1], [0]], texts: ["", ""] }, { picks: [[0, 1], [0]], texts: ["", ""] },
+    { picks: [[0], [0]], texts: [""] }, { picks: [[0]], texts: ["", ""] }, { picks: [[0], [0]], texts: ["", 3] },
+    { picks: [["1"], [0]], texts: ["", ""] }, { picks: [[0], [0]] }, { texts: ["a", "b"] }, { picks: [[0], [0]], texts: ["", ""], choice: 0, kind: "answer" },
+  ];
+  const cs = bad.map((b) => clickOn(w, note, "answer", b));
+  cs.pop(); post(w, ...cs, clickOn(w, note, "answer", { picks: [[0], [0, 0]], texts: ["", ""] }));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(answers(w).length, 0);
+  assert.equal(a.state.mem.ids.has(note.id), true);
+  // multi-select may hold several picks
+  const s = await answerScene(C.multiSelect);
+  post(s.w, clickOn(s.w, s.note, "answer", { picks: [[0, 5]], texts: [""] }));
+  await fireWith(s.a, s.w, 2000, s.cx);
+  assert.equal(answers(s.w).length, 0, "out of range on a multi-select");
+});
+
+test("answer_refuses_when_the_questions_changed", async () => {
+  for (const changed of [labelOf(C.twoQuestions, 1, "Huge"), textOf(C.twoQuestions, 0, "Pick another color?"),
+    withQs(C.twoQuestions, (qs) => [{ ...qs[0], multi: true }, qs[1]]), withQs(C.twoQuestions, (qs) => [qs[1], qs[0]])]) {
+    const { w, a, cx, note } = await answerScene(C.twoQuestions);
+    w.cards.t1 = changed;   // same request id, a different question set
+    const c = clickOn(w, note, "answer", ANS); post(w, c);
+    await fireWith(a, w, 2000, cx);
+    assert.equal(answers(w).length, 0);
+    assert.equal(a.state.mem.results.get(c.nonce).text, REQUEST_CHANGED);
+    assert.equal(a.state.mem.spent.size, 0);
+  }
+  // and a new request id is refused as for every other kind
+  const { w, a, cx, note } = await answerScene(C.twoQuestions);
+  w.cards.t1 = { ...C.twoQuestions, request: "screen-9" };
+  const c = clickOn(w, note, "answer", ANS); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.deepEqual([answers(w).length, a.state.mem.results.get(c.nonce).text], [0, REQUEST_CHANGED]);
+});
+
+test("answer_refuses_review_blocked_own_text", async () => {
+  assert.ok(answerNote(hooked).actions.includes("answer"));
+  const { w, a, cx, note } = await answerScene(hooked);
+  const c = clickOn(w, note, "answer", { picks: [[], [0]], texts: ["blue, red", ""] }); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(answers(w).length, 0);
+  assert.equal(a.state.mem.results.get(c.nonce).text, REVIEW_OWN);
+  assert.equal(a.state.mem.ids.has(note.id), true);
+  // a character Herdr cannot type is refused too, the id kept
+  const c2 = clickOn(w, note, "answer", { picks: [[0], []], texts: ["", "é"] }); post(w, c2);
+  await fireWith(a, w, 3000, cx);
+  assert.equal(a.state.mem.results.get(c2.nonce).text, UNTYPEABLE("é"));
+  // a reworded answer goes
+  post(w, clickOn(w, note, "answer", { picks: [[0], []], texts: ["", "wide"] }));
+  await fireWith(a, w, 4000, cx);
+  assert.deepEqual(answers(w)[0][2], [{ picks: [0] }, { picks: [], other: "wide" }]);
+});
+
+test("answer_refuses_an_over_long_text_without_cutting", async () => {
+  const { w, a, cx, note } = await answerScene(C.twoQuestions);
+  const long = "w".repeat(2001);
+  const c = clickOn(w, note, "answer", { picks: [[0], []], texts: ["", long] }); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(answers(w).length, 0, "never a cut answer");
+  assert.match(a.state.mem.results.get(c.nonce).text, /^Not sent: .*2000/);
+  assert.equal(a.state.mem.ids.has(note.id), true);
+  post(w, clickOn(w, note, "answer", { picks: [[0], []], texts: ["", "w".repeat(2000)] }));
+  await fireWith(a, w, 3000, cx);
+  assert.equal(answers(w)[0][2][1].other.length, 2000);
+});
+
+test("answered_multi_question_note_is_reissued_without_answer", async () => {
+  const { w, a, cx, note } = await answerScene(C.twoQuestions);
+  post(w, clickOn(w, note, "answer", ANS));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(answers(w).length, 1);
+  await fireWith(a, w, 3000, cx);
+  const again = lastState(w).notes[0];
+  assert.ok(again && again.id !== note.id);
+  assert.deepEqual([again.actions, again.hint], [["open", "later"], null]);
+  assert.equal("questions" in again, false);
+  const c2 = clickOn(w, again, "answer", ANS); post(w, c2);
+  await fireWith(a, w, 4000, cx);
+  assert.equal(answers(w).length, 1, "one answer in all");
+  assert.equal(a.state.mem.results.has(c2.nonce), false, "the click is ignored: the note does not offer it");
+});
+
+test("the same request with another question set gets a new id", () => {
+  const mem = mem0();
+  const a = build(input({ needs: [needRow("t1", C.twoQuestions)] }), mem).state.notes[0];
+  const b = build(input({ needs: [needRow("t1", labelOf(C.twoQuestions, 1, "Huge"))] }), mem, {}, T0 + 3000).state.notes[0];
+  assert.notEqual(b.id, a.id);
+  const c = build(input({ needs: [needRow("t1", labelOf(C.twoQuestions, 1, "Huge"))] }), mem, {}, T0 + 6000).state.notes[0];
+  assert.equal(c.id, b.id, "unchanged questions keep the id");
 });

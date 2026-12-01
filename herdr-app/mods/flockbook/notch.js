@@ -37,6 +37,7 @@ const DETAIL_MAX = 2000;
 // An option label longer than this is not offered as a choice: the note draws the label on the note's width and clips the rest.
 export const LABEL_MAX = 80;
 const OPEN_LATER = ["open", "later"];
+const MAX_QUESTIONS = 4;   // what the Herdr card shows (cards.js MAX_QUESTIONS)
 
 // 16 random bytes, base64url (R2, R28).
 export const newToken = () => randomBytes(16).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -63,10 +64,17 @@ export function noteFor(card, path) {
     return { kind, actions: ["allow", "deny", "open", "later"], choices: [], choiceDetails: [], hint: null };
   }
   const qs = card.question?.questions ?? [];
-  const labels = (qs[0]?.options ?? []).map((o) => String(o?.label ?? ""));
-  if (detailCut(card) || labels.some((l) => l.length > LABEL_MAX)) return plain(HINT_TERMINAL);   // the shown question text was cut, or a choice label too long to show whole: never a key into what the user could not read (R16)
-  if (!path || !card.request || qs.length !== 1 || qs[0].multi || card.unread > 0 || card.blocked) return plain(HINT_HERDR);
-  if (labels.some((l) => l === "")) return plain(HINT_HERDR);   // an empty label would shift the shown index against the option sent
+  const labelsOf = (q) => (q?.options ?? []).map((o) => String(o?.label ?? ""));
+  const labels = labelsOf(qs[0]);
+  // A question text that would be cut, or a choice label too long to show whole, on ANY page: never a key into what the user could not read (R16).
+  if (qs.some((q) => String(q?.text ?? "").length > DETAIL_MAX) || detailCut(card) || qs.some((q) => labelsOf(q).some((l) => l.length > LABEL_MAX))) return plain(HINT_TERMINAL);
+  if (!path || !card.request || qs.length < 1 || qs.length > MAX_QUESTIONS || card.unread > 0 || card.blocked) return plain(HINT_HERDR);
+  if (qs.some((q) => labelsOf(q).some((l) => l === ""))) return plain(HINT_HERDR);   // an empty label would shift the shown index against the option sent
+  if (qs.length !== 1 || qs[0].multi) {
+    // Several questions, or a multi-select one: one `answer` carries every pick and own answer (#9). The notch asks the questions itself.
+    const questions = qs.map((q) => ({ text: String(q?.text ?? ""), multi: Boolean(q?.multi), choices: labelsOf(q), choiceDetails: (q?.options ?? []).map((o) => detailLine(o?.detail)) }));
+    return { kind, actions: ["answer", ...OPEN_LATER], choices: [], choiceDetails: [], questions, hint: null };
+  }
   const choices = labels;
   const choiceDetails = (qs[0]?.options ?? []).map((o) => detailLine(o?.detail));
   return { kind, actions: [...(choices.length ? ["choose"] : []), "type", "open", "later"], choices, choiceDetails, hint: null };
@@ -89,7 +97,7 @@ function detailOf(card, askLine) {
 const whereOf = (row) => [row.where, machineOf(row.address)].filter(Boolean).join(" · ");
 const int = (n) => Math.round(Number(n));
 
-const keyOf = (f) => JSON.stringify([f.kind, f.address, f.path ?? null, f.request ?? null, f.prompt ?? null, f.file ?? null, f.actions, f.doneAt ?? null]);
+const keyOf = (f) => JSON.stringify([f.kind, f.address, f.path ?? null, f.request ?? null, f.prompt ?? null, f.file ?? null, f.actions, f.doneAt ?? null, f.questions ?? null]);
 
 // An id for what a row shows: the old one while every binding field is equal (R4, R15), else a new one.
 function bind(mem, used, f, now) {
@@ -98,7 +106,7 @@ function bind(mem, used, f, now) {
   let id = newToken();
   while (mem.ids.has(id)) id = newToken();
   mem.ids.set(id, { key, kind: f.kind, address: f.address, path: f.path ?? null, request: f.request ?? null, prompt: f.prompt ?? null, file: f.file ?? null,
-    actions: f.actions, createdAt: int(f.createdAt ?? now), expiresAt: f.expiresAt ?? null });
+    actions: f.actions, questions: f.questions ?? null, createdAt: int(f.createdAt ?? now), expiresAt: f.expiresAt ?? null });
   used.add(id);
   return id;
 }
@@ -163,11 +171,11 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     if (card?.answered === true || r.address === front || input.alerts?.needed === false || r.pending) { rowId.set(r.address, open()); continue; }
     let n = noteFor(card, r.path);
     // A request answered through a note stays spent for SPENT_MS: its re-issued note offers no button that would answer "Not sent".
-    if (mem.spent.has(keyOf({ kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }))) n = { kind: n.kind, actions: [...OPEN_LATER], choices: [], choiceDetails: [], hint: null };
+    if (mem.spent.has(keyOf({ kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions, questions: n.questions }))) n = { kind: n.kind, actions: [...OPEN_LATER], choices: [], choiceDetails: [], hint: null };
     if (nextSeen[seenKey] === undefined) { editSeen(); nextSeen[seenKey] = int(now); }   // when it first appeared, kept across a takeover
-    const id = bind(mem, used, { kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions, createdAt: nextSeen[seenKey] }, now);
+    const id = bind(mem, used, { kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions, questions: n.questions, createdAt: nextSeen[seenKey] }, now);
     rowId.set(r.address, id);
-    notes.push({ id, kind: n.kind, title: `Needs you · ${r.title || "Agent"}`, where: whereOf(r), detail: detailOf(card, r.askLine), actions: n.actions, choices: n.choices, choiceDetails: n.choiceDetails, hint: n.hint, createdAt: mem.ids.get(id).createdAt });
+    notes.push({ id, kind: n.kind, title: `Needs you · ${r.title || "Agent"}`, where: whereOf(r), detail: detailOf(card, r.askLine), actions: n.actions, choices: n.choices, choiceDetails: n.choiceDetails, hint: n.hint, ...(n.questions ? { questions: n.questions } : {}), createdAt: mem.ids.get(id).createdAt });
   }
   for (const [k, at] of Object.entries(nextSeen)) {
     let address; try { address = JSON.parse(k)[0]; } catch { address = undefined; }   // a malformed key is dropped, never fatal
@@ -514,10 +522,12 @@ export const REQUEST_CHANGED = "Not sent: this request changed. Open the tab.";
 export const AGE_MS = 30_000;      // an action is dropped when older than this (R14)
 export const SKEW_MS = 2000;       // or when more than this in the future
 export const actionsFile = (deps) => `${notchDir(deps)}/actions.json`;
-const ACTION_KINDS = new Set(["allow", "deny", "choose", "type", "reenter", "copy", "open", "later", "switch"]);
+const ACTION_KINDS = new Set(["allow", "deny", "choose", "type", "reenter", "copy", "open", "later", "switch", "answer"]);
 const SWITCHES = new Set(["needed", "finished"]);
 const MAX_ENTRIES = 200;           // the newest this many entries of the inbox are looked at
 const MAX_TEXT = 2000;
+export const UNANSWERED = "Not sent: answer every question";
+const NOT_FITTING = "Not sent: that answer does not fit the questions. Open the tab.";
 const INBOX_STUCK_MS = 10_000;     // an inbox read still pending after this long no longer blocks the next one
 
 const ageOk = (at, now) => Number.isFinite(at) && now - AGE_MS <= at && at <= now + SKEW_MS;
@@ -605,7 +615,7 @@ function wording(res, stopped) {
   return done?.message || "The keys did not go out.";
 }
 
-// allow, deny, choose, type: the card and the conversation log are read fresh; both must still be what the id was
+// allow, deny, choose, type, answer: the card and the conversation log are read fresh; both must still be what the id was
 // issued for (R15), and the question's own rules still hold. Then the id is consumed and the helper call goes out.
 async function answerKey(c) {
   const { mem, entry, deps, id, binding, fresh, say } = c;
@@ -614,6 +624,21 @@ async function answerKey(c) {
   let text = "";
   if (kind === "type") { text = oneLine(typeof entry.text === "string" ? entry.text.slice(0, MAX_TEXT) : ""); if (!text) return; }
   if (kind === "choose" && !Number.isInteger(entry.choice)) return;
+  let picks = null, texts = null;   // kind "answer": per question the picks and the own answer, checked against the questions the id was issued for
+  if (kind === "answer") {
+    const qs = binding.questions;
+    if (!Array.isArray(qs) || !Array.isArray(entry.picks) || !Array.isArray(entry.texts) || entry.picks.length !== qs.length || entry.texts.length !== qs.length) return say(NOT_FITTING);
+    picks = [];
+    for (const [qi, q] of qs.entries()) {
+      const p = entry.picks[qi];
+      if (!Array.isArray(p) || !p.every((i) => Number.isInteger(i) && i >= 0 && i < q.choices.length) || new Set(p).size !== p.length || (!q.multi && p.length > 1)) return say(NOT_FITTING);
+      picks.push(new Set(p));
+    }
+    if (!entry.texts.every((t) => typeof t === "string")) return say(NOT_FITTING);
+    texts = entry.texts.map(oneLine);
+    if (texts.some((t) => t.length > MAX_TEXT)) return say(`Not sent: an own answer is longer than ${MAX_TEXT} characters. Shorten it, or answer in the terminal.`);
+    if (qs.some((_q, qi) => !picks[qi].size && !texts[qi])) return say(UNANSWERED);
+  }
   const [r, h] = await Promise.all([Promise.resolve().then(() => deps.card(address)).catch(() => null), Promise.resolve().then(() => deps.readHandoff(address)).catch(() => null)]);
   if (!fresh()) return;
   if (!r) return say(REQUEST_CHANGED);
@@ -626,7 +651,18 @@ async function answerKey(c) {
   if (card?.kind !== want || binding.kind !== want || card.answered === true || !card.request || card.request !== binding.request
     || !path || path !== binding.path || !noteFor(card, path).actions.includes(kind)) return say(REQUEST_CHANGED);
   let answers = null;
-  if (!approval) {
+  if (kind === "answer") {
+    // The questions on the card now must be the ones the id was issued for (R4): a changed set sends nothing.
+    if (JSON.stringify(noteFor(card, path).questions) !== JSON.stringify(binding.questions)) return say(REQUEST_CHANGED);
+    // As the Herdr card does it: a pick and an own answer on one question both go out (cards.js answersFor).
+    const others = new Map(texts.flatMap((t, qi) => (t ? [[qi, t]] : [])));
+    const cant = untypeable(others, card.question);
+    if (cant) return say(UNTYPEABLE(cant));
+    const review = reviewBlocked(card.question, others);
+    if (review) return say(review === "option" ? REVIEW_OPTION : REVIEW_OWN);
+    answers = answersFor(card.question, new Map(picks.map((p, qi) => [qi, p])), others);
+    if (!answers) return say(UNANSWERED);
+  } else if (!approval) {
     const options = card.question?.questions?.[0]?.options ?? [];
     const others = new Map(kind === "type" ? [[0, text]] : []);
     if (kind === "choose" && !(entry.choice >= 0 && entry.choice < options.length)) return;
