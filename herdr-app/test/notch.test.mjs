@@ -2016,3 +2016,26 @@ test("a_late_hung_write_does_not_overwrite_the_newer_state_record", async () => 
   await fire(a, w, 11_000); await fire(a, w, 14_000);
   assert.ok(stateWrites(w).length >= 2, "and publishing carries on");
 });
+
+// Ruling L: the helper says keys:"none" on a busy / no_lock / no-identity reply too (cards.rs `busy()`), not only on "changed".
+test("a_busy_reply_with_keys_none_does_not_leave_the_request_spent", async () => {
+  const { w, a, cx, note } = await scene();
+  // the exact line cards.rs `busy()` serialises: Done { type, result: "busy", message, keys: "none" }
+  const busy = { type: "done", result: "busy", message: "Another press was being handled at the same moment, so this one sent nothing. Press again.", keys: "none" };
+  w.replies = { approve: { header: null, end: null, lines: [busy], error: null } };
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 1);
+  assert.equal(a.state.mem.results.get(c.nonce).text, busy.message, "the busy message is shown");
+  assert.equal(a.state.mem.spent.size, 0, "nothing was typed: press again works");
+  await fireWith(a, w, 3000, cx);
+  assert.deepEqual(lastState(w).notes[0].actions, ["allow", "deny", "open", "later"], "the live buttons are back at once");
+});
+
+test("a_busy_reply_without_keys_stays_spent", async () => {
+  const { w, a, cx, note } = await scene();
+  w.replies = { approve: { header: null, end: null, lines: [{ type: "done", result: "busy", message: "old helper" }], error: null } };
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.spent.size, 1, "no keys field: fail closed, as before");
+});

@@ -65,8 +65,9 @@ pub struct Done {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// `"none"` only on a reply where no key could have been typed (an `approve` or `answer` refused before any key,
-    /// or after its claim was given back). The mod frees the request for another press on it; a reply without the
-    /// field (a sent, held or doubtful one, or an older helper) keeps the request spent.
+    /// or after its claim was given back), whatever its `result` (changed, busy, no-identity, ...). The mod frees the
+    /// request for another press on it; a reply without the field (a sent, held or doubtful one, or an older helper)
+    /// keeps the request spent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<&'static str>,
 }

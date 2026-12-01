@@ -641,7 +641,7 @@ async function answerKey(c) {
   const send = approval ? () => deps.approve(address, card.request, kind === "allow") : () => deps.answer(address, card.request, answers);
   const res = await guarded(send, mem, deps, entry.at)();
   const refused = res?.lines?.find((l) => l?.type === "done");
-  if (!res?.error && refused?.result === "changed" && refused?.keys === "none") mem.spent.delete(binding.key);   // refused with no key sent: the request still stands and is not spent
+  if (!res?.error && refused?.keys === "none") mem.spent.delete(binding.key);   // any reply that says no key was typed (changed, busy, no identity): the request still stands and is not spent; no `keys` field (an old helper): stays spent
   say(wording(res, approval ? AGENT_CHANGED : STOPPED_ANSWER));
 }
 
