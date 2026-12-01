@@ -426,3 +426,20 @@ test("reenter(): a callback that throws still ends the run", async () => {
   });
   assert.equal(reenterRuns.has("t2"), false); assert.equal(reentering.has("t2"), false);
 });
+
+// Notch polish (#13): the glance orders finished tabs by when each one's last reply was written, so a reload does not
+// shuffle them. The time is the feed's row time of the newest assistant reply (ms); unknown is null.
+test("readHandoff_returns_the_last_reply_time", async () => {
+  const { readHandoff } = await import("../mods/flockbook/handoff-read.js");
+  const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
+  const head = { type: "header", protocol: 1, sidecar: "0.1.0", command: "feed" }, end = { type: "end", ok: true };
+  const logLine = { type: "log", agent: "claude", path: "/logs/at.jsonl", start: 0, size: 10, cursor: "c1", model: "m" };
+  const row = (id, k, text, ts) => ({ type: "row", id, k, text, ts });
+  const feed = (...rows) => { fake.exec = () => jl(head, logLine, { type: "splice", at: 0, count: rows.length }, ...rows, end); };
+  feed(row("u1", "user", "go", 1_000), row("a1", "assistant", "first", 2_000), row("u2", "user", "again", 3_000), row("a2", "assistant", "Re-entry prompt:\n\n> Go.", 4_000), row("f1", "footer", "10:04", null));
+  assert.equal((await readHandoff("t2")).at, 4_000, "the newest assistant reply's time, not the user's or the footer's");
+  feed(row("u1", "user", "go", 1_000), row("a1", "assistant", "no time", null));
+  assert.equal((await readHandoff("t2")).at, null, "unknown when the reply has no time");
+  fake.exec = () => ({ code: 0, stdout: JSON.stringify({ type: "error", message: "no such terminal" }) + "\n" + JSON.stringify(end) + "\n", stderr: "" });
+  assert.equal((await readHandoff("t2")).at, null, "unknown when the chat could not be read");
+});

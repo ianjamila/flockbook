@@ -6,19 +6,23 @@ import { emptyFeed, applyFeed } from "./feedstate.js";
 import { replyHandoff } from "./blocks.js";
 import { readFullPrompt } from "./where.js";
 
-// { prompt, file, seen, problem }: prompt null when the newest reply gives none; file null when it names no
+// { prompt, file, seen, at, problem }: prompt null when the newest reply gives none; file null when it names no
 // ~/claude-notes/handoffs/… file; seen { agent, path }: the agent and log the chat read (as chat.js builds the composer's
 // `seen`; Clear & re-enter sends only when the log is still that one); problem: why the chat could not be read (prompt
-// and file null then, seen empty).
+// and file null then, seen empty). at: the time (ms) of the chat's newest assistant reply, from the feed's row time (the
+// notch lists finished tabs by it, #13); null when the row has none or the chat could not be read. The feed gives no file
+// time, so there is no modified-time fallback here: the notch falls back to its own completion record.
 export async function readHandoff(address) {
   try {
     const f = emptyFeed(address);
     applyFeed(f, await sidecar.feed(address));
-    if (f.error) return { prompt: null, file: null, seen: { agent: null, path: null }, problem: f.error.message || "the helper could not read its chat" };
+    if (f.error) return { prompt: null, file: null, seen: { agent: null, path: null }, at: null, problem: f.error.message || "the helper could not read its chat" };
     const h = replyHandoff(f.rows);
-    return { prompt: h?.prompt ?? null, file: h?.file ?? null, seen: { agent: f.agent ?? null, path: f.path ?? null }, problem: null };
+    const last = [...f.rows].reverse().find((r) => r.k === "assistant");
+    const at = Number.isFinite(last?.ts) ? Math.round(last.ts) : null;
+    return { prompt: h?.prompt ?? null, file: h?.file ?? null, seen: { agent: f.agent ?? null, path: f.path ?? null }, at, problem: null };
   } catch (e) {
-    return { prompt: null, file: null, seen: { agent: null, path: null }, problem: String(e?.message ?? e) };
+    return { prompt: null, file: null, seen: { agent: null, path: null }, at: null, problem: String(e?.message ?? e) };
   }
 }
 

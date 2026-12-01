@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT, REQUEST_CHANGED, guarded, runAction, startActions } from "../mods/flockbook/notch.js";
+import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT, KEY_NOTCH_SEEN, REQUEST_CHANGED, guarded, runAction, startActions } from "../mods/flockbook/notch.js";
 import { answersFor, UNTYPEABLE, HELPER_NOT_SENT, STOPPED_ANSWER } from "../mods/flockbook/cards.js";
 import { CHANGED, COPY_FAILED } from "../mods/flockbook/reenter-run.js";
 import { reenterRuns, reentering } from "../mods/flockbook/state.js";
@@ -1545,10 +1545,11 @@ test("a spent request is not answered again through the id its next firing issue
   await fireWith(a, w, 3000, cx);
   const again = lastState(w).notes[0];
   assert.ok(again && again.id !== note.id, "the standing request got a new id");
+  assert.deepEqual(again.actions, ["open", "later"], "a spent request's note offers no live button (Task 3)");
   const c2 = clickOn(w, again, "choose", { choice: 0 }); post(w, c2);
   await fireWith(a, w, 4000, cx);
   assert.equal(calls(w, "answer").length, 1, "exactly one answer went out");
-  assert.equal(a.state.mem.results.get(c2.nonce).text, REQUEST_CHANGED);
+  assert.equal(a.state.mem.results.has(c2.nonce), false, "the click is ignored: the note does not offer it");
   assert.equal(a.state.mem.ids.has(again.id), true, "the new id is left alone");
 });
 
@@ -1559,10 +1560,11 @@ test("a spent approval is not approved again through the next id", async () => {
   await fireWith(a, w, 3000, cx);
   const again = lastState(w).notes[0];
   assert.ok(again && again.id !== note.id);
+  assert.deepEqual(again.actions, ["open", "later"]);
   const c2 = clickOn(w, again, "deny"); post(w, c2);
   await fireWith(a, w, 4000, cx);
   assert.equal(calls(w, "approve").length, 1);
-  assert.equal(a.state.mem.results.get(c2.nonce).text, REQUEST_CHANGED);
+  assert.equal(a.state.mem.results.has(c2.nonce), false);
 });
 
 test("after 60 s the same request, asked again, can be answered", async () => {
@@ -1720,4 +1722,123 @@ test("publish_now_writes_nothing_after_the_claim_moved_or_the_switch_went_off", 
   const n = stateWrites(w).length;
   w.now = T0 + 700; await release();
   assert.equal(stateWrites(w).length, n, "no note is written once the switch is off");
+});
+
+// ---- Task 3 (notch polish): notes, banners and list order are right ----
+const finishedState = (now, extra = {}) => {
+  const mem = freshMemory({ t1: "working" });
+  const agents = [{ address: "t1", path: "/log/t1.jsonl", status: "done", title: "x", where: "app", handoff: null }];
+  return build(input({ agents, ready: [{ address: "t1", path: "/log/t1.jsonl", title: "x", where: "app", handoff: null }], ...extra }), mem, {}, now);
+};
+
+// The banner list (noteTerminals) lets a finished tab's banner be suppressed only while its note is fresh: after that the
+// banner may come alone (the hook's deferred Stop re-check, up to 30 s, plus the Task 6 wait, must fit inside the window).
+test("noteTerminals_drops_a_finished_note_after_45_s", () => {
+  const mem = freshMemory({ t1: "working" });
+  const agents = [{ address: "t1", path: "/log/t1.jsonl", status: "done", title: "x", where: "app", handoff: null }];
+  const first = build(input({ agents }), mem, {}, T0);
+  assert.deepEqual(first.state.noteTerminals, ["t1"]);
+  const at = (t) => build(input({ agents }), mem, first.done, T0 + t).state;
+  assert.deepEqual(at(44_999).noteTerminals, ["t1"], "still listed at 44.999 s");
+  const late = at(45_000);
+  assert.deepEqual(late.noteTerminals, [], "not listed from 45 s");
+  assert.equal(late.notes.length, 1, "the note itself stays for FINISHED_MS");
+  const needs = build(input({ needs: [needRow("t2", C.approval)] }), mem, {}, T0 + 3_600_000).state;
+  assert.deepEqual(needs.noteTerminals, ["t2"], "a needs note is always listed");
+});
+
+test("a_ready_row_without_a_known_prompt_has_open_only", () => {
+  const mem = mem0();
+  const row = (address, handoff) => ({ address, path: `/log/${address}.jsonl`, title: address, where: "app", handoff });
+  const { state } = build(input({ ready: [row("t1", null), row("t2", { prompt: null, path: "/log/t2.jsonl", file: null }), row("t3", handoff("t3"))] }), mem);
+  const actions = Object.fromEntries(state.glance.ready.map((r) => [r.title, mem.ids.get(r.id).actions]));
+  assert.deepEqual(actions, { t1: ["open"], t2: ["open"], t3: ["reenter", "copy", "open"] });
+});
+
+test("a_refused_send_does_not_leave_the_request_spent", async () => {
+  const { w, a, cx, note } = await scene();
+  w.replies = { approve: { header: null, end: null, lines: [{ type: "done", result: "changed", keys: "none", message: "Another agent is in this pane" }], error: null } };
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 1, "the send was tried and refused");
+  assert.equal(a.state.mem.spent.size, 0, "nothing was typed, so the request is not spent");
+  await fireWith(a, w, 3000, cx);
+  assert.deepEqual(lastState(w).notes[0].actions, ["allow", "deny", "open", "later"], "the standing request keeps its live buttons");
+  // A refusal by the guard itself (folder turned public before dispatch) also leaves it unspent.
+  const again = lastState(w).notes[0];
+  w.replies = undefined; w.folder.mode = "755";
+  post(w, clickOn(w, again, "allow"));
+  await fireWith(a, w, 4000, cx);
+  assert.equal(calls(w, "approve").length, 1, "the guard refused: the helper was never called");
+  assert.equal(a.state.mem.spent.size, 0);
+});
+
+test("a_spent_request_note_shows_open_and_later_only", async () => {
+  const { w, a, cx, note } = await scene();
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 1);
+  await fireWith(a, w, 3000, cx);
+  const again = lastState(w).notes[0];
+  assert.ok(again && again.id !== note.id);
+  assert.deepEqual([again.actions, again.choices], [["open", "later"], []], "no button that would answer \"Not sent\"");
+  for (const t of [10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000]) await fireWith(a, w, t, cx);
+  assert.deepEqual(lastState(w).notes[0].actions, ["allow", "deny", "open", "later"], "after the spent minute the live buttons come back");
+});
+
+test("a_takeover_keeps_the_needs_note_created_at", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const a = copy(w, "A"), b = copy(w, "B");
+  await fire(a, w, 0); await fire(a, w, 1000);
+  const first = lastState(w).notes[0];
+  assert.ok(first, "A's note is out");
+  await fire(b, w, 8000); await fire(b, w, 9000);   // A stopped renewing: B takes over with a fresh memory
+  assert.equal(claimOf(w).token, b.state.token);
+  const after = lastState(w).notes[0];
+  assert.notEqual(after.id, first.id, "a takeover draws new ids");
+  assert.equal(after.createdAt, first.createdAt, "but the note keeps the time it first appeared");
+  // the record follows the need: kept while it stands (even while its card is being read again), gone when it clears
+  const seen = w.shared[KEY_NOTCH_SEEN];
+  assert.equal(Object.keys(seen).length, 1);
+  const held = buildState(input({ needs: [needRow("t1", null, { pending: true })] }), mem0(), {}, T0 + 20_000, seen);
+  assert.equal(held.seen, seen, "an unread card keeps the record");
+  assert.deepEqual(buildState(input(), mem0(), {}, T0 + 20_000, seen).seen, {}, "the need cleared: the record is dropped");
+});
+
+test("after_a_reload_the_newest_finished_tab_is_first_by_its_log_time", () => {
+  const mem = mem0();   // fresh memory: both rows are first seen now
+  const row = (address, at) => ({ address, path: `/log/${address}.jsonl`, title: address, where: "app", handoff: { ...handoff(address), at } });
+  const T10 = T0 - 3_600_000, T1005 = T10 + 5 * 60_000;
+  const { state } = build(input({ ready: [row("old", T10), row("new", T1005)] }), mem);
+  assert.deepEqual(state.glance.ready.map((r) => r.title), ["new", "old"]);
+  assert.deepEqual(state.glance.ready.map((r) => r.doneAt), [T1005, T10]);
+  // a tab whose log time is unknown falls back to its completion time, then to when it was first seen
+  const mixed = build(input({ ready: [row("known", T10), { address: "u", path: "/log/u.jsonl", title: "u", where: "app", handoff: null }] }), freshMemory({}), {}, T0).state;
+  assert.deepEqual(mixed.glance.ready.map((r) => r.title), ["u", "known"]);
+});
+
+test("a_tab_done_while_needing_gets_its_finished_note_when_the_need_clears", () => {
+  const mem = freshMemory({ t1: "working" });
+  const done = { address: "t1", path: "/log/t1.jsonl", status: "done", title: "x", where: "app", handoff: null };
+  const r1 = build(input({ agents: [done], needs: [needRow("t1", C.approval)] }), mem, {}, T0);
+  assert.deepEqual(r1.state.notes.map((n) => n.kind), ["approval"], "needing: no finished note");
+  const later = T0 + 15 * 60_000;   // the need stood for 15 minutes, longer than a finished note lives
+  const r2 = build(input({ agents: [done] }), mem, r1.done, later);
+  assert.deepEqual(r2.state.notes.map((n) => [n.kind, n.createdAt]), [["finished", later]], "its finished note starts when the need cleared");
+  // a tab that is not done when the need clears gets none
+  const mem2 = freshMemory({ t1: "working" });
+  const w1 = build(input({ agents: [done], needs: [needRow("t1", C.approval)] }), mem2, {}, T0);
+  const r3 = build(input({ agents: [{ ...done, status: "working" }] }), mem2, w1.done, later);
+  assert.deepEqual(r3.state.notes, []);
+});
+
+test("the_off_state_prunes_ready_times_and_results", () => {
+  const mem = mem0();
+  const ready = [{ address: "t1", path: "/log/t1.jsonl", title: "x", where: "app", handoff: handoff("t1") }];
+  build(input({ ready, needs: [needRow("t2", C.approval)] }), mem);
+  mem.results.set("n1", { text: "Sent", at: T0 });
+  assert.ok(mem.readyAt.size > 0 && mem.ids.size > 0 && mem.results.size > 0);
+  const off = build(input({ ready, settings: { notes: false, counts: true, glance: true, floating: true } }), mem, {}, T0 + 1000);
+  assert.deepEqual([mem.readyAt.size, mem.ids.size, mem.results.size], [0, 0, 0]);
+  assert.deepEqual(off.state.results, {});
 });

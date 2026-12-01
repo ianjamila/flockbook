@@ -18,11 +18,18 @@ import { answersFor, untypeable, UNTYPEABLE, HELPER_NOT_SENT, helperAskOf, STOPP
 import { begin, reenter, canReenterRead, CHANGED, COPY_FAILED } from "./reenter-run.js";
 
 export const KEY_NOTCH_DONE = "flockbook.notch.done";   // shared: { [address]: completion time in ms }, written only on change
+// shared: { [seenKey]: first-seen time in ms } for each standing needs note (seenKey = address + request), so a takeover or a
+// reload keeps the time the note first appeared; pruned when the need is gone. Ids are new after a takeover, so it is not keyed by id.
+export const KEY_NOTCH_SEEN = "flockbook.notch.seen";
 // herdr-core approval.rs CLIPPED_TITLE: the title of an approval whose command did not fit the screen (R16).
 export const CLIPPED_TITLE = "Command too long to show here. Read it in the terminal before you answer.";
 export const HINT_TERMINAL = "Read it in the terminal";
 export const HINT_HERDR = "Answer this one in Herdr";
 export const FINISHED_MS = 10 * 60_000;   // a finished note lives this long after the completion (R7)
+// A finished tab stays in `noteTerminals` (its banner is held back) only this long after the completion. It must cover the
+// hook's deferred Stop re-check (`stopDelaySec`, up to 30 s) plus the handover wait (Task 6), or a finished banner and its
+// note would both show; past it the banner may come alone while the note still stands.
+export const FINISHED_LISTED_MS = 45_000;
 export const RESULT_MS = 10_000;          // an action's result stays in the state this long (R5)
 export const SPENT_MS = 60_000;           // a request answered through a note stays spent this long; a nonce is remembered this long
 const DONE_KEEP_MS = 24 * 60 * 60_000;    // a completion time nobody shows any more is dropped after a day
@@ -39,7 +46,7 @@ export const newToken = () => randomBytes(16).toString("base64").replace(/\+/g, 
 export function freshMemory(statuses = {}) {
   const seed = statuses instanceof Map ? [...statuses] : Object.entries(statuses ?? {});
   return { generation: newToken(), ids: new Map(), nonces: new Map(), spent: new Map(), results: new Map(), lastStatus: new Map(seed), readyAt: new Map(),
-    busy: new Set(), inboxAt: 0 };
+    busy: new Set(), inboxAt: 0, needing: new Set() };
 }
 
 // What a card lets the notch offer (R6, R15-R17): { kind, actions, choices, hint }. `path` is the conversation log the
@@ -79,9 +86,11 @@ function detailOf(card, askLine) {
 const whereOf = (row) => [row.where, machineOf(row.address)].filter(Boolean).join(" · ");
 const int = (n) => Math.round(Number(n));
 
+const keyOf = (f) => JSON.stringify([f.kind, f.address, f.path ?? null, f.request ?? null, f.prompt ?? null, f.file ?? null, f.actions, f.doneAt ?? null]);
+
 // An id for what a row shows: the old one while every binding field is equal (R4, R15), else a new one.
 function bind(mem, used, f, now) {
-  const key = JSON.stringify([f.kind, f.address, f.path ?? null, f.request ?? null, f.prompt ?? null, f.file ?? null, f.actions, f.doneAt ?? null]);
+  const key = keyOf(f);
   for (const [id, b] of mem.ids) if (b.key === key && !used.has(id)) { used.add(id); return id; }
   let id = newToken();
   while (mem.ids.has(id)) id = newToken();
@@ -96,8 +105,9 @@ function offState(mem, settings, now) {
 }
 
 // The state.json for one tick: { state, done }. Pure but for `mem` (ids, last statuses, results) and `done`, the
-// completion map ({ address: ms }), which comes back as the same object unless a completion changed it.
-export function buildState(input, mem, done, now) {
+// completion map ({ address: ms }), which comes back as the same object unless a completion changed it; `seen` is the first-seen
+// map of the needs notes (KEY_NOTCH_SEEN), the same.
+export function buildState(input, mem, done, now, seenMap = {}) {
   const s = input.settings ?? {};
   for (const [k, at] of [...mem.nonces]) if (now - at > SPENT_MS) mem.nonces.delete(k);   // older than the age check lets through anyway
   for (const [k, at] of [...mem.spent]) if (now - at > SPENT_MS) mem.spent.delete(k);
@@ -107,6 +117,8 @@ export function buildState(input, mem, done, now) {
   // Completions: a status turning to `done` (R7); a tab first seen done, or seen again after leaving, is silent (R23).
   let nextDone = done ?? {};
   const edit = () => { if (nextDone === done) nextDone = { ...done }; };
+  let nextSeen = seenMap;
+  const editSeen = () => { if (nextSeen === seenMap) nextSeen = { ...seenMap }; };
   const seen = new Set();
   const present = new Map();
   for (const a of agents) {
@@ -116,34 +128,54 @@ export function buildState(input, mem, done, now) {
     mem.lastStatus.set(a.address, a.status);
   }
   for (const k of [...mem.lastStatus.keys()]) if (!seen.has(k)) mem.lastStatus.delete(k);
+  // A tab that was needing and is done when its need clears finishes then: its note starts now, not at the status change
+  // that happened while it was still waiting for an answer (a takeover starts with no memory of needing: silent, R23).
+  const needingNow = new Set(needs.map((r) => r.address));
+  for (const address of mem.needing) {
+    if (!needingNow.has(address) && present.get(address)?.status === "done" && nextDone[address] !== int(now)) { edit(); nextDone[address] = int(now); }
+  }
+  mem.needing = needingNow;
   for (const [address, at] of Object.entries(nextDone)) {
     const a = present.get(address);
     if ((a && a.status !== "done") || now - at > DONE_KEEP_MS) { edit(); delete nextDone[address]; }
   }
-  if (!settings.notes) return { state: offState(mem, settings, now), done: nextDone };
+  if (!settings.notes) {
+    mem.readyAt.clear(); mem.ids.clear(); mem.results.clear();   // nothing is shown, so nothing may be answered or kept
+    return { state: offState(mem, settings, now), done: nextDone, seen: nextSeen };
+  }
 
   const used = new Set();
   const notes = [];
   const rowId = new Map();   // address → the id its glance "needs" row shows
   const front = input.front ?? null;
 
+  const liveSeen = new Set(), unread = new Set();   // seen keys in use; addresses whose card is not known yet (their records are kept)
   for (const r of needs) {
     const card = r.card?.kind ? r.card : null;
+    const seenKey = JSON.stringify([r.address, card?.request ?? card?.kind ?? null]);
+    liveSeen.add(seenKey);
+    if (!card) unread.add(r.address);
     const open = () => bind(mem, used, { kind: "needs", address: r.address, path: r.path, actions: ["open"] }, now);
     // A row whose first card read has not landed (and is under 3 s old) is counted and listed but gets no note yet.
     if (card?.answered === true || r.address === front || input.alerts?.needed === false || r.pending) { rowId.set(r.address, open()); continue; }
-    const n = noteFor(card, r.path, r.askLine);
-    const id = bind(mem, used, { kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }, now);
+    let n = noteFor(card, r.path, r.askLine);
+    // A request answered through a note stays spent for SPENT_MS: its re-issued note offers no button that would answer "Not sent".
+    if (mem.spent.has(keyOf({ kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }))) n = { kind: n.kind, actions: [...OPEN_LATER], choices: [], hint: null };
+    if (nextSeen[seenKey] === undefined) { editSeen(); nextSeen[seenKey] = int(now); }   // when it first appeared, kept across a takeover
+    const id = bind(mem, used, { kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions, createdAt: nextSeen[seenKey] }, now);
     rowId.set(r.address, id);
     notes.push({ id, kind: n.kind, title: `Needs you · ${r.title || "Agent"}`, where: whereOf(r), detail: detailOf(card, r.askLine), actions: n.actions, choices: n.choices, hint: n.hint, createdAt: mem.ids.get(id).createdAt });
   }
+  for (const [k, at] of Object.entries(nextSeen)) {
+    const gone = !liveSeen.has(k) && !unread.has(JSON.parse(k)[0]);
+    if (gone || now - at > DONE_KEEP_MS) { editSeen(); delete nextSeen[k]; }
+  }
 
   // Finished notes come from the completion map, so a takeover keeps a recent one and an expired one never returns.
-  const needing = new Set(needs.map((r) => r.address));
   const readyRow = new Map(ready.map((r) => [r.address, r]));
   for (const [address, doneAt] of Object.entries(nextDone)) {
     const a = present.get(address);
-    if (!a || a.status !== "done" || needing.has(address) || address === front || now - doneAt >= FINISHED_MS) continue;
+    if (!a || a.status !== "done" || needingNow.has(address) || address === front || now - doneAt >= FINISHED_MS) continue;
     if (readyRow.get(address)?.pending) continue;   // its hand-off read has not landed yet: no note that would flip to another id
     const h = readyRow.get(address)?.handoff ?? a.handoff ?? null;
     if (!h && input.alerts?.finished === false) continue;
@@ -159,10 +191,13 @@ export function buildState(input, mem, done, now) {
     working: working.map((r) => ({ id: bind(mem, used, { kind: "working", address: r.address, path: r.path, actions: ["open"] }, now), title: r.title, where: whereOf(r) })),
     ready: ready.map((r) => {
       const h = r.handoff;
-      const actions = h?.prompt ? ["reenter", "copy", "open"] : ["open"];
+      const actions = h?.prompt ? ["reenter", "copy", "open"] : ["open"];   // Re-enter / Copy only for a prompt a finished read gave
       if (!mem.readyAt.has(r.address)) mem.readyAt.set(r.address, int(now));
+      // When it finished: its log's last reply, else the completion record, else when this writer first saw it (#13: a
+      // reload must not reorder the list). `replyAt` is the same log time for a tab with no prompt (no `handoff`).
+      const at = [h?.at, r.replyAt, nextDone[r.address], mem.readyAt.get(r.address)].find((x) => Number.isFinite(x));
       return { id: bind(mem, used, { kind: "ready", address: r.address, path: h?.path ?? r.path, prompt: h?.prompt, file: h?.file, actions }, now),
-        title: r.title, where: whereOf(r), doneAt: int(nextDone[r.address] ?? mem.readyAt.get(r.address)) };
+        title: r.title, where: whereOf(r), doneAt: int(at) };
     }).sort((x, y) => y.doneAt - x.doneAt),   // newest first: the glance shows only the first few (live 12-01)
     idleNoHandoff: int(input.idleNoHandoff ?? 0) || 0,
     alerts: { needed: input.alerts?.needed !== false, finished: input.alerts?.finished !== false },
@@ -179,8 +214,8 @@ export function buildState(input, mem, done, now) {
 
   const state = { v: 1, at: int(now), generation: mem.generation, settings,
     counts: { working: working.length, needs: needs.length, ready: ready.length },
-    notes, glance, results, noteTerminals: [...new Set(notes.map((n) => agentOf(n, mem)))], problem: null };
-  return { state, done: nextDone };
+    notes, glance, results, noteTerminals: [...new Set(notes.filter((n) => !n.kind.startsWith("finished") || now - n.createdAt < FINISHED_LISTED_MS).map((n) => agentOf(n, mem)))], problem: null };
+  return { state, done: nextDone, seen: nextSeen };
 }
 const agentOf = (n, mem) => mem.ids.get(n.id).address;
 
@@ -284,7 +319,7 @@ function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
   for (const a of fin) {
     const key = `hand:${a.address}`, prev = hand.get(a.address);
     if (st.inflight.has(key) || (prev && now - prev.at < HANDOFF_MS)) continue;
-    const entry = prev ?? { value: null, path: null, at: now, firstSeen: now, read: false };
+    const entry = prev ?? { value: null, path: null, replyAt: null, at: now, firstSeen: now, read: false };
     entry.at = now; hand.set(a.address, entry);
     go(key, async () => {
       const h = await deps.readHandoff(a.address);
@@ -292,7 +327,8 @@ function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
       if (h?.problem) { entry.read = true; return; }   // keeps the last good hand-off
       entry.read = true;
       entry.path = h?.seen?.path ?? null;
-      entry.value = h?.prompt ? { prompt: h.prompt, path: entry.path, file: h.file ?? null } : null;
+      entry.replyAt = Number.isFinite(h?.at) ? h.at : null;
+      entry.value = h?.prompt ? { prompt: h.prompt, path: entry.path, file: h.file ?? null, at: entry.replyAt } : null;
     });
   }
 }
@@ -306,7 +342,7 @@ function gather(st, deps, now, all, need, fin) {
   return {
     needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: holding(e, now), askLine: deps.askLine(a.address) }; }),
     agents: all.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, status: a.status, handoff: handoffOf(a) })),
-    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), pending: holding(st.hand.get(a.address), now) })),
+    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), replyAt: st.hand.get(a.address)?.replyAt ?? null, pending: holding(st.hand.get(a.address), now) })),
     working: all.filter((a) => a.status === "working" && !needSet.has(a.address)).map((a) => ({ ...base(a), path: null })),
     idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address)).length,
     alerts: { needed: deps.alertOn("needed"), finished: deps.alertOn("finished") },
@@ -359,8 +395,10 @@ function folderProblem(deps, status) {
 async function buildAndPublish(st, deps, now, mem, ok, all, need, fin, refresh) {
   const input = gather(st, deps, now, all, need, fin);
   const prevDone = deps.shared(KEY_NOTCH_DONE) ?? {};
-  const { state, done } = buildState(input, mem, prevDone, now);
+  const prevSeen = deps.shared(KEY_NOTCH_SEEN) ?? {};
+  const { state, done, seen } = buildState(input, mem, prevDone, now, prevSeen);
   if (done !== prevDone) deps.setShared(KEY_NOTCH_DONE, done);
+  if (seen !== prevSeen) deps.setShared(KEY_NOTCH_SEEN, seen);
   const key = JSON.stringify({ ...state, at: 0 });
   if (key !== st.lastKey || (refresh && now - st.lastWriteAt >= REFRESH_MS)) {
     if (await publish(st, deps, state, ok, key)) st.wroteNotes = true;
@@ -567,7 +605,10 @@ async function answerKey(c) {
   mem.spent.set(binding.key, deps.now());   // the next firing re-issues an id for the same standing request: that one must not answer it again
   mem.ids.delete(id);   // single use: a replay finds no id (R2)
   const send = approval ? () => deps.approve(address, card.request, kind === "allow") : () => deps.answer(address, card.request, answers);
-  say(wording(await guarded(send, mem, deps, entry.at)(), approval ? AGENT_CHANGED : STOPPED_ANSWER));
+  const res = await guarded(send, mem, deps, entry.at)();
+  const refused = res?.lines?.find((l) => l?.type === "done");
+  if (!res?.error && refused?.result === "changed" && refused?.keys === "none") mem.spent.delete(binding.key);   // refused with no key sent: the request still stands and is not spent
+  say(wording(res, approval ? AGENT_CHANGED : STOPPED_ANSWER));
 }
 
 // Clear & re-enter: the run the in-app buttons use (reenter-run.js). The reply is read fresh; its prompt and log must be
