@@ -225,7 +225,10 @@ export function buildState(input, mem, done, now, seenMap = {}) {
   };
   const readyNow = new Set(ready.map((r) => r.address));
   for (const k of [...mem.readyAt.keys()]) if (!readyNow.has(k)) mem.readyAt.delete(k);
-  for (const id of [...mem.ids.keys()]) if (!used.has(id)) mem.ids.delete(id);
+  // A finished note's binding outlives a need that began under CARD_MS ago: if the need was a blip, the note comes back
+  // under the same key (same doneAt) and so the same id, and the notch does not show it again.
+  const blipping = (b) => b.kind.startsWith("finished") && needingNow.has(b.address) && now - (mem.needingAt.get(b.address) ?? now) < CARD_MS;
+  for (const [id, b] of [...mem.ids]) if (!used.has(id) && !blipping(b)) mem.ids.delete(id);
 
   const results = {};
   for (const [nonce, r] of [...mem.results]) {

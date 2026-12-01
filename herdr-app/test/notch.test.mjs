@@ -1969,7 +1969,8 @@ test("a_tab_done_while_needing_gets_its_finished_note_when_the_need_clears", () 
 });
 
 // Catches: a finished tab whose status flickers into "needs" for one tick and back restarting its finished note at the
-// blip's end (a later createdAt, so the note's 45 s window and its banner start over, and it is shown again).
+// blip's end (a later createdAt, so the note's 45 s window and its banner start over), and a new id for it (the notch app
+// keys its shown / auto-hide state by id, so the note pops up again).
 test("a_done_tab_that_blips_into_needs_for_under_3_s_keeps_its_finished_time", () => {
   const mem = freshMemory({ t1: "working" });
   const done = { address: "t1", path: "/log/t1.jsonl", status: "done", title: "x", where: "app", handoff: null };
@@ -1979,6 +1980,7 @@ test("a_done_tab_that_blips_into_needs_for_under_3_s_keeps_its_finished_time", (
   assert.deepEqual(r2.state.notes.map((n) => n.kind), ["approval"], "the blip shows its need");
   const r3 = build(input({ agents: [done] }), mem, r2.done, T0 + 2000);
   assert.deepEqual(r3.state.notes.map((n) => [n.kind, n.createdAt]), [["finished", T0]], "the blip (1 s) did not restart the finished note");
+  assert.equal(r3.state.notes[0].id, r1.state.notes[0].id, "and it is the same id, so the notch does not show it again");
   assert.equal(r3.done.t1, T0);
   // a need that stood for CARD_MS or more does restart it (the existing rule, at the boundary)
   const r4 = build(input({ agents: [done], needs: [needRow("t1", C.approval)] }), mem, r3.done, T0 + 3000);
