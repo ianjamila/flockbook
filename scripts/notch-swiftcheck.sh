@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs the NotchKit unit tests of a worktree without touching its own Package.swift: builds a throwaway Swift package
-# whose Sources/NotchKit and Tests/NotchKitTests are symlinks into that worktree, then runs `swift test` there.
+# whose Sources/NotchKit and Tests/NotchKitTests are fresh COPIES of that worktree's folders (replaced on every run, so
+# the run tests exactly the tree it was given and nothing links back into the worktree), then runs `swift test` there.
+# The build dir's .build is kept between runs, so builds stay incremental.
 #   scripts/notch-swiftcheck.sh <worktree-path> [build-dir]
 # build-dir defaults to ${TMPDIR:-/tmp}/notch-swiftcheck; it is large, so keep it OUT of any repo or notes folder.
 # Toolchain: the package needs Swift tools >= 6.2. The system swift may be older (6.0.3 here); swiftly's 6.2.x is reached
@@ -31,8 +33,9 @@ fi
 
 PKG="${2:-${TMPDIR:-/tmp}/notch-swiftcheck}"
 mkdir -p "$PKG/Sources" "$PKG/Tests"
-ln -sfn "$WT/Sources/NotchKit" "$PKG/Sources/NotchKit"
-ln -sfn "$WT/Tests/NotchKitTests" "$PKG/Tests/NotchKitTests"
+rm -rf "$PKG/Sources/NotchKit" "$PKG/Tests/NotchKitTests"
+cp -R "$WT/Sources/NotchKit" "$PKG/Sources/NotchKit"
+cp -R "$WT/Tests/NotchKitTests" "$PKG/Tests/NotchKitTests"
 cd "$PKG"
 FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 cat > Package.swift <<PKGEOF
