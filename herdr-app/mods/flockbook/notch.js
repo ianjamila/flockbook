@@ -252,7 +252,7 @@ export const REFRESH_MS = 3000;    // state.json is rewritten at least this ofte
 export const FOLDER_MS = 10_000;   // the folder is inspected this often (R9)
 export const CARD_MS = 3000;       // a tab's card is read at most this often
 export const HANDOFF_MS = 15_000;  // a finished tab's hand-off is read at most this often (it rarely changes)
-const FRONT_MS = 4000;             // a front record is valid this long (twice the refresh, so one missed write is covered); the hook's 6 s wait is longer, so with a slow remote read a tab can get both a banner and a note (filed as a follow-up)
+const FRONT_MS = 4000;             // a front record is valid this long (twice the refresh, so one missed write is covered); the hook now waits 15 s (Ruling O), which leaves 11 s for a slow remote read, so a tab with both a banner and a note is covered
 const FRONT_REFRESH_MS = 2000;     // and rewritten when this old, even unchanged
 export const READ_DEADLINE_MS = 10_000;   // a background read or a state write still out after this long no longer blocks the next one
 export const PROBLEM = "Notch folder is not private: notes and actions are off";
@@ -396,6 +396,11 @@ async function publish(st, deps, state, ok, key = null) {
   if (st.writing && deps.now() - st.writing.at < READ_DEADLINE_MS) return false;
   // A write still out after READ_DEADLINE_MS is given up: this one takes its place, and the old one's late end changes nothing
   // (it holds a ticket that is no longer `st.writing`), so it never overwrites the newer `expected` / `lastKey`.
+  // Nor can its host write, if still in flight, overwrite the newer file: the host write is compare-and-swap on `expected`.
+  // Both writes carry the same `expected` (the old text: `st.expected` only moves when a write finishes), so whichever
+  // reaches the host second finds the text changed and is refused. If the newer one landed first, the late one's `expected`
+  // no longer matches; if the late one landed first, the newer one is refused, forgets `expected` and reads the file again.
+  // (State texts carry `at`, so a later text never equals an older `expected`.)
   const ticket = { at: deps.now() };
   st.writing = ticket;
   const current = () => st.writing === ticket;
