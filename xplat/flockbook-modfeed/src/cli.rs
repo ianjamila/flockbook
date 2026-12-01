@@ -457,7 +457,7 @@ pub fn locked_find(terminal: &str, cache: Option<&Path>, recheck: bool) -> Resul
     let held = keylock::take_default(&id).map_err(|why| Gate::Done(keylock::refusal(why, false)))?;
     let (found, was, client) = find(terminal, cache, recheck).map_err(|(code, message)| Gate::Error(code, message))?;
     if found.pane.terminal_id != id {
-        return Err(Gate::Done(cards::agent_changed()));
+        return Err(Gate::Done(cards::agent_changed().no_keys()));
     }
     Ok((held, found, was, client))
 }

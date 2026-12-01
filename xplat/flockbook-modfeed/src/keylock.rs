@@ -57,12 +57,12 @@ pub const NO_LOCK: &str = "Flockbook cannot make sure nothing else types into th
 
 /// The answer of a keyed command that found the tab busy. `reenter`: the wording of Clear & re-enter.
 pub fn busy_done(reenter: bool) -> Done {
-    Done::new("busy", Some(if reenter { BUSY_REENTER } else { BUSY }))
+    Done::new("busy", Some(if reenter { BUSY_REENTER } else { BUSY })).no_keys()
 }
 
 /// The answer of a keyed command that could not take the lock at all.
 pub fn no_lock_done() -> Done {
-    Done::new("no_lock", Some(NO_LOCK))
+    Done::new("no_lock", Some(NO_LOCK)).no_keys()
 }
 
 /// The refusal for a failed take.

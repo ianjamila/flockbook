@@ -198,6 +198,7 @@ fn approve_refuses_while_held() {
     let _held = keylock::take(dir.path(), "t1").unwrap();
     let d = cli::keys("hc:t1", None, None, Keys::Approve { request: "x".into(), allow: true });
     assert_eq!(d["result"], "busy", "{d}");
+    assert_eq!(d["keys"], "none", "a busy tab typed nothing, and the reply says so ({d})");
     assert!(fake.calls("terminal.send").is_empty() && fake.keys().is_empty(), "no key went out");
 }
 

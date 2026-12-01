@@ -168,3 +168,76 @@ fn cards_on_a_fake_core() {
     let call = fake.calls("terminal.send").last().cloned().unwrap();
     assert!(sent.result == "sent" && call["text"] == "hello" && call["terminal"] == "t1", "send: terminal.send to the terminal ({sent:?})");
 }
+
+/// The mod frees a refused approval or answer only when the reply says `keys: "none"`: nothing was typed. Catches: a
+/// refusal that serialises without it (the request then stays spent and the notch can only offer Open), and the field on
+/// a reply where a key went or may still arrive (the request would be offered again).
+#[test]
+fn approve_and_answer_say_keys_none_only_when_nothing_went() {
+    let keys = |d: &cards::Done| serde_json::to_value(d).unwrap().get("keys").cloned();
+    let fake = FakeHc::start();
+    fake.set_terminals(vec![claude("t1", "blocked", "permission")]);
+    let hc = HcClient::new(HcSession::new(&fake.path), 10, 60);
+    let pane = pane_of(&hc, "t1");
+    let box_of = |cmd: &str| format!("Bash command\n  {cmd}\nDo you want to proceed?\n❯ 1. Yes\n  2. No");
+    fake.set_screen("t1", &box_of("rm -rf build"));
+    let id = cards::card(&pane, &hc, None, false, None).request.unwrap();
+    let none = Some(serde_json::json!("none"));
+
+    // Another request than the one on screen: nothing typed.
+    let wrong = cards::approve(&pane, &hc, None, "screen-other", true, None);
+    assert!(wrong.result == "changed" && keys(&wrong) == none, "approve, other request ({wrong:?})");
+
+    // The box changes between the first read and the key (a second `terminal.list` is the agent re-read right before
+    // it): the claim is given back, no key went.
+    let flip = Arc::new(Mutex::new(0usize));
+    let f = flip.clone();
+    fake.on_call(Some(Arc::new(move |m, st| {
+        if m == "terminal.list" {
+            let mut n = f.lock().unwrap();
+            *n += 1;
+            if *n == 2 {
+                st.screens.insert("t1".into(), "Bash command\n  ls\nDo you want to proceed?\n❯ 1. Yes\n  2. No".into());
+            }
+        }
+    })));
+    let k0 = fake.keys().len();
+    let late = cards::approve(&pane, &hc, None, &id, true, None);
+    fake.on_call(None);
+    assert!(*flip.lock().unwrap() >= 2, "the box changed on the second agent read");
+    assert!(late.result == "changed" && keys(&late) == none && fake.keys().len() == k0, "approve, released after the claim ({late:?})");
+
+    // Another program took the pane: nothing typed.
+    fake.set_screen("t1", &box_of("rm -rf build"));
+    fake.set_terminals(vec![terminal("t1", &["codex"], Some(5151), Some("blocked"), Some("permission"))]);
+    let other = cards::approve(&pane, &hc, None, &id, true, None);
+    assert!(other.result == "changed" && keys(&other) == none, "approve, another agent ({other:?})");
+
+    // An agent that cannot be told apart: nothing typed.
+    fake.set_terminals(vec![terminal("t1", &["claude"], None, Some("blocked"), Some("permission"))]);
+    let bare = pane_of(&hc, "t1");
+    let bid = cards::card(&bare, &hc, None, false, None).request.unwrap_or("x".into());
+    let nid = cards::approve(&bare, &hc, None, &bid, true, None);
+    assert!(nid.result == "no-identity" && keys(&nid) == none, "approve, no identity ({nid:?})");
+
+    // The question on screen is not the one asked for: nothing typed.
+    fake.set_terminals(vec![claude("t1", "blocked", "question")]);
+    fake.set_screen("t1", QUESTION);
+    let qpane = pane_of(&hc, "t1");
+    let q = cards::answer(&qpane, &hc, None, "screen-nope", &[QuestionAnswer { picks: vec![1], other: None }]);
+    assert!(q.result == "changed" && keys(&q) == none, "answer, other request ({q:?})");
+
+    // A key went out: no field. (The reply must never say "none" there.)
+    fake.set_terminals(vec![claude("t1", "blocked", "permission")]);
+    fake.set_screen("t1", &box_of("rm -rf build"));
+    let sent = cards::approve(&pane, &hc, None, &id, true, None);
+    assert!(sent.result == "sent" && keys(&sent).is_none(), "approve, sent ({sent:?})");
+    // A key may still arrive: no field.
+    let slow = HcClient::new(HcSession::new(&fake.path), 1, 2);
+    fake.set_screen("t1", &box_of("cat notes"));
+    let id2 = cards::card(&pane, &hc, None, false, None).request.unwrap();
+    fake.keys_delay(2.0);
+    let held = cards::approve(&pane, &slow, None, &id2, true, None);
+    fake.keys_delay(0.0);
+    assert!(held.result == "unconfirmed" && keys(&held).is_none(), "approve, unconfirmed ({held:?})");
+}

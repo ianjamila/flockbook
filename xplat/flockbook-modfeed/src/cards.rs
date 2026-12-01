@@ -64,11 +64,21 @@ pub struct Done {
     pub result: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// `"none"` only on a reply where no key could have been typed (an `approve` or `answer` refused before any key,
+    /// or after its claim was given back). The mod frees the request for another press on it; a reply without the
+    /// field (a sent, held or doubtful one, or an older helper) keeps the request spent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<&'static str>,
 }
 
 impl Done {
     pub fn new(result: &str, message: Option<&str>) -> Done {
-        Done { t: "done", result: result.into(), message: message.map(String::from) }
+        Done { t: "done", result: result.into(), message: message.map(String::from), keys: None }
+    }
+    /// Says no key was typed. Only for a reply that is certain of it.
+    pub fn no_keys(mut self) -> Done {
+        self.keys = Some("none");
+        self
     }
 }
 
@@ -183,7 +193,7 @@ pub fn already_answered() -> Done {
 }
 /// Another press of this prompt (another view, or a double key) was being handled: nothing went out from this one.
 pub fn busy() -> Done {
-    Done::new("busy", Some("Another press was being handled at the same moment, so this one sent nothing. Press again."))
+    Done::new("busy", Some("Another press was being handled at the same moment, so this one sent nothing. Press again.")).no_keys()
 }
 
 pub enum Current {
@@ -330,14 +340,14 @@ fn from_log(pending: &Option<PermissionRequest>, id: &str) -> bool {
 }
 
 pub fn approve<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Path>, request: &str, allow: bool, cache: Option<&Path>) -> Done {
-    let changed = || Done::new("changed", Some("the approval on screen is not the one shown"));
+    let changed = || Done::new("changed", Some("the approval on screen is not the one shown")).no_keys();
     let Some(agent) = &pane.agent else { return changed() };
     let Some(Current::Approval { id, command, tool, pending, .. }) = current(pane, screen, log) else { return changed() };
     if id != request {
         return changed();
     }
     if !keygate::passes(screen, Some(&gate(pane)), &pane.id, None, None) {
-        return refused(pane);
+        return refused(pane).no_keys();
     }
     // One answer per prompt, across runs and views: claimed before the key; kept when the key went out or may still
     // land; given back when nothing went out.
@@ -348,7 +358,9 @@ pub fn approve<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Pat
         Claim::Got => {}
         Claim::Taken => return already_answered(),
         Claim::Busy => return busy(),
-        Claim::Wait => return Done::new("busy", Some("The last answer's key may still be arriving, so this one sent nothing. Wait a few seconds and press again.")),
+        Claim::Wait => {
+            return Done::new("busy", Some("The last answer's key may still be arriving, so this one sent nothing. Wait a few seconds and press again.")).no_keys()
+        }
     }
     // The screen is read again right before the key, and the key goes only while the box is still this id.
     match approval::respond_if_open(screen, &pane.id, &id, allow, &agent.kind, blocked, pending.as_ref(), Some(&gate(pane))) {
@@ -359,7 +371,9 @@ pub fn approve<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Pat
         }
         Ok(false) => {
             answered.release(&pane.id, &id);
-            Done::new("changed", Some("the prompt on screen is not the one shown"))
+            let d = Done::new("changed", Some("the prompt on screen is not the one shown"));
+            // Grok's deny moves the focus with a Down key before it gives up: that is a key typed.
+            if agent.kind == "grok" { d } else { d.no_keys() }
         }
         Err(HerdrError::Timeout(_)) => {
             // hc may still hold the key for its typing-quiet rule: not "nothing sent". The claim stays while blocked.
@@ -402,10 +416,10 @@ pub fn parse_answers(json: &str) -> Option<Vec<QuestionAnswer>> {
 
 pub fn answer<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Path>, request: &str, answers: &[QuestionAnswer]) -> Done {
     let Some(Current::Question(mut q)) = current(pane, screen, log) else {
-        return Done::new("changed", Some("the question on screen is not the one shown"));
+        return Done::new("changed", Some("the question on screen is not the one shown")).no_keys();
     };
     if q.tool_use_id != request {
-        return Done::new("changed", Some("the question on screen is not the one shown"));
+        return Done::new("changed", Some("the question on screen is not the one shown")).no_keys();
     }
     let g = gate(pane);
     let r = (|| -> Result<Option<Done>, HerdrError> {
