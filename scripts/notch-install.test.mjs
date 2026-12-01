@@ -13,8 +13,10 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "notch-install.sh")
 const worlds = [];
 after(() => { for (const w of worlds) rmSync(w, { recursive: true, force: true }); });
 
-// Runs the installer in a fresh world. `codesign` / `bootstrap` = "ok" | "fail". The old app holds the text OLD.
-function install({ codesign = "ok", bootstrap = "ok", killedMidSwap = false } = {}) {
+// Runs the installer in a fresh world. `codesign` = "ok" | "fail" | "verify-fail" (only
+// `--verify` fails); `bootstrap` = "ok" | "fail"; `failSwap` makes the move of the new bundle into place fail; `oldPlist`
+// puts a LaunchAgent plist on disk before the run. The old app holds the text OLD. `calls` = every launchctl call, one per line.
+function install({ codesign = "ok", bootstrap = "ok", killedMidSwap = false, failSwap = false, oldPlist = false } = {}) {
   const w = mkdtempSync(join(tmpdir(), "notch-install-"));
   worlds.push(w);
   const apps = join(w, "home", "Applications");
@@ -28,11 +30,16 @@ function install({ codesign = "ok", bootstrap = "ok", killedMidSwap = false } = 
   if (killedMidSwap) renameSync(join(apps, "Flockbook Notch.app"), join(apps, "Flockbook Notch.app.old"));
   const tool = (name, body) => { writeFileSync(join(w, "fake", name), `#!/bin/sh\n${body}\n`); chmodSync(join(w, "fake", name), 0o755); };
   tool("swift", `case "$*" in *--show-bin-path*) echo "${join(w, "build")}" ;; esac\nexit 0`);
-  tool("codesign", codesign === "fail" ? 'echo "codesign boom: cannot sign" >&2\nexit 1' : "exit 0");
-  tool("launchctl", bootstrap === "fail" ? 'if [ "$1" = bootstrap ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nexit 0' : "exit 0");
+  const calls = join(w, "launchctl.calls");
+  writeFileSync(calls, "");
+  if (oldPlist) { mkdirSync(join(w, "home", "Library", "LaunchAgents"), { recursive: true }); writeFileSync(join(w, "home", "Library", "LaunchAgents", "dev.flockbook.notch.plist"), "OLDPLIST"); }
+  if (failSwap) tool("mv", 'case "$1" in *.new) echo "mv boom: disk full" >&2; exit 1 ;; esac\nexec /bin/mv "$@"');
+  tool("codesign", codesign === "fail" ? 'echo "codesign boom: cannot sign" >&2\nexit 1'
+    : codesign === "verify-fail" ? 'if [ "$1" = --verify ]; then echo "codesign boom: invalid signature" >&2; exit 1; fi\nexit 0' : "exit 0");
+  tool("launchctl", `echo "$*" >> "${calls}"\n` + (bootstrap === "fail" ? 'if [ "$1" = bootstrap ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nexit 0' : "exit 0"));
   tool("sleep", "exit 0");   // the 30 s of bootstrap retries must not take 30 s here
   const r = spawnSync("/bin/bash", [SCRIPT], { env: { HOME: join(w, "home"), PATH: `${join(w, "fake")}:/usr/bin:/bin` }, encoding: "utf8" });
-  return { r, out: `${r.stdout}${r.stderr}`, oldBin, beside: readdirSync(apps).filter((n) => n !== "Flockbook Notch.app") };
+  return { r, out: `${r.stdout}${r.stderr}`, calls: readFileSync(calls, "utf8").split("\n").filter(Boolean), oldBin, beside: readdirSync(apps).filter((n) => n !== "Flockbook Notch.app") };
 }
 
 test("a failing codesign leaves the old app in place, exits non-zero and shows codesign's message", () => {
@@ -61,4 +68,42 @@ test("a leftover .old that is the only copy is put back, not deleted, when the n
   assert.notEqual(r.status, 0);
   assert.equal(readFileSync(oldBin, "utf8"), "OLD", "the app is back where it belongs");
   assert.deepEqual(beside, []);
+});
+
+// Catches: bootout stopped the running notch, a later step failed, the old app came back on disk but the agent stayed
+// stopped, so the notch was gone from the screen until someone noticed.
+test("a swap that fails after bootout puts the old app back, restarts the agent once and prints the manual line", () => {
+  const { r, out, calls, oldBin, beside } = install({ failSwap: true, oldPlist: true });
+  assert.notEqual(r.status, 0);
+  assert.match(out, /mv boom/);
+  assert.equal(readFileSync(oldBin, "utf8"), "OLD", "the old app is back");
+  assert.deepEqual(beside, []);
+  assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 1, "one bootstrap attempt from the plist on disk");
+  assert.match(out, /launchctl bootstrap gui\/\d+ .*dev\.flockbook\.notch\.plist/);
+});
+
+// Catches: with no plist on disk (first install) the cleanup must not call bootstrap on a missing file, but still tell the owner.
+test("a failed swap with no plist on disk prints the manual line and does not call bootstrap", () => {
+  const { r, out, calls } = install({ failSwap: true });
+  assert.notEqual(r.status, 0);
+  assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 0);
+  assert.match(out, /Start it by hand:  launchctl bootstrap/);
+});
+
+// Catches: a new bundle that moved into place but does not verify (corrupt copy, signature lost in the move) stayed
+// installed and launchd then started a broken app.
+test("a bundle that fails codesign --verify after the move is a failed swap: the old app is back and the exit is non-zero", () => {
+  const { r, out, oldBin, beside } = install({ codesign: "verify-fail" });
+  assert.notEqual(r.status, 0);
+  assert.match(out, /invalid signature/);
+  assert.equal(readFileSync(oldBin, "utf8"), "OLD");
+  assert.deepEqual(beside, []);
+});
+
+// Catches: the success path losing its restart (the cleanup's bootstrap must not run, or run twice, after a good start).
+test("a good run bootstraps exactly once and prints no manual line", () => {
+  const { r, out, calls } = install({ oldPlist: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 1);
+  assert.doesNotMatch(out, /Start it by hand/);
 });

@@ -35,9 +35,18 @@ mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 NEW="$APP.new"
 OLD="$APP.old"
 SWAPPED=no
+AGENT=running   # running -> stopped (after bootout) -> tried (the bootstrap loop below ran and prints its own manual line) -> started
 cleanup() {   # runs on every exit: a half-built bundle never stays; a swap that did not finish puts the old app back
+  local status=$?
   rm -rf "$NEW"
   if [ "$SWAPPED" = half ] && [ -d "$OLD" ]; then rm -rf "$APP"; mv "$OLD" "$APP"; fi
+  # bootout ran but the agent never came back: do not leave the Mac without the notch. Restart it once from the plist
+  # that is on disk (the old one when the run died before writing the new one) and always print the manual line.
+  if [ "$AGENT" = stopped ]; then
+    if [ -f "$PLIST" ]; then launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || true; fi
+    echo "Flockbook Notch was stopped and is not running. Start it by hand:  launchctl bootstrap $DOMAIN $PLIST" >&2
+  fi
+  return $status
 }
 trap cleanup EXIT
 rm -rf "$NEW"
@@ -51,9 +60,11 @@ codesign -s - --force "$NEW"
 
 # Stop the running copy BEFORE its bundle is replaced (bootout is asynchronous: the retry below waits for it to finish).
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+AGENT=stopped
 if [ -d "$APP" ]; then mv "$APP" "$OLD"; fi
 SWAPPED=half
 mv "$NEW" "$APP"
+codesign --verify "$APP"   # a bundle that does not verify after the move counts as a failed swap: cleanup puts the old one back
 SWAPPED=done
 rm -rf "$OLD"
 
@@ -79,10 +90,12 @@ EOF
 # bootstrap fails with an I/O error while the old job is still going away (live 12-01: longer than 5 s, twice in a
 # row): retry for up to 30 s. Every failed attempt's stderr is printed (try N: ...), so a changing reason is not lost.
 STARTED=no
+AGENT=tried
 WHY=""
 for i in $(seq 1 60); do
   if WHY="$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1)"; then
     STARTED=yes
+    AGENT=started
     if [ "$i" -gt 1 ]; then echo "launchd started it on try $i"; fi
     break
   fi
