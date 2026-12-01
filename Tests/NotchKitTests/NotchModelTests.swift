@@ -262,3 +262,25 @@ import Testing
         #expect(notchDisplay(Self.inputs(withResult, notice: n, myNonces: ["n": M.now])) == .confirmation("Sent"))
     }
 }
+
+@Suite struct NotchMoreBadgeTests {
+    typealias M = NotchModelTests
+
+    // Catches: a second tab with the same title and place vanishing from the "+N more" badge while an answer is sending.
+    @Test func more_counts_a_same_title_tab_while_a_gone_note_is_sending() {
+        let x = M.note("x")                                                  // the note being answered: its id has left the state
+        var y = M.note("y"); y.title = x.title; y.where = x.where           // its replacement twin (same request, new id)
+        var z = M.note("z"); z.title = x.title; z.where = x.where           // another tab with the same name and place
+        var i = M.inputs(M.state(notes: [y, z]))
+        i.sending = x
+        #expect(notchDisplay(i) == .sending(x, more: 1))
+        // one same-named note and the sent note gone: it is taken for the twin (the request moved on), so 0
+        var j = M.inputs(M.state(notes: [z]))
+        j.sending = x
+        #expect(notchDisplay(j) == .sending(x, more: 0))
+        // the sending note still in the state: itself is excluded by id, a same-named tab counts
+        var k = M.inputs(M.state(notes: [x, z]))
+        k.sending = x
+        #expect(notchDisplay(k) == .sending(x, more: 1))
+    }
+}

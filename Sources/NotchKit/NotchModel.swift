@@ -232,8 +232,13 @@ public func notchDisplay(_ i: NotchInputs) -> NotchDisplay {
 
     if s.settings.glance, let g = s.glance, i.glanceKey || (i.hoverIdle && shown == nil) { return .glance(g) }
     if let shown {
+        // The twin (same title and place) is the same request under a new id: leave out ONE of them, and only when the shown
+        // note itself has left the state. Every other note, a second tab with the same name included, counts.
+        var twinLeft = i.sending != nil && !visible.contains { $0.id == shown.id }
         let more = visible.filter { n in
-            n.id != shown.id && !(i.sending != nil && n.title == shown.title && n.where == shown.where)   // the twin is the same request
+            if n.id == shown.id { return false }
+            if twinLeft, n.title == shown.title, n.where == shown.where { twinLeft = false; return false }
+            return true
         }.count
         return i.sending != nil || i.busy.contains(shown.id) ? .sending(shown, more: more) : .note(shown, more: more)
     }
