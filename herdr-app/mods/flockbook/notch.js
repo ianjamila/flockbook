@@ -15,7 +15,7 @@ import * as sidecar from "./sidecar.js";
 import { AGENT_CHANGED, agentChanged } from "./sidecar.js";
 import { readHandoff, readFull } from "./handoff-read.js";
 import { answersFor, untypeable, UNTYPEABLE, HELPER_NOT_SENT, helperAskOf, STOPPED_ANSWER, cannotType, oneLine, reviewBlocked, REVIEW_OPTION, REVIEW_OWN } from "./cards.js";
-import { begin, reenter, canReenterRead, CHANGED, COPY_FAILED } from "./reenter-run.js";
+import { begin, reenter, canReenterRead, isRunning, CHANGED, COPY_FAILED } from "./reenter-run.js";
 
 export const KEY_NOTCH_DONE = "flockbook.notch.done";   // shared: { [address]: completion time in ms }, written only on change
 // shared: { [seenKey]: first-seen time in ms } for each standing needs note (seenKey = address + request), so a takeover or a
@@ -183,7 +183,9 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     const h = readyRow.get(address)?.handoff ?? a.handoff ?? null;
     if (!h && input.alerts?.finished === false) continue;
     const kind = h ? "finishedHandoff" : "finished";
-    const actions = h ? ["reenter", "copy", "open", "later"] : [...OPEN_LATER];
+    // While a Clear & re-enter is running in this tab its note is re-issued under a new id (the clicked one is spent): Open only,
+    // so a second click cannot start a run that would end with no answer.
+    const actions = h && !isRunning(address) ? ["reenter", "copy", "open", "later"] : [...OPEN_LATER];
     const id = bind(mem, used, { kind, address, path: h?.path ?? a.path, prompt: h?.prompt, file: h?.file, actions, doneAt, createdAt: doneAt, expiresAt: doneAt + FINISHED_MS }, now);
     notes.push({ id, kind, title: `Finished · ${a.title || "Agent"}`, where: whereOf(a), detail: h ? "Ready to continue" : "", actions, choices: [], choiceDetails: [], hint: null, createdAt: int(doneAt) });
   }
@@ -194,7 +196,7 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     working: working.map((r) => ({ id: bind(mem, used, { kind: "working", address: r.address, path: r.path, actions: ["open"] }, now), title: r.title, where: whereOf(r) })),
     ready: ready.map((r) => {
       const h = r.handoff;
-      const actions = h?.prompt ? ["reenter", "copy", "open"] : ["open"];   // Re-enter / Copy only for a prompt a finished read gave
+      const actions = h?.prompt && !isRunning(r.address) ? ["reenter", "copy", "open"] : ["open"];   // Re-enter / Copy only for a prompt a finished read gave, and not while a run is on in that tab
       if (!mem.readyAt.has(r.address)) mem.readyAt.set(r.address, int(now));
       // When it finished: its log's last reply, else the completion record, else when this writer first saw it (#13: a
       // reload must not reorder the list). `replyAt` is the same log time for a tab with no prompt (no `handoff`).

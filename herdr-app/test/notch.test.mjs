@@ -1327,7 +1327,7 @@ test("reenter while a run is already on in that tab: nothing starts", async () =
   post(w, clickOn(w, note, "reenter"));
   await fireWith(a, w, 2000, cx);
   assert.equal(calls(w, "reenter").length, 0);
-  assert.equal(a.state.mem.ids.has(note.id), true, "the id is not spent by a click that started nothing");
+  assert.deepEqual(lastState(w).notes.find((n) => n.title.includes("Finished")).actions, ["open", "later"], "the tab's note no longer offers Re-enter while a run is on");
 });
 
 test("takeover while the inner re-enter read is paused: zero reenter calls", async () => {
@@ -1361,6 +1361,24 @@ test("a 12 s re-enter keeps claim and generation and writes its result", async (
   await fireWith(a, w, 15_000, cx);
   assert.equal(resultOf(w, c.nonce), "Sent");
   assert.equal(calls(w, "reenter").length, 1);
+});
+
+// Catches (final review I1, mod side): reenterRun deletes the clicked id after `begin`, so the next state re-issued the
+// finished note and the glance Ready row with live Re-enter / Copy under new ids while the run was still going: a second
+// click hit begin() (null) and ended with no result. While a run is on in the tab they offer Open only.
+test("while_a_reenter_runs_the_finished_note_and_ready_row_offer_open_only", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const hold = deferred(); w.reenterHold = hold;
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  for (let t = 2000; t <= 4000; t += 500) await fireWith(a, w, t, cx);
+  assert.equal(calls(w, "reenter").length, 1, "the run is on, waiting for the helper");
+  const s = lastState(w), mem = a.state.mem;
+  const again = s.notes.find((n) => n.title.includes("Finished"));
+  assert.ok(again && again.id !== note.id, "the note was re-issued under a new id");
+  assert.deepEqual(again.actions, ["open", "later"], "no Re-enter / Copy while the run is on");
+  assert.deepEqual(mem.ids.get(s.glance.ready[0].id).actions, ["open"], "the Ready row has no Re-enter / Copy either");
+  hold.go(); await lag(); await lag(); await lag();
+  assert.equal(calls(w, "reenter").length, 1, "nothing started a second run");
 });
 
 test("a re-enter the helper refused shows the helper's words", async () => {
