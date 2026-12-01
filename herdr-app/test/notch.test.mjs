@@ -1934,6 +1934,36 @@ test("a_hung_card_read_is_retried_after_10_s", async () => {
   assert.equal(a.state.cards.get("t1").card.kind, "approval", "the late result of the abandoned read is ignored");
 });
 
+// Catches (outside review, P2): a tab left `needs` while its card read was in flight, the cache entry was pruned but the read's
+// ticket stayed in `inflight`; when the tab needed again, no new read started and the note waited for the old (possibly hung) one.
+test("a_tab_that_needs_again_reads_at_once_while_its_old_read_hangs", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); w.holds.t1 = [hold];
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  assert.equal(calls(w, "card").length, 1, "the first read is out and held");
+  w.needs = [];
+  await fire(a, w, 1000);                                           // the tab stopped needing: its cache entry is pruned
+  w.needs = ["t1"]; w.cards.t1 = { ...C.approval, request: "toolu_NEW" };
+  await fire(a, w, 2000);
+  assert.equal(calls(w, "card").length, 2, "the new need starts its own read at once");
+  assert.equal(lastState(w).notes[0].kind, "approval", "and its note publishes without waiting for the held read");
+  w.cards.t1 = C.singleQuestion;                                    // the old read finally answers, with something else
+  hold.go(); await lag(); await lag(); await lag();
+  assert.equal(a.state.cards.get("t1").card.request, "toolu_NEW", "the old read changes nothing");
+});
+
+test("a_dropped_memory_forgets_the_reads_in_flight", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); w.holds.t1 = [hold];
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  w.folder.mode = "755";                                            // the folder turned public: the memory is dropped
+  await fire(a, w, 11_000);
+  assert.equal(a.state.inflight.size, 0, "no ticket of the old tenure is left to hold a new read back");
+  hold.go(); await lag();
+});
+
 test("a_timer_error_is_recorded_once", async () => {
   const w = world(); const logs = []; let message = "boom";
   const a = copy(w, "A", { log: (m) => logs.push(String(m)), agents: () => { throw new Error(message); } });

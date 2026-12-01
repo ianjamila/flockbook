@@ -255,7 +255,7 @@ export function newWriterState() {
 const nextEpoch = (e) => (e >= Number.MAX_SAFE_INTEGER ? 0 : e + 1);
 // Forgets everything that belongs to one tenure of the claim: the next one draws a new generation (R2, R20).
 function dropMemory(st) {
-  st.mem = null; st.cards = new Map(); st.hand = new Map();
+  st.mem = null; st.cards = new Map(); st.hand = new Map(); st.inflight.clear();   // a read of the old tenure cannot hold a new one back (its ticket is gone, so it cannot write either)
   st.expected = undefined; st.lastKey = null; st.lastWriteAt = 0; st.wroteNotes = false; st.on = false;
 }
 // This copy's claim is the standing one and has not run out.
@@ -492,8 +492,10 @@ async function firing(cx, now, deps) {
   // (6)
   const all = deps.agents(), need = deps.needing(), fin = deps.finished();
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
-  for (const k of [...st.cards.keys()]) if (!needSet.has(k)) st.cards.delete(k);
-  for (const k of [...st.hand.keys()]) if (!finSet.has(k)) st.hand.delete(k);
+  // A pruned entry's read ticket goes too: the tab may need again before that read ends (or hangs), and then it reads at once;
+  // the old read's live() fails, so it cannot write into the entry it detached from.
+  for (const k of [...st.cards.keys()]) if (!needSet.has(k)) { st.cards.delete(k); st.inflight.delete(`card:${k}`); }
+  for (const k of [...st.hand.keys()]) if (!finSet.has(k)) { st.hand.delete(k); st.inflight.delete(`hand:${k}`); }
   st.on = true;
   startReads(st, deps, now, need, fin, () => { void publishNow(deps); });
   // (7)
