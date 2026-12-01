@@ -292,7 +292,8 @@ export function noteFront(now = Date.now(), deps = defaultDeps) {
   } catch { /* the next tick tries again */ }
 }
 
-// A read that has not landed yet and began under CARD_MS ago: its note is held back (counted, not shown).
+// A read that has not landed yet and began under CARD_MS ago: its note is held back (counted, not shown). A tab with no
+// entry at all (publishNow ran before any firing started its first read) is held back the same way.
 const holding = (e, now) => Boolean(e) && !e.read && now - e.firstSeen < CARD_MS;
 
 // Reads for one address run in the background, one in flight each; what comes back touches the cache only while this
@@ -354,9 +355,9 @@ function gather(st, deps, now, all, need, fin) {
   const handoffOf = (a) => st.hand.get(a.address)?.value ?? null;
   const rec = deps.shared(KEY_NOTCH_FRONT);
   return {
-    needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: holding(e, now), askLine: deps.askLine(a.address) }; }),
+    needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: !e || holding(e, now), askLine: deps.askLine(a.address) }; }),
     agents: all.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, status: a.status, handoff: handoffOf(a) })),
-    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), replyAt: st.hand.get(a.address)?.replyAt ?? null, pending: holding(st.hand.get(a.address), now) })),
+    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), replyAt: st.hand.get(a.address)?.replyAt ?? null, pending: !st.hand.has(a.address) || holding(st.hand.get(a.address), now) })),
     working: all.filter((a) => a.status === "working" && !needSet.has(a.address)).map((a) => ({ ...base(a), path: null })),
     idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address)).length,
     alerts: { needed: deps.alertOn("needed"), finished: deps.alertOn("finished") },

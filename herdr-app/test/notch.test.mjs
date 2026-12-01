@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT, KEY_NOTCH_SEEN, REQUEST_CHANGED, guarded, runAction, startActions } from "../mods/flockbook/notch.js";
+import { newToken, freshMemory, noteFor, buildState, CLIPPED_TITLE, notchTimer, noteFront, folderPrivate, newWriterState, KEY_NOTCH_BUSY, KEY_NOTCH_FRONT, KEY_NOTCH_SEEN, REQUEST_CHANGED, guarded, runAction, startActions, publishNow } from "../mods/flockbook/notch.js";
 import { answersFor, UNTYPEABLE, HELPER_NOT_SENT, STOPPED_ANSWER } from "../mods/flockbook/cards.js";
 import { CHANGED, COPY_FAILED } from "../mods/flockbook/reenter-run.js";
 import { reenterRuns, reentering } from "../mods/flockbook/state.js";
@@ -1691,6 +1691,37 @@ test("publish_now_never_consumes_an_action", async () => {
   assert.equal(calls(w, "approve").length, 0, "the click is still unhandled");
   await fireWith(a, w, 2500, cx);
   assert.deepEqual(calls(w, "approve").map((l) => l.slice(2)), [["t1", "toolu_01AB", true]], "the next full firing handles it");
+});
+
+// Catches (final review I3): publishNow runs without startReads, so a tab that began needing (or finishing) after the last
+// firing has no cache entry; it counted as "not pending" and a note went out as Open/Later, then as Allow (or Re-enter)
+// under a new id one firing later. It must stay a counted row with no note until its first read has started.
+test("publish_now_gives_no_note_to_a_tab_with_no_cache_entry_yet", async () => {
+  const { w, a } = await scene();
+  const A2 = { address: "t2", status: "blocked", title: "Second", space_name: "app", tab: "tb2" };
+  w.agents = [A1, A2]; w.needs = ["t1", "t2"]; w.cards.t2 = { ...C.approval, request: "r-2" };
+  w.now = T0 + 1200;
+  assert.equal(a.state.cards.has("t2"), false, "no firing has started t2's read");
+  assert.equal(await publishNow(a), true, "the state changed (the row is counted)");
+  const s = lastState(w);
+  assert.equal(s.counts.needs, 2, "the row is counted");
+  assert.equal(s.notes.length, 1, "no Open/Later note for t2 that would turn into Allow under a new id");
+  assert.equal(s.glance.needs.length, 2);
+});
+
+test("publish_now_gives_no_note_to_a_finished_tab_with_no_hand_off_entry_yet", async () => {
+  const w = world(); w.agents = [{ ...FIN, status: "working" }]; w.fin = []; w.hand = { t3: HAND };
+  const a = copy(w, "A"), cx = cxOf();
+  await fireWith(a, w, 0, cx); await fireWith(a, w, 500, cx);
+  w.agents = [FIN]; w.fin = ["t3"];   // it finished after the last firing; no firing has read its hand-off
+  w.now = T0 + 700;
+  assert.equal(a.state.hand.has("t3"), false);
+  await publishNow(a);
+  const s = lastState(w);
+  assert.equal(s.notes.length, 0, "no Finished note that would swap to Re-enter / Copy under a new id");
+  assert.equal(s.counts.ready, 1, "the tab is counted");
+  await fireWith(a, w, 1000, cx); await fireWith(a, w, 1500, cx);
+  assert.deepEqual(lastState(w).notes.map((n) => n.kind), ["finishedHandoff"], "the firing reads it, then the note is the full one");
 });
 
 test("a_read_landing_between_ticks_publishes_once_with_a_stable_id", async () => {
