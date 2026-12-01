@@ -272,7 +272,7 @@ test("the wire stays strict: integer times, known kinds, the contract's keys", (
   assert.ok(state.notes.length >= 5);
   for (const n of state.notes) { assert.ok(KINDS.includes(n.kind), n.kind); assert.ok(Number.isInteger(n.createdAt)); }
   for (const r of state.glance.ready) assert.ok(Number.isInteger(r.doneAt));
-  assert.deepEqual(state.glance.limits, { week: "62%", resetsAt: 1_764_600_000_001 });
+  assert.equal(state.glance.limits, null, "owner 12-01: no weekly limit in the notch");
   assert.deepEqual(Object.keys(state).sort(), ["at", "counts", "generation", "glance", "noteTerminals", "notes", "problem", "results", "settings", "v"]);
   assert.deepEqual(Object.keys(state.notes[0]).sort(), ["actions", "choices", "createdAt", "detail", "hint", "id", "kind", "title", "where"]);
   assert.equal(state.generation, mem.generation);
@@ -662,7 +662,7 @@ test("sub-switches reach the state", async () => {
   assert.deepEqual(lastState(w).settings, { notes: true, counts: false, glance: false, floating: true });
 });
 
-test("the live readers feed the glance: working, ready with a hand-off, idle count, limits", async () => {
+test("the live readers feed the glance: working, ready with a hand-off, idle count; never the weekly limit", async () => {
   const w = world();
   const done = { address: "t3", status: "done", title: "✳ Ship it", space_name: "app", tab: "tb3" };
   w.agents = [{ address: "t4", status: "working", title: "✳ Build it", space_name: "app", tab: "tb4" }, done, { address: "t5", status: "idle", title: "", space_name: "app", tab: "tb5" }];
@@ -674,7 +674,7 @@ test("the live readers feed the glance: working, ready with a hand-off, idle cou
   assert.deepEqual(g.working.map((r) => r.title), ["Build it"]);
   assert.deepEqual(g.ready.map((r) => r.title), ["Ship it"]);
   assert.equal(g.idleNoHandoff, 1);
-  assert.deepEqual(g.limits, { week: "62%", resetsAt: T0 + 3_600_000 });
+  assert.equal(g.limits, null, "owner 12-01: a usage reading no longer puts the weekly limit in the notch");
   assert.equal(w.files.get(STATE).includes("SECRET"), false);
 });
 
@@ -1594,4 +1594,15 @@ test("nonces older than 60 s are pruned, and a replay of one is still refused by
   post(w, { ...c, kind: "allow" });
   await fireWith(a, w, 67_000, cx);
   assert.equal(calls(w, "approve").length, n, "the replay is too old to run");
+});
+
+// Live 12-01: the glance shows the first 5 "Ready to continue" rows; in Herdr's order the tab that had just finished
+// sat under "and 11 more" behind tabs done hours before, so the owner could not find its Re-enter / Copy.
+test("glance: Ready to continue lists the newest finished tab first", () => {
+  const mem = mem0();
+  const old = { address: "t1", path: "/log/t1.jsonl", title: "old", where: "app", handoff: handoff("t1") };
+  const fresh = { address: "t2", path: "/log/t2.jsonl", title: "fresh", where: "app", handoff: handoff("t2") };
+  build(input({ ready: [old] }), mem, {}, T0);
+  const { state } = build(input({ ready: [old, fresh] }), mem, {}, T0 + 60_000);
+  assert.deepEqual(state.glance.ready.map((r) => r.title), ["fresh", "old"]);
 });

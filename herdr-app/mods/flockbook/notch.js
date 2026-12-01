@@ -11,7 +11,6 @@ import { agents } from "./parked.js";
 import { setting } from "./config.js";
 import { alertOn, readNotchFlag, setAlert, KEY_NOTCH_PROBLEM } from "./alerts.js";
 import { askOf, askLine } from "./asks.js";
-import { KEY_USAGE, merge, readings } from "./usage.js";
 import * as sidecar from "./sidecar.js";
 import { AGENT_CHANGED, agentChanged } from "./sidecar.js";
 import { readHandoff, readFull } from "./handoff-read.js";
@@ -164,10 +163,10 @@ export function buildState(input, mem, done, now) {
       if (!mem.readyAt.has(r.address)) mem.readyAt.set(r.address, int(now));
       return { id: bind(mem, used, { kind: "ready", address: r.address, path: h?.path ?? r.path, prompt: h?.prompt, file: h?.file, actions }, now),
         title: r.title, where: whereOf(r), doneAt: int(nextDone[r.address] ?? mem.readyAt.get(r.address)) };
-    }),
+    }).sort((x, y) => y.doneAt - x.doneAt),   // newest first: the glance shows only the first few (live 12-01)
     idleNoHandoff: int(input.idleNoHandoff ?? 0) || 0,
     alerts: { needed: input.alerts?.needed !== false, finished: input.alerts?.finished !== false },
-    limits: input.limits?.week != null && Number.isFinite(Number(input.limits.resetsAt)) ? { week: String(input.limits.week), resetsAt: int(input.limits.resetsAt) } : null,
+    limits: null,   // owner 12-01: no weekly limit in the notch (kept as null: the installed app decodes the key)
   };
   const readyNow = new Set(ready.map((r) => r.address));
   for (const k of [...mem.readyAt.keys()]) if (!readyNow.has(k)) mem.readyAt.delete(k);
@@ -238,19 +237,6 @@ async function folderStatus(deps) {
   } catch { return "unsafe"; }
 }
 export const folderPrivate = async (deps) => (await folderStatus(deps)) === "private";
-
-// The weekly limit the glance shows: the Claude account most used this week, as "62%" with its reset in ms. Null with
-// no reading, or when the week has reset since the reading.
-export function limitsOf(data, now) {
-  let best = null;
-  for (const a of merge(readings(data)).claude) {
-    const w = a.reading?.weekly;
-    if (!w || !Number.isFinite(w.resets_at) || w.resets_at * 1000 <= now) continue;
-    const used = Number.isFinite(w.used) ? w.used : 100 - w.left;
-    if (!best || used > best.used) best = { used, resetsAt: w.resets_at * 1000 };
-  }
-  return best ? { week: `${Math.round(best.used)}%`, resetsAt: Math.round(best.resetsAt) } : null;
-}
 
 // The tab in front: the agent the visible Flockbook chat shows, else the focused terminal. Written from each top
 // view's 1 s timer, only while this window is the active one, and only when it changed or is a second old (R10, R21, R22).
@@ -328,7 +314,6 @@ function gather(st, deps, now, all, need, fin) {
     idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address)).length,
     alerts: { needed: deps.alertOn("needed"), finished: deps.alertOn("finished") },
     settings: settingsOf(deps, true),
-    limits: limitsOf(deps.usage(), now),
     front: rec && rec.at <= now + FRONT_MS && now - rec.at < FRONT_MS ? rec.address ?? null : null,
   };
 }
@@ -610,6 +595,6 @@ export const defaultDeps = {
   approve: sidecar.approve, answer: sidecar.answer, reenterHelper: sidecar.reenter, hasCommand: sidecar.hasCommand,
   readFull, showAgent, setAlert,
   agents, needing, finished, askLine: (address) => askLine(askOf(address)),
-  usage: () => shared(KEY_USAGE), setting, alertOn,
+  setting, alertOn,
   window, focused, shownScreen, currentAgent,
 };
