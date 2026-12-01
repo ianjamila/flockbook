@@ -38,8 +38,8 @@ public struct NotchClicks: Sendable {
     }
 
     /// Writes what waited for `actions.json` (a click older than `NotchTiming.actionKeepMs` is dropped, never written
-    /// late). true = nothing is left waiting; false = still waiting, with `lastError` set when the cause is not just an
-    /// unreadable file. Throws nothing.
+    /// late). true = nothing is left waiting (`lastError` cleared); false = still waiting, and `lastError` is always set:
+    /// to "cannot be read" when the file is unreadable, or to the thrown error when the write failed. Throws nothing.
     public mutating func tick(store: NotchStore, now: Int64) -> Bool {
         guard !outbox.queued.isEmpty else { return true }
         do {

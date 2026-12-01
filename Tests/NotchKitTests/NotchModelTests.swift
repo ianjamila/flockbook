@@ -285,6 +285,34 @@ import Testing
     }
 }
 
+extension NotchMoreBadgeTests {
+    // Catches: an OLDER tab with the same name being taken for the sent note's twin (a twin is re-issued AFTER the sent note).
+    @Test func more_tells_an_older_same_named_tab_from_the_twin() {
+        let x = M.note("x", createdAt: 5)                                    // the sent note, gone from the state
+        var older = M.note("o", createdAt: 2); older.title = x.title; older.where = x.where
+        var twin = M.note("t", createdAt: 6); twin.title = x.title; twin.where = x.where
+        var i = M.inputs(M.state(notes: [older]))
+        i.sending = x
+        #expect(notchDisplay(i) == .sending(x, more: 1))                     // older: a second tab, not the twin
+        var j = M.inputs(M.state(notes: [twin]))
+        j.sending = x
+        #expect(notchDisplay(j) == .sending(x, more: 0))                     // created after: the twin
+        var k = M.inputs(M.state(notes: [older, twin]))
+        k.sending = x
+        #expect(notchDisplay(k) == .sending(x, more: 1))                     // both: only the twin is left out
+    }
+
+    // Catches: a shown note that is still in the state but hidden (dismissed) being treated as gone, dropping a same-named tab.
+    @Test func more_keeps_a_same_named_tab_when_the_sent_note_is_hidden_but_present() {
+        let x = M.note("x")
+        var z = M.note("z"); z.title = x.title; z.where = x.where
+        var i = M.inputs(M.state(notes: [x, z]))
+        i.sending = x
+        i.dismissed = [x.id]
+        #expect(notchDisplay(i) == .sending(x, more: 1))
+    }
+}
+
 @Suite struct NotchQuestionsContractTests {
     // Catches: a mod from before #9 (no `questions`) failing to decode, or a new note losing its questions.
     @Test func note_with_questions_decodes_and_old_note_decodes_nil() throws {
