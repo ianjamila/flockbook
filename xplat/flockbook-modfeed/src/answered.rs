@@ -5,6 +5,12 @@
 //! A claim names its prompt by the screen id and by the tool and command (a resized pane re-wraps the box and gives it
 //! another screen id, but it is the same prompt). A claim holds up to `HELD_WAIT`; a held key holds it as long as the
 //! agent stays blocked. It goes only on positive evidence that its prompt left (`seen`).
+//!
+//! One exception: a NEW log request id (`toolu_...`) is a new prompt, even with the same tool and command, when the
+//! claim is for a log id too and its key is CONFIRMED sent and not held (`confirm`, after the key was typed). An
+//! identical second approval then shows its note at once instead of after `HELD_WAIT`. A key still in flight, a held
+//! key, and any claim or box known only by a screen id (the log may lag the screen) keep the tool and command match,
+//! so a key never answers a prompt the user did not see.
 
 use crate::protocol::fnv1a;
 use serde::{Deserialize, Serialize};
@@ -23,6 +29,15 @@ struct Mark {
     tool: String,
     command: String,
     held: bool,
+    /// The id came from the agent's log (`toolu_...`), not from the screen; 0/false in a claim written before this.
+    #[serde(default)]
+    from_log: bool,
+    /// The key was typed (`confirm`). A claim is written with false before the key goes out.
+    #[serde(default)]
+    sent: bool,
+    /// When `confirm` marked it (ms since 1970).
+    #[serde(default)]
+    sent_at: u64,
     /// When `hold` marked it (ms since 1970); 0 in a claim written before s35.
     #[serde(default)]
     held_at: u64,
@@ -86,10 +101,20 @@ impl FeedAnswered {
     /// The same prompt: its id, or its tool and command (a re-wrapped box). A box with neither read (clipped: taller
     /// than the pane) is known by its id alone: every clipped box has the same empty tool and command, so one press
     /// would otherwise mark the next clipped box answered too (s35: five migrations, one Allow each).
-    fn same(m: &Option<Mark>, id: &str, tool: &str, command: &str) -> bool {
+    ///
+    /// Not the same prompt, though the tool and command match: both ids come from the log, they differ, and the claim's
+    /// key is confirmed sent and not held. The agent asked again with a new request id. (`sent` is set only after the
+    /// key was typed; an unconfirmed or held key may still land, so it keeps blocking whatever the new id.)
+    fn same(m: &Option<Mark>, id: &str, from_log: bool, tool: &str, command: &str) -> bool {
         let Some(m) = m else { return false };
+        if m.id == id {
+            return true;
+        }
         let flat = Self::flat(command);
-        m.id == id || ((!tool.is_empty() || !flat.is_empty()) && m.tool == tool && m.command == flat)
+        if (tool.is_empty() && flat.is_empty()) || m.tool != tool || m.command != flat {
+            return false;
+        }
+        !(m.from_log && from_log && m.sent && !m.held)
     }
 
     /// A clipped box's key that timed out less than `HELD_GUARD` ago (a time off by more than that either way: no).
@@ -121,9 +146,9 @@ impl FeedAnswered {
     /// Runs under a lock in the folder (`ClaimLock`): two runs that press at the same moment never both claim.
     /// The mark is written to a temp file and then hard-linked to the claim name, so the claim never exists without
     /// its content. A file there that did not parse is removed only when older than `UNREAD_GRACE`.
-    pub fn claim(&self, terminal: &str, id: &str, tool: &str, command: &str, blocked: bool, now: SystemTime) -> Claim {
+    pub fn claim(&self, terminal: &str, id: &str, from_log: bool, tool: &str, command: &str, blocked: bool, now: SystemTime) -> Claim {
         let (Some(folder), Some(path)) = (self.folder(terminal), self.file(terminal, id)) else { return Claim::Got };
-        if self.is_claimed(terminal, id, tool, command, blocked, now) {
+        if self.is_claimed(terminal, id, from_log, tool, command, blocked, now) {
             return Claim::Taken;
         }
         let _ = std::fs::create_dir_all(&folder);
@@ -134,7 +159,7 @@ impl FeedAnswered {
             Took::Busy => return Claim::Busy,
             Took::Unavailable => None,
         };
-        if self.is_claimed(terminal, id, tool, command, blocked, now) {
+        if self.is_claimed(terminal, id, from_log, tool, command, blocked, now) {
             return Claim::Taken;
         }
         if tool.is_empty() && Self::flat(command).is_empty() && self.marks(terminal).iter().any(|(_, m)| Self::guarding(m, now)) {
@@ -147,7 +172,7 @@ impl FeedAnswered {
             }
             let _ = std::fs::remove_file(&path); // not live (is_claimed above): its time is over
         }
-        let m = Mark { id: id.into(), tool: tool.into(), command: Self::flat(command), held: false, held_at: 0 };
+        let m = Mark { id: id.into(), tool: tool.into(), command: Self::flat(command), held: false, from_log, sent: false, sent_at: 0, held_at: 0 };
         let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let tmp = folder.join(format!(".claim-{}-{nanos}", std::process::id()));
         let mut opts = std::fs::OpenOptions::new();
@@ -175,16 +200,43 @@ impl FeedAnswered {
         }
     }
 
-    /// The key may still land (hc held it): the claim lasts while the agent stays blocked.
-    pub fn hold(&self, terminal: &str, id: &str) {
+    /// The key may still land (hc held it): the claim lasts while the agent stays blocked. A claim file that is gone
+    /// (a `seen` of another box removed it while the key was in flight) is made again from what is given, so a
+    /// held key can never be hidden from the next identical prompt.
+    pub fn hold(&self, terminal: &str, id: &str, from_log: bool, tool: &str, command: &str) {
         let Some(path) = self.file(terminal, id) else { return };
-        let Some(mut m) = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Mark>(&d).ok()) else { return };
+        let mut m = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Mark>(&d).ok()).unwrap_or(Mark {
+            id: id.into(),
+            tool: tool.into(),
+            command: Self::flat(command),
+            held: false,
+            from_log,
+            sent: false,
+            sent_at: 0,
+            held_at: 0,
+        });
         m.held = true;
         m.held_at = ms(SystemTime::now());
-        // Atomic, as Swift's `.atomic` write: a temp file, then a rename.
+        Self::write_mark(&path, &m, ".hold");
+    }
+
+    /// The key was typed (`respond_if_open` returned `Ok(true)`: hc's reply to `terminal.keys` comes only after the
+    /// key went in, and a key it still holds ends as a timeout, which is `hold`). From now on a new log request id
+    /// with the same tool and command is a new prompt. A claim that is gone stays gone: nothing is left to confirm.
+    pub fn confirm(&self, terminal: &str, id: &str) {
+        let Some(path) = self.file(terminal, id) else { return };
+        let Some(mut m) = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Mark>(&d).ok()) else { return };
+        m.sent = true;
+        m.sent_at = ms(SystemTime::now());
+        Self::write_mark(&path, &m, ".confirm");
+    }
+
+    /// Atomic, as Swift's `.atomic` write: a temp file, then a rename.
+    fn write_mark(path: &Path, m: &Mark, tag: &str) {
         let Some(folder) = path.parent() else { return };
-        let tmp = folder.join(format!(".hold-{}", std::process::id()));
-        if std::fs::write(&tmp, serde_json::to_vec(&m).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::create_dir_all(folder);
+        let tmp = folder.join(format!("{tag}-{}", std::process::id()));
+        if std::fs::write(&tmp, serde_json::to_vec(m).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -197,20 +249,21 @@ impl FeedAnswered {
     }
 
     /// Whether this prompt (its id, or its tool and command) is claimed.
-    pub fn is_claimed(&self, terminal: &str, id: &str, tool: &str, command: &str, blocked: bool, now: SystemTime) -> bool {
-        self.marks(terminal).iter().any(|(p, m)| Self::same(m, id, tool, command) && Self::live(p, m, blocked, now))
+    pub fn is_claimed(&self, terminal: &str, id: &str, from_log: bool, tool: &str, command: &str, blocked: bool, now: SystemTime) -> bool {
+        self.marks(terminal).iter().any(|(p, m)| Self::same(m, id, from_log, tool, command) && Self::live(p, m, blocked, now))
     }
 
-    /// A screen read that worked shows `bx` (id, tool, command; None: no approval box): the claims of other prompts
-    /// go. Never called when the read failed: that is no evidence.
-    pub fn seen(&self, terminal: &str, bx: Option<(&str, &str, &str)>) {
+    /// A screen read that worked shows `bx` (id, id is from the log, tool, command; None: no approval box): the claims
+    /// of other prompts go. A claim whose key is in flight or held is not another prompt for a box with a new log id
+    /// (`same`). Never called when the read failed: that is no evidence.
+    pub fn seen(&self, terminal: &str, bx: Option<(&str, bool, &str, &str)>) {
         let now = SystemTime::now();
         for (p, m) in self.marks(terminal) {
             if Self::fresh_unread(&p, &m, now) || Self::guarding(&m, now) {
                 continue;
             }
-            if let Some((id, tool, command)) = bx {
-                if Self::same(&m, id, tool, command) {
+            if let Some((id, from_log, tool, command)) = bx {
+                if Self::same(&m, id, from_log, tool, command) {
                     continue;
                 }
             }

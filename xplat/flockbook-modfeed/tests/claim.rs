@@ -40,7 +40,7 @@ fn many_runs_at_once_one_claim_wins() {
             std::thread::spawn(move || {
                 let a = FeedAnswered::new(Some(&cache));
                 gate.wait();
-                claimed(a.claim(T, ID, "Bash", "rm -rf build", true, SystemTime::now())) as usize
+                claimed(a.claim(T, ID, false, "Bash", "rm -rf build", true, SystemTime::now())) as usize
             })
         })
         .collect::<Vec<_>>() // every thread starts before any join: they meet at the barrier
@@ -58,13 +58,13 @@ fn a_claim_mid_write_is_not_removed() {
     let path = folder.join(fnv1a(ID));
     std::fs::write(&path, b"").unwrap(); // an older sidecar made it and has not written yet
     let a = FeedAnswered::new(Some(&cache));
-    assert_eq!(a.claim(T, ID, "Bash", "ls", true, SystemTime::now()), Claim::Taken, "a fresh empty claim counts as taken");
+    assert_eq!(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now()), Claim::Taken, "a fresh empty claim counts as taken");
     assert!(path.exists(), "and it stays");
     a.seen(T, None);
     assert!(path.exists(), "seen() leaves a fresh empty claim too");
 
     age(&path, Duration::from_secs(3));
-    assert!(claimed(a.claim(T, ID, "Bash", "ls", true, SystemTime::now())), "an old unreadable file is no claim");
+    assert!(claimed(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now())), "an old unreadable file is no claim");
     let body = std::fs::read_to_string(&path).unwrap();
     assert!(body.contains("\"id\":\"box-1\""), "the new claim has its mark ({body})");
 }
@@ -76,21 +76,21 @@ fn a_lock_held_by_a_live_run_gives_busy_then_goes() {
     let held = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(folder.join(".lock")).unwrap();
     held.lock().unwrap(); // another run is claiming now
     let a = FeedAnswered::new(Some(&cache));
-    assert_eq!(a.claim(T, ID, "Bash", "ls", true, SystemTime::now()), Claim::Busy, "busy, not answered: nothing is decided");
+    assert_eq!(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now()), Claim::Busy, "busy, not answered: nothing is decided");
     assert!(!folder.join(fnv1a(ID)).exists());
     drop(held); // that run ended
-    assert!(claimed(a.claim(T, ID, "Bash", "ls", true, SystemTime::now())));
-    assert_eq!(a.claim(T, ID, "Bash", "ls", true, SystemTime::now()), Claim::Taken, "and now it is answered");
+    assert!(claimed(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now())));
+    assert_eq!(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now()), Claim::Taken, "and now it is answered");
 }
 
 #[test]
 fn hold_and_release_leave_no_temp_files() {
     let (_d, cache, folder) = setup();
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, ID, "Bash", "ls", true, SystemTime::now())));
-    a.hold(T, ID);
+    assert!(claimed(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now())));
+    a.hold(T, ID, false, "Bash", "ls");
     assert_eq!(names(&folder), vec![".lock".to_string(), fnv1a(ID)]);
-    assert!(a.is_claimed(T, "other-id", "Bash", "l s", true, SystemTime::now()), "same tool and command: claimed");
+    assert!(a.is_claimed(T, "other-id", false, "Bash", "l s", true, SystemTime::now()), "same tool and command: claimed");
     a.release(T, ID);
     assert_eq!(names(&folder), vec![".lock".to_string()], "the lock file stays; it is never removed");
 }
@@ -108,7 +108,7 @@ fn a_lock_left_by_a_dead_run_does_not_block() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(".lock"), b"").unwrap(); // its run was killed a moment ago
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, ID, "Bash", "ls", true, SystemTime::now())), "nobody holds it: the claim goes ahead");
+    assert!(claimed(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now())), "nobody holds it: the claim goes ahead");
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn a_lock_from_the_future_does_not_block() {
     std::fs::write(&lock, b"").unwrap();
     future(&lock, Duration::from_secs(3600)); // the clock was set back
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, ID, "Bash", "ls", true, SystemTime::now())), "a lock time in the future blocks nothing");
+    assert!(claimed(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now())), "a lock time in the future blocks nothing");
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn an_unreadable_claim_from_the_future_is_no_claim() {
     std::fs::write(&path, b"").unwrap();
     future(&path, Duration::from_secs(3600));
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, ID, "Bash", "ls", true, SystemTime::now())), "not mid-write: its time is far off");
+    assert!(claimed(a.claim(T, ID, false, "Bash", "ls", true, SystemTime::now())), "not mid-write: its time is far off");
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn many_runs_after_a_dead_run_one_claim_wins() {
                 std::thread::spawn(move || {
                     let a = FeedAnswered::new(Some(&cache));
                     gate.wait();
-                    claimed(a.claim(T, ID, "Bash", "rm -rf build", true, SystemTime::now())) as usize
+                    claimed(a.claim(T, ID, false, "Bash", "rm -rf build", true, SystemTime::now())) as usize
                 })
             })
             .collect::<Vec<_>>()
@@ -169,20 +169,20 @@ fn many_runs_after_a_dead_run_one_claim_wins() {
 fn a_clipped_box_is_not_the_one_answered_before_it() {
     let (_d, cache, _folder) = setup();
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, "screen-first", "", "", true, SystemTime::now())));
-    assert!(a.is_claimed(T, "screen-first", "", "", true, SystemTime::now()), "the box pressed is answered");
-    assert!(!a.is_claimed(T, "screen-second", "", "", true, SystemTime::now()), "the next clipped box is not");
-    assert!(claimed(a.claim(T, "screen-second", "", "", true, SystemTime::now())), "and can be answered");
+    assert!(claimed(a.claim(T, "screen-first", false, "", "", true, SystemTime::now())));
+    assert!(a.is_claimed(T, "screen-first", false, "", "", true, SystemTime::now()), "the box pressed is answered");
+    assert!(!a.is_claimed(T, "screen-second", false, "", "", true, SystemTime::now()), "the next clipped box is not");
+    assert!(claimed(a.claim(T, "screen-second", false, "", "", true, SystemTime::now())), "and can be answered");
 }
 
 #[test]
 fn seen_keeps_a_clipped_claim_only_while_its_own_box_shows() {
     let (_d, cache, folder) = setup();
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, "screen-first", "", "", true, SystemTime::now())));
-    a.seen(T, Some(("screen-first", "", "")));
+    assert!(claimed(a.claim(T, "screen-first", false, "", "", true, SystemTime::now())));
+    a.seen(T, Some(("screen-first", false, "", "")));
     assert!(folder.join(fnv1a("screen-first")).exists(), "its own box still shows: kept");
-    a.seen(T, Some(("screen-second", "", "")));
+    a.seen(T, Some(("screen-second", false, "", "")));
     assert!(!folder.join(fnv1a("screen-first")).exists(), "another clipped box shows: the first one left, its claim goes");
 }
 
@@ -190,10 +190,10 @@ fn seen_keeps_a_clipped_claim_only_while_its_own_box_shows() {
 fn a_read_box_still_matches_by_tool_and_command_after_a_rewrap() {
     let (_d, cache, folder) = setup();
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, "screen-wide", "Bash", "ls -la", true, SystemTime::now())));
-    a.seen(T, Some(("screen-narrow", "Bash", "ls\n-la")));
+    assert!(claimed(a.claim(T, "screen-wide", false, "Bash", "ls -la", true, SystemTime::now())));
+    a.seen(T, Some(("screen-narrow", false, "Bash", "ls\n-la")));
     assert!(folder.join(fnv1a("screen-wide")).exists(), "the same box re-wrapped keeps its claim");
-    assert!(a.is_claimed(T, "screen-narrow", "Bash", "ls\n-la", true, SystemTime::now()));
+    assert!(a.is_claimed(T, "screen-narrow", false, "Bash", "ls\n-la", true, SystemTime::now()));
 }
 
 // s35 review: a key that timed out (held) may still land. A resize re-wraps the clipped box under another id, so the
@@ -217,26 +217,26 @@ fn held_at(body: &str) -> u64 {
 fn a_held_clipped_key_makes_another_clipped_box_wait() {
     let (_d, cache, folder) = setup();
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, "screen-wide", "", "", true, SystemTime::now())));
-    a.hold(T, "screen-wide"); // the key timed out: it may still land
-    a.seen(T, Some(("screen-rewrapped", "", ""))); // a resize: the same box under another id
+    assert!(claimed(a.claim(T, "screen-wide", false, "", "", true, SystemTime::now())));
+    a.hold(T, "screen-wide", false, "", ""); // the key timed out: it may still land
+    a.seen(T, Some(("screen-rewrapped", false, "", ""))); // a resize: the same box under another id
     assert!(folder.join(fnv1a("screen-wide")).exists(), "a fresh held clipped claim outlives another clipped box");
-    assert!(!a.is_claimed(T, "screen-rewrapped", "", "", true, SystemTime::now()), "the card keeps its buttons");
-    assert_eq!(a.claim(T, "screen-rewrapped", "", "", true, SystemTime::now()), Claim::Wait, "but a press sends nothing yet");
+    assert!(!a.is_claimed(T, "screen-rewrapped", false, "", "", true, SystemTime::now()), "the card keeps its buttons");
+    assert_eq!(a.claim(T, "screen-rewrapped", false, "", "", true, SystemTime::now()), Claim::Wait, "but a press sends nothing yet");
 
     backdate_hold(&folder, "screen-wide", HELD_GUARD + Duration::from_secs(1));
-    assert!(claimed(a.claim(T, "screen-rewrapped", "", "", true, SystemTime::now())), "after the guard the press goes");
+    assert!(claimed(a.claim(T, "screen-rewrapped", false, "", "", true, SystemTime::now())), "after the guard the press goes");
 }
 
 #[test]
 fn a_held_clipped_key_does_not_stop_a_read_box_or_go_on_forever() {
     let (_d, cache, folder) = setup();
     let a = FeedAnswered::new(Some(&cache));
-    assert!(claimed(a.claim(T, "screen-wide", "", "", true, SystemTime::now())));
-    a.hold(T, "screen-wide");
-    assert!(claimed(a.claim(T, "screen-read", "Bash", "ls", true, SystemTime::now())), "a box with its command read is not held up");
+    assert!(claimed(a.claim(T, "screen-wide", false, "", "", true, SystemTime::now())));
+    a.hold(T, "screen-wide", false, "", "");
+    assert!(claimed(a.claim(T, "screen-read", false, "Bash", "ls", true, SystemTime::now())), "a box with its command read is not held up");
     backdate_hold(&folder, "screen-wide", HELD_GUARD + Duration::from_secs(1));
-    a.seen(T, Some(("screen-next", "", "")));
+    a.seen(T, Some(("screen-next", false, "", "")));
     assert!(!folder.join(fnv1a("screen-wide")).exists(), "after the guard another clipped box clears it as before");
 }
 
@@ -246,9 +246,111 @@ fn an_old_claim_file_without_a_hold_time_still_reads() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(fnv1a(ID)), br#"{"id":"box-1","tool":"Bash","command":"ls","held":true}"#).unwrap();
     let a = FeedAnswered::new(Some(&cache));
-    assert!(a.is_claimed(T, ID, "Bash", "ls", true, SystemTime::now()), "a claim written by the previous build counts");
+    assert!(a.is_claimed(T, ID, false, "Bash", "ls", true, SystemTime::now()), "a claim written by the previous build counts");
 }
 
 fn claimed(c: Claim) -> bool {
     c == Claim::Got
+}
+
+// Notch polish (12-01, #12 comment 3): an identical second approval (same tool and command) has a NEW log request id
+// (toolu_...). A claim whose key is CONFIRMED sent (`confirm`) and not held names a prompt that is over, so the new
+// id is a new prompt and shows its note at once. A key still in flight (the up-to-8 s wait), a held key, and a
+// screen id (the log may lag) keep the old rule: tool and command match, so a key never answers a prompt the user did
+// not see.
+
+const CMD: &str = "touch same.txt";
+
+fn answered(a: &FeedAnswered, id: &str) {
+    assert!(claimed(a.claim(T, id, true, "Bash", CMD, true, SystemTime::now())));
+    a.confirm(T, id);
+}
+
+#[test]
+fn an_identical_reask_with_a_new_log_id_is_not_claimed() {
+    let (_d, cache, _folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    answered(&a, "toolu_A");
+    assert!(!a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), "a confirmed answer to A does not cover B");
+    assert!(claimed(a.claim(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now())), "so B can be answered");
+}
+
+#[test]
+fn an_unconfirmed_claim_still_blocks_a_new_log_id() {
+    let (_d, cache, _folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(claimed(a.claim(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now()))); // the key is in flight
+    assert!(a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), "A's key may still land: B shows no buttons");
+    assert_eq!(a.claim(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), Claim::Taken);
+}
+
+#[test]
+fn seen_keeps_an_unconfirmed_claim_on_a_new_log_id() {
+    let (_d, cache, folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(claimed(a.claim(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now())));
+    a.seen(T, Some(("toolu_B", true, "Bash", CMD)));
+    assert!(folder.join(fnv1a("toolu_A")).exists(), "a key in flight is not evidence that its prompt left");
+}
+
+#[test]
+fn hold_after_seen_removed_the_file_still_blocks() {
+    let (_d, cache, folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    answered(&a, "toolu_A");
+    std::fs::remove_file(folder.join(fnv1a("toolu_A"))).unwrap(); // as `seen` would, for B on screen
+    a.hold(T, "toolu_A", true, "Bash", CMD); // A's key timed out after all
+    assert!(a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), "the held key still blocks B");
+}
+
+#[test]
+fn the_same_log_id_stays_claimed() {
+    let (_d, cache, _folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    answered(&a, "toolu_A");
+    assert!(a.is_claimed(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now()));
+}
+
+#[test]
+fn a_screen_id_box_stays_claimed_by_tool_and_command() {
+    let (_d, cache, _folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    answered(&a, "toolu_A");
+    assert!(a.is_claimed(T, "scr-123", false, "Bash", CMD, true, SystemTime::now()), "the log lags: cannot tell, stays claimed");
+}
+
+#[test]
+fn a_screen_id_claim_still_blocks_a_log_id_box() {
+    let (_d, cache, _folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(claimed(a.claim(T, "scr-1", false, "Bash", CMD, true, SystemTime::now())));
+    a.confirm(T, "scr-1");
+    assert!(a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), "a screen-id claim never proves the prompt is over");
+}
+
+#[test]
+fn a_held_claim_still_blocks_a_new_log_id() {
+    let (_d, cache, _folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(claimed(a.claim(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now())));
+    a.hold(T, "toolu_A", true, "Bash", CMD);
+    assert!(a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()));
+}
+
+#[test]
+fn seen_drops_a_log_claim_when_a_new_log_id_shows() {
+    let (_d, cache, folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    answered(&a, "toolu_A");
+    a.seen(T, Some(("toolu_B", true, "Bash", CMD)));
+    assert!(!folder.join(fnv1a("toolu_A")).exists(), "A's key was confirmed and B shows: A's claim goes");
+}
+
+#[test]
+fn an_old_claim_file_without_from_log_still_reads() {
+    let (_d, cache, folder) = setup();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(fnv1a(ID)), br#"{"id":"box-1","tool":"Bash","command":"ls","held":false}"#).unwrap();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(a.is_claimed(T, "toolu_B", true, "Bash", "ls", true, SystemTime::now()), "an old claim counts and, unconfirmed, blocks");
 }

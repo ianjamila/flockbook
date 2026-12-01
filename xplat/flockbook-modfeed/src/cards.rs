@@ -290,13 +290,13 @@ pub fn card_with<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&P
     let blocked = pane.agent.as_ref().is_some_and(|a| a.status == AgentStatus::Blocked);
     if read {
         match &now {
-            Some(Current::Approval { id, command, tool, .. }) => answered.seen(&pane.id, Some((id, tool, command))),
+            Some(Current::Approval { id, command, tool, pending, .. }) => answered.seen(&pane.id, Some((id, from_log(pending, id), tool, command))),
             _ => answered.seen(&pane.id, None),
         }
     }
     match now {
-        Some(Current::Approval { id, title, command, tool, .. }) => {
-            let claimed = answered.is_claimed(&pane.id, &id, &tool, &command, blocked, SystemTime::now());
+        Some(Current::Approval { id, title, command, tool, pending, .. }) => {
+            let claimed = answered.is_claimed(&pane.id, &id, from_log(&pending, &id), &tool, &command, blocked, SystemTime::now());
             Card {
                 t: "card",
                 kind: Some("approval".into()),
@@ -324,6 +324,11 @@ pub fn card_with<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&P
     }
 }
 
+/// The card's id is the log's request id (`toolu_...`), not one made from the screen.
+fn from_log(pending: &Option<PermissionRequest>, id: &str) -> bool {
+    pending.as_ref().is_some_and(|p| p.tool_use_id == id)
+}
+
 pub fn approve<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Path>, request: &str, allow: bool, cache: Option<&Path>) -> Done {
     let changed = || Done::new("changed", Some("the approval on screen is not the one shown"));
     let Some(agent) = &pane.agent else { return changed() };
@@ -338,7 +343,8 @@ pub fn approve<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Pat
     // land; given back when nothing went out.
     let answered = FeedAnswered::new(cache);
     let blocked = agent.status == AgentStatus::Blocked;
-    match answered.claim(&pane.id, &id, &tool, &command, blocked, SystemTime::now()) {
+    let from_log = from_log(&pending, &id);
+    match answered.claim(&pane.id, &id, from_log, &tool, &command, blocked, SystemTime::now()) {
         Claim::Got => {}
         Claim::Taken => return already_answered(),
         Claim::Busy => return busy(),
@@ -346,14 +352,18 @@ pub fn approve<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Pat
     }
     // The screen is read again right before the key, and the key goes only while the box is still this id.
     match approval::respond_if_open(screen, &pane.id, &id, allow, &agent.kind, blocked, pending.as_ref(), Some(&gate(pane))) {
-        Ok(true) => Done::new("sent", None),
+        Ok(true) => {
+            // The key was typed: a new log request id with the same tool and command is now a new prompt.
+            answered.confirm(&pane.id, &id);
+            Done::new("sent", None)
+        }
         Ok(false) => {
             answered.release(&pane.id, &id);
             Done::new("changed", Some("the prompt on screen is not the one shown"))
         }
         Err(HerdrError::Timeout(_)) => {
             // hc may still hold the key for its typing-quiet rule: not "nothing sent". The claim stays while blocked.
-            answered.hold(&pane.id, &id);
+            answered.hold(&pane.id, &id, from_log, &tool, &command);
             Done::new("unconfirmed", Some("no answer in time; the key may still arrive"))
         }
         Err(_) => {
