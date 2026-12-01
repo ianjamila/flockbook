@@ -2082,3 +2082,18 @@ test("a_busy_reply_without_keys_stays_spent", async () => {
   await fireWith(a, w, 2000, cx);
   assert.equal(a.state.mem.spent.size, 1, "no keys field: fail closed, as before");
 });
+
+// #15a: the Ready row lists its own actions, so the notch draws only buttons that work now (a run on in that tab: only Open).
+test("ready_row_lists_only_open_while_a_reenter_runs", () => {
+  const h = handoff();
+  const ready = [{ address: "t1", path: h.path, title: "x", where: "app", handoff: h }];
+  const free = build(input({ ready }), mem0());
+  assert.deepEqual(free.state.glance.ready[0].actions, ["reenter", "copy", "open"]);
+  reenterRuns.set("t1", { id: 7, state: "running", prompt: h.prompt, seen: {} });
+  try {
+    const mem = mem0();
+    const { state } = build(input({ ready }), mem);
+    assert.deepEqual(state.glance.ready[0].actions, ["open"]);
+    assert.deepEqual(mem.ids.get(state.glance.ready[0].id).actions, ["open"], "the row and the bound click agree");
+  } finally { reenterRuns.clear(); }
+});

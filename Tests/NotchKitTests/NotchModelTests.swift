@@ -226,3 +226,14 @@ import Testing
         #expect(back == hb)
     }
 }
+
+@Suite struct NotchReadyRowActionsTests {
+    @Test func readyRowDecodesActionsAndOldRowsDecodeNil() throws {
+        func row(_ extra: String) throws -> NotchReadyRow {
+            try JSONDecoder().decode(NotchReadyRow.self, from: Data(#"{"id":"r","title":"t","where":"w","doneAt":1\#(extra)}"#.utf8))
+        }
+        #expect(try row(#","actions":["open"]"#).actions == ["open"])
+        #expect(try row("").actions == nil)   // a mod from before this change: today's buttons
+        #expect(NotchReadyRow(id: "r", title: "t", where: "w", doneAt: 1).actions == nil)
+    }
+}

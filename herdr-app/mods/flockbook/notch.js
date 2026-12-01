@@ -203,7 +203,7 @@ export function buildState(input, mem, done, now, seenMap = {}) {
       // reload must not reorder the list). `replyAt` is the same log time for a tab with no prompt (no `handoff`).
       const at = [h?.at, r.replyAt, nextDone[r.address], mem.readyAt.get(r.address)].find((x) => Number.isFinite(x));
       return { id: bind(mem, used, { kind: "ready", address: r.address, path: h?.path ?? r.path, prompt: h?.prompt, file: h?.file, actions }, now),
-        title: r.title, where: whereOf(r), doneAt: int(at) };
+        title: r.title, where: whereOf(r), doneAt: int(at), actions };
     }).sort((x, y) => y.doneAt - x.doneAt),   // newest first: the glance shows only the first few (live 12-01)
     idleNoHandoff: int(input.idleNoHandoff ?? 0) || 0,
     alerts: { needed: input.alerts?.needed !== false, finished: input.alerts?.finished !== false },

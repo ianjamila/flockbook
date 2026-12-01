@@ -71,9 +71,11 @@ public struct NotchReadyRow: Decodable, Equatable, Sendable {
     public var title: String
     public var `where`: String
     public var doneAt: Int64
+    /// What the row may offer now (the mod computes it). nil = a mod from before this field: today's buttons.
+    public var actions: [String]?
 
-    public init(id: String, title: String, where: String, doneAt: Int64) {
-        self.id = id; self.title = title; self.where = `where`; self.doneAt = doneAt
+    public init(id: String, title: String, where: String, doneAt: Int64, actions: [String]? = nil) {
+        self.id = id; self.title = title; self.where = `where`; self.doneAt = doneAt; self.actions = actions
     }
 }
 

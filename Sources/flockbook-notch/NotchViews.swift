@@ -360,9 +360,17 @@ private struct GlanceView: View {
             if busy {
                 SendingLabel(small: true)
             } else {
-                Button("Re-enter") { model.onSend("reenter", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: true, small: true))
-                    .opacity(model.guarded.contains(r.id) ? 0.5 : 1)
-                Button("Copy") { model.onSend("copy", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: false, small: true))
+                let acts = r.actions   // nil: a mod from before the field, so today's two buttons
+                if acts?.contains("reenter") ?? true {
+                    Button("Re-enter") { model.onSend("reenter", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: true, small: true))
+                        .opacity(model.guarded.contains(r.id) ? 0.5 : 1)
+                }
+                if acts?.contains("copy") ?? true {
+                    Button("Copy") { model.onSend("copy", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: false, small: true))
+                }
+                if acts == ["open"] {
+                    Button("Open") { model.onSend("open", r.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: false, small: true))
+                }
             }
         }
     }
