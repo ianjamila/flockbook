@@ -367,6 +367,7 @@ function copy(w, name = "A", over = {}) {
     readFull: async (a, file) => { note("full", a, file); return w.full ?? { text: "FULL PROMPT TEXT" }; },
     showAgent: (a) => note("open", a),
     setAlert: async (k, on) => note("alert", k, on),
+    log: () => {},   // tests that assert on logging pass their own
     ...over };
 }
 const SENT = { header: null, end: null, lines: [{ type: "done", result: "sent", keys: "yes", message: "ok" }], error: null };
@@ -1792,11 +1793,6 @@ test("publish_now_writes_nothing_after_the_claim_moved_or_the_switch_went_off", 
 });
 
 // ---- Task 3 (notch polish): notes, banners and list order are right ----
-const finishedState = (now, extra = {}) => {
-  const mem = freshMemory({ t1: "working" });
-  const agents = [{ address: "t1", path: "/log/t1.jsonl", status: "done", title: "x", where: "app", handoff: null }];
-  return build(input({ agents, ready: [{ address: "t1", path: "/log/t1.jsonl", title: "x", where: "app", handoff: null }], ...extra }), mem, {}, now);
-};
 
 // The banner list (noteTerminals) lets a finished tab's banner be suppressed only while its note is fresh: after that the
 // banner may come alone (the hook's deferred Stop re-check, up to 30 s, plus the Task 6 wait, must fit inside the window).
@@ -1822,8 +1818,20 @@ test("a_ready_row_without_a_known_prompt_has_open_only", () => {
   assert.deepEqual(actions, { t1: ["open"], t2: ["open"], t3: ["reenter", "copy", "open"] });
 });
 
+// An older helper (and a remote one not yet updated) says nothing of keys: nothing proves no key went, so the request stays spent.
+test("a_refusal_without_keys_none_keeps_the_request_spent", async () => {
+  const { w, a, cx, note } = await scene();
+  w.replies = { approve: { header: null, end: null, lines: [{ type: "done", result: "changed", message: "the approval on screen is not the one shown" }], error: null } };
+  post(w, clickOn(w, note, "allow"));
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.spent.size, 1, "no keys field: fail closed");
+  await fireWith(a, w, 3000, cx);
+  assert.deepEqual(lastState(w).notes[0].actions, ["open", "later"], "the standing request offers Open and Later only");
+});
+
 test("a_refused_send_does_not_leave_the_request_spent", async () => {
   const { w, a, cx, note } = await scene();
+  // the shape the helper serialises for an approve it refused before any key (cards.rs `Done` with `.no_keys()`)
   w.replies = { approve: { header: null, end: null, lines: [{ type: "done", result: "changed", keys: "none", message: "Another agent is in this pane" }], error: null } };
   post(w, clickOn(w, note, "allow"));
   await fireWith(a, w, 2000, cx);
@@ -1936,6 +1944,18 @@ test("a_timer_error_is_recorded_once", async () => {
   await fire(a, w, 1500);
   assert.equal(logs.length, 2, "a new message is logged");
   assert.equal(a.state.lastError.message, "other");
+});
+
+// Catches (final review minor): a malformed key in the shared seen map made JSON.parse throw inside buildState, so no state was
+// ever published again while the key stayed.
+test("a_malformed_seen_key_does_not_stop_publishing", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  w.shared[KEY_NOTCH_SEEN] = { "not json": T0, "": T0 };
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 1000);
+  assert.equal(lastState(w).notes.length, 1, "the note is published");
+  assert.equal(a.state.lastError, null, "no timer error");
+  assert.deepEqual(Object.keys(w.shared[KEY_NOTCH_SEEN]).filter((k) => k === "not json" || k === ""), [], "the bad keys are dropped");
 });
 
 test("going_off_clears_the_problem_line", async () => {

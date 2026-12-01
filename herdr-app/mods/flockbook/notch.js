@@ -170,7 +170,8 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     notes.push({ id, kind: n.kind, title: `Needs you · ${r.title || "Agent"}`, where: whereOf(r), detail: detailOf(card, r.askLine), actions: n.actions, choices: n.choices, choiceDetails: n.choiceDetails, hint: n.hint, createdAt: mem.ids.get(id).createdAt });
   }
   for (const [k, at] of Object.entries(nextSeen)) {
-    const gone = !liveSeen.has(k) && !unread.has(JSON.parse(k)[0]);
+    let address; try { address = JSON.parse(k)[0]; } catch { address = undefined; }   // a malformed key is dropped, never fatal
+    const gone = address === undefined || (!liveSeen.has(k) && !unread.has(address));
     if (gone || now - at > DONE_KEEP_MS) { editSeen(); delete nextSeen[k]; }
   }
 
@@ -237,7 +238,7 @@ export const REFRESH_MS = 3000;    // state.json is rewritten at least this ofte
 export const FOLDER_MS = 10_000;   // the folder is inspected this often (R9)
 export const CARD_MS = 3000;       // a tab's card is read at most this often
 export const HANDOFF_MS = 15_000;  // a finished tab's hand-off is read at most this often (it rarely changes)
-const FRONT_MS = 4000;             // a front record is valid this long (twice the refresh, so one missed write is covered)
+const FRONT_MS = 4000;             // a front record is valid this long (twice the refresh, so one missed write is covered); the hook's 6 s wait is longer, so with a slow remote read a tab can get both a banner and a note (filed as a follow-up)
 const FRONT_REFRESH_MS = 2000;     // and rewritten when this old, even unchanged
 export const READ_DEADLINE_MS = 10_000;   // a background read or a state write still out after this long no longer blocks the next one
 export const PROBLEM = "Notch folder is not private: notes and actions are off";
