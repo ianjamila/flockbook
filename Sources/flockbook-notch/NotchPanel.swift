@@ -87,7 +87,7 @@ final class NotchController: NSObject {
     private var guardWork: DispatchWorkItem?
     private var guardWorkAt: Int64?
     /// Clicks not yet in `actions.json` (it could not be read); retried every tick, never written over it.
-    private var outbox = NotchOutbox()
+    private var clicks = NotchClicks()
     private var outboxWaitLogged = false
 
     private var lastFolderProblem: String?
@@ -215,8 +215,9 @@ final class NotchController: NSObject {
         model.drafts = session.drafts
 
         let hasNotch = geometry?.hasNotch == true
-        let inputs = session.inputs(state: state, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle && !hoverSuppressed,
+        var inputs = session.inputs(state: state, now: now, hasNotch: hasNotch, hoverIdle: hoverIdle && !hoverSuppressed,
                                     glanceKey: glanceKey, flagOn: flagOn)
+        inputs.notice = clicks.notice
         var display = notchDisplay(inputs)
         if geometry == nil { display = .hidden }
         session.didShow(display, now: now)
@@ -248,7 +249,10 @@ final class NotchController: NSObject {
     /// Draws the frame at which the grow animation has ended, and the one at which the 500 ms guard lifts (the buttons
     /// come to full strength then), instead of waiting for the next tick.
     private func scheduleGuardRender(now: Int64) {
-        guard let at = session.nextGuardEvent(now: now) else {
+        // the "Not sent" line ends on its own: draw the frame where it is gone
+        let noticeEnd = clicks.notice.map { $0.at + NotchSession.confirmationHoldMs }.flatMap { $0 > now ? $0 : nil }
+        let events = [session.nextGuardEvent(now: now), noticeEnd].compactMap { $0 }
+        guard let at = events.min() else {
             guardWork?.cancel(); guardWork = nil; guardWorkAt = nil
             return
         }
@@ -473,16 +477,12 @@ final class NotchController: NSObject {
         // guard (aimed at what stood here a moment ago). Open and Later never wait for a result.
         if !session.canSend(kind: kind, noteId: noteId, state: s, now: now) { return }
         let action = makeNotchAction(kind: kind, noteId: noteId, choice: choice, text: text, generation: s.generation, now: now)
-        do {
-            // queued = actions.json unreadable: an answer stays queued and tried every tick; an Open / Later is refused
-            switch try outbox.submit(action, to: store, now: now) {
-            case .written, .queued: break
-            case .refused:
-                notchLog("action \(kind) not sent: actions.json cannot be written now (or \(NotchOutbox.maxQueued) clicks are waiting)")
-                return   // no record, no dismiss: the note stays and can be clicked again
-            }
-        } catch {
-            notchLog("action \(kind) not sent: \(error)")
+        // waiting = actions.json unreadable: an answer stays queued and tried every tick; an Open / Later is not sent
+        switch clicks.click(action, store: store, now: now) {
+        case .sent, .waiting: break
+        case .notSent:
+            notchLog("action \(kind) not sent: \(clicks.lastError ?? "unknown")")
+            render()   // no record, no dismiss: the note stays and can be clicked again, and says "Not sent"
             return
         }
         // What was clicked on is kept with the nonce: the mod spends this id and re-issues the request under a new one.
@@ -497,16 +497,12 @@ final class NotchController: NSObject {
 
     /// Writes the clicks that waited for `actions.json` to be readable (never over it: see `NotchStore.append`).
     private func flushOutbox(now: Int64) {
-        guard !outbox.queued.isEmpty else { outboxWaitLogged = false; return }
-        do {
-            if try outbox.flush(to: store, now: now) {
-                outboxWaitLogged = false
-            } else if !outboxWaitLogged {
-                outboxWaitLogged = true
-                notchLog("actions.json cannot be read: keeping \(outbox.queued.count) click(s) queued and not replacing it")
-            }
-        } catch {
-            if !outboxWaitLogged { outboxWaitLogged = true; notchLog("queued clicks not written: \(error)") }
+        guard !clicks.outbox.queued.isEmpty else { outboxWaitLogged = false; return }
+        if clicks.tick(store: store, now: now) {
+            outboxWaitLogged = false
+        } else if !outboxWaitLogged {
+            outboxWaitLogged = true
+            notchLog(clicks.lastError ?? "queued clicks not written")
         }
     }
 

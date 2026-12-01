@@ -172,13 +172,16 @@ public struct NotchInputs: Sendable {
     public var busy: Set<String>
     /// The note whose answer is on its way, as the owner saw it (`NotchSession.sendingNote`), even when its id has left the state.
     public var sending: NotchNote?
+    /// A line the app shows by itself (a refused click: "Not sent"), held for `NotchSession.confirmationHoldMs`.
+    public var notice: NotchNotice?
 
     public init(state: NotchState?, now: Int64, hasNotch: Bool, hoverIdle: Bool, glanceKey: Bool, dismissed: Set<String>,
                 shownSince: [String: Int64], pinned: String?, myNonces: [String: Int64], flagOn: Bool,
-                busy: Set<String> = [], sending: NotchNote? = nil) {
+                busy: Set<String> = [], sending: NotchNote? = nil, notice: NotchNotice? = nil) {
         self.state = state; self.now = now; self.hasNotch = hasNotch; self.hoverIdle = hoverIdle
         self.glanceKey = glanceKey; self.dismissed = dismissed; self.shownSince = shownSince; self.pinned = pinned
         self.myNonces = myNonces; self.flagOn = flagOn; self.busy = busy; self.sending = sending
+        self.notice = notice
     }
 }
 
@@ -192,6 +195,8 @@ public enum NotchTiming {
     /// `actions.json` keeps entries this long.
     public static let actionKeepMs: Int64 = 30_000
     public static let noAnswerText = "No answer: check the tab"
+    /// Shown when a click could not be sent at all (nothing was written, nothing is waiting).
+    public static let notSentText = "Not sent"
 }
 
 public func notchDisplay(_ i: NotchInputs) -> NotchDisplay {
@@ -206,6 +211,7 @@ public func notchDisplay(_ i: NotchInputs) -> NotchDisplay {
     if mine.contains(where: { i.now - $0.value > NotchTiming.noAnswerAfterMs }) {
         return .confirmation(NotchTiming.noAnswerText)
     }
+    if let n = i.notice, i.now - n.at < NotchSession.confirmationHoldMs { return .confirmation(n.text) }
 
     // Notes the queue may still show: not dismissed, and a finished one is gone 8 s after it was first shown
     // (unless pinned, or its answer is on its way: it must not vanish under "Sending…").

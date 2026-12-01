@@ -237,3 +237,28 @@ import Testing
         #expect(NotchReadyRow(id: "r", title: "t", where: "w", doneAt: 1).actions == nil)
     }
 }
+
+@Suite struct NotchNoticeDisplayTests {
+    typealias M = NotchModelTests
+    static func inputs(_ s: NotchState?, notice: NotchNotice?, myNonces: [String: Int64] = [:], now: Int64 = M.now,
+                       sending: NotchNote? = nil) -> NotchInputs {
+        var i = M.inputs(s, myNonces: myNonces)
+        i.now = now; i.notice = notice; i.sending = sending
+        return i
+    }
+
+    // Catches: a refused click that shows nothing, or a "Not sent" that never goes away.
+    @Test func notice_shows_for_the_hold_then_the_note_returns() {
+        let a = M.note("a")
+        let st = M.state(notes: [a])
+        let n = NotchNotice(text: NotchTiming.notSentText, at: M.now)
+        #expect(notchDisplay(Self.inputs(st, notice: n)) == .confirmation("Not sent"))
+        #expect(notchDisplay(Self.inputs(st, notice: n, now: M.now + NotchSession.confirmationHoldMs - 1)) == .confirmation("Not sent"))
+        let later = M.now + NotchSession.confirmationHoldMs
+        #expect(notchDisplay(Self.inputs(M.state(at: later, notes: [a]), notice: n, now: later)) == .note(a, more: 0))
+        // it outranks "Sending…" for another note, but not the result of the owner's own action
+        #expect(notchDisplay(Self.inputs(st, notice: n, sending: a)) == .confirmation("Not sent"))
+        let withResult = M.state(notes: [a], results: ["n": "Sent"])
+        #expect(notchDisplay(Self.inputs(withResult, notice: n, myNonces: ["n": M.now])) == .confirmation("Sent"))
+    }
+}
