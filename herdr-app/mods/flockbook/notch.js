@@ -51,8 +51,7 @@ export function freshMemory(statuses = {}) {
 
 // What a card lets the notch offer (R6, R15-R17): { kind, actions, choices, hint }. `path` is the conversation log the
 // id will be bound to; without it nothing may be sent.
-export function noteFor(card, path, askLine) {
-  void askLine;   // the ask line is the note's detail (detailOf), not a rule here
+export function noteFor(card, path) {
   const kind = card?.kind === "approval" || card?.kind === "question" ? card.kind : "other";
   const plain = (hint) => ({ kind, actions: [...OPEN_LATER], choices: [], hint });
   if (kind === "other") return plain(card?.kind ? HINT_HERDR : null);
@@ -158,7 +157,7 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     const open = () => bind(mem, used, { kind: "needs", address: r.address, path: r.path, actions: ["open"] }, now);
     // A row whose first card read has not landed (and is under 3 s old) is counted and listed but gets no note yet.
     if (card?.answered === true || r.address === front || input.alerts?.needed === false || r.pending) { rowId.set(r.address, open()); continue; }
-    let n = noteFor(card, r.path, r.askLine);
+    let n = noteFor(card, r.path);
     // A request answered through a note stays spent for SPENT_MS: its re-issued note offers no button that would answer "Not sent".
     if (mem.spent.has(keyOf({ kind: n.kind, address: r.address, path: r.path, request: card?.request, actions: n.actions }))) n = { kind: n.kind, actions: [...OPEN_LATER], choices: [], hint: null };
     if (nextSeen[seenKey] === undefined) { editSeen(); nextSeen[seenKey] = int(now); }   // when it first appeared, kept across a takeover
@@ -224,7 +223,7 @@ const agentOf = (n, mem) => mem.ids.get(n.id).address;
 // claim. Slow work (a remote card read) runs in the background and never blocks the handler, so the claim, the master
 // switch and the publication always go on. Every side effect goes through `deps`, so tests can pause and fake them.
 export const KEY_NOTCH_BUSY = "flockbook.notch.busy";    // shared: { at, token } of the writer, renewed every 2 s
-export const KEY_NOTCH_FRONT = "flockbook.notch.front";  // shared: { address, at }: the tab in front, valid 2 s
+export const KEY_NOTCH_FRONT = "flockbook.notch.front";  // shared: { address, at }: the tab in front, valid 4 s
 export const NOTCH_MS = 500;      // the timer's tick; a read that lands between ticks also publishes at once (publishNow)
 export const RENEW_MS = 2000;      // the claim is renewed this often (the only periodic shared write, R21)
 export const CLAIM_MS = 6000;      // and expires this long after its last renewal
@@ -232,18 +231,21 @@ export const REFRESH_MS = 3000;    // state.json is rewritten at least this ofte
 export const FOLDER_MS = 10_000;   // the folder is inspected this often (R9)
 export const CARD_MS = 3000;       // a tab's card is read at most this often
 export const HANDOFF_MS = 15_000;  // a finished tab's hand-off is read at most this often (it rarely changes)
-const FRONT_MS = 2000;             // a front record is valid this long
-const FRONT_REFRESH_MS = 1000;     // and rewritten when this old, even unchanged
+const FRONT_MS = 4000;             // a front record is valid this long (twice the refresh, so one missed write is covered)
+const FRONT_REFRESH_MS = 2000;     // and rewritten when this old, even unchanged
+export const READ_DEADLINE_MS = 10_000;   // a background read or a state write still out after this long no longer blocks the next one
 export const PROBLEM = "Notch folder is not private: notes and actions are off";
 export const notchDir = (deps) => `${deps.appHome()}/flockbook/notch`;
 export const stateFile = (deps) => `${notchDir(deps)}/state.json`;
 
 // One copy's own state: its claim token and, while it holds the claim, its memory and caches. A reload starts over.
 export function newWriterState() {
-  // `epoch` counts the claim's changes of hands (taken, lost): an answer that began in an older one is stale.
-  return { token: newToken(), epoch: 0, mem: null, user: null, folder: null, cards: new Map(), hand: new Map(), inflight: new Set(),
-    expected: undefined, lastKey: null, lastWriteAt: 0, wroteNotes: false, writing: false, on: false };
+  // `epoch` counts the claim's changes of hands (taken, lost): an answer that began in an older one is stale (it wraps at MAX_SAFE_INTEGER, never reached in practice).
+  // `inflight` maps a running read's key to its ticket, `writing` is the running state write's ticket (or false); one that outlives READ_DEADLINE_MS is given up.
+  return { token: newToken(), epoch: 0, mem: null, user: null, folder: null, cards: new Map(), hand: new Map(), inflight: new Map(),
+    expected: undefined, lastKey: null, lastWriteAt: 0, wroteNotes: false, writing: false, on: false, lastError: null, errorsLogged: new Set() };
 }
+const nextEpoch = (e) => (e >= Number.MAX_SAFE_INTEGER ? 0 : e + 1);
 // Forgets everything that belongs to one tenure of the claim: the next one draws a new generation (R2, R20).
 function dropMemory(st) {
   st.mem = null; st.cards = new Map(); st.hand = new Map();
@@ -274,7 +276,7 @@ async function folderStatus(deps) {
 export const folderPrivate = async (deps) => (await folderStatus(deps)) === "private";
 
 // The tab in front: the agent the visible Flockbook chat shows, else the focused terminal. Written from each top
-// view's 1 s timer, only while this window is the active one, and only when it changed or is a second old (R10, R21, R22).
+// view's timer, only while this window is the active one, and only when it changed or is 2 s old (R10, R21, R22).
 export function noteFront(now = Date.now(), deps = defaultDeps) {
   try {
     const win = deps.window();
@@ -283,7 +285,7 @@ export function noteFront(now = Date.now(), deps = defaultDeps) {
     const rec = deps.shared(KEY_NOTCH_FRONT);
     if (rec && rec.address === address && now - rec.at < FRONT_REFRESH_MS) return;
     deps.setShared(KEY_NOTCH_FRONT, { address, at: now });
-  } catch { /* the next second tries again */ }
+  } catch { /* the next tick tries again */ }
 }
 
 // A read that has not landed yet and began under CARD_MS ago: its note is held back (counted, not shown).
@@ -293,17 +295,25 @@ const holding = (e, now) => Boolean(e) && !e.read && now - e.firstSeen < CARD_MS
 // copy still holds the claim and the cache is the one the read started for (R3, R18).
 function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
   const cards = st.cards, hand = st.hand;
-  const live = () => st.cards === cards && mine(deps);
+  const claimed = () => st.cards === cards && mine(deps);
+  // A read past READ_DEADLINE_MS is given up: its ticket leaves `inflight`, so its late result is ignored and the next firing reads again.
+  const busy = (key) => {
+    const t = st.inflight.get(key);
+    if (t && now - t.at >= READ_DEADLINE_MS) st.inflight.delete(key);
+    return st.inflight.has(key);
+  };
   const go = (key, body) => {
-    st.inflight.add(key);
-    (async () => { try { await body(); if (live()) onLanded(); } catch { /* the entry keeps what it had */ } finally { st.inflight.delete(key); } })();
+    const ticket = { at: now };
+    st.inflight.set(key, ticket);
+    const live = () => claimed() && st.inflight.get(key) === ticket;
+    (async () => { try { await body(live); if (live()) onLanded(); } catch { /* the entry keeps what it had */ } finally { if (st.inflight.get(key) === ticket) st.inflight.delete(key); } })();
   };
   for (const a of needs) {
     const key = `card:${a.address}`, prev = cards.get(a.address);
-    if (st.inflight.has(key) || (prev && now - prev.at < CARD_MS)) continue;
+    if (busy(key) || (prev && now - prev.at < CARD_MS)) continue;
     const entry = prev ?? { card: null, path: null, at: now, firstSeen: now, read: false };
     entry.at = now; cards.set(a.address, entry);
-    go(key, async () => {
+    go(key, async (live) => {
       // The card and the hand-off (the log path the answer buttons need, R15) are read side by side; the row stays
       // pending until both land (or CARD_MS passes), so a note never swaps from Open/Later to Allow (ruling 5).
       const [r, h] = await Promise.all([deps.card(a.address), Promise.resolve().then(() => deps.readHandoff(a.address)).catch(() => ({ problem: "read" }))]);
@@ -318,10 +328,10 @@ function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
   }
   for (const a of fin) {
     const key = `hand:${a.address}`, prev = hand.get(a.address);
-    if (st.inflight.has(key) || (prev && now - prev.at < HANDOFF_MS)) continue;
+    if (busy(key) || (prev && now - prev.at < HANDOFF_MS)) continue;
     const entry = prev ?? { value: null, path: null, replyAt: null, at: now, firstSeen: now, read: false };
     entry.at = now; hand.set(a.address, entry);
-    go(key, async () => {
+    go(key, async (live) => {
       const h = await deps.readHandoff(a.address);
       if (!live()) return;
       if (h?.problem) { entry.read = true; return; }   // keeps the last good hand-off
@@ -356,18 +366,23 @@ const settingsOf = (deps, notes) => ({ notes, counts: deps.setting("notch_counts
 // text last seen (read once, then the text this copy wrote); a refusal forgets it, so the next tick reads again and
 // tries again. One write at a time per copy. True when written.
 async function publish(st, deps, state, ok, key = null) {
-  if (st.writing) return false;
-  st.writing = true;
+  if (st.writing && deps.now() - st.writing.at < READ_DEADLINE_MS) return false;
+  // A write still out after READ_DEADLINE_MS is given up: this one takes its place, and the old one's late end changes nothing
+  // (it holds a ticket that is no longer `st.writing`), so it never overwrites the newer `expected` / `lastKey`.
+  const ticket = { at: deps.now() };
+  st.writing = ticket;
+  const current = () => st.writing === ticket;
   try {
     const file = stateFile(deps);
     let expected = st.expected;
     if (expected === undefined) expected = await deps.readTextFile(file);
-    if (!ok()) return false;   // after the read: a takeover during it ends here
+    if (!ok() || !current()) return false;   // after the read: a takeover during it ends here
     const text = JSON.stringify(state);
-    try { await deps.writeTextFile(file, text, expected); } catch { st.expected = undefined; return false; }
+    try { await deps.writeTextFile(file, text, expected); } catch { if (current()) st.expected = undefined; return false; }
+    if (!current()) return false;
     st.expected = text; st.lastKey = key; st.lastWriteAt = state.at;
     return true;
-  } finally { st.writing = false; }
+  } finally { if (current()) st.writing = false; }
 }
 
 // Master switch turned off: one final state with settings.notes = false (folder-checked), then memory is dropped (R11, R20).
@@ -378,7 +393,7 @@ async function goOff(st, deps, now) {
   const status = await folderStatus(deps);
   if (st.epoch !== epoch || !mine(deps)) return;   // the tenure changed while the probe ran: its answer is stale
   st.folder = { at: now, status };
-  if (status !== "private") { dropMemory(st); folderProblem(deps, status); return; }
+  if (status !== "private") { dropMemory(st); return; }   // off: no problem line (the firing cleared it)
   const ok = () => mine(deps) && st.mem === mem;
   if (!ok()) return;
   const { state } = buildState({ settings: settingsOf(deps, false) }, mem, deps.shared(KEY_NOTCH_DONE) ?? {}, now);
@@ -425,7 +440,18 @@ export async function publishNow(deps = defaultDeps) {
 // The timer's handler. Order matters and nothing slow is awaited: (1) macOS only; (2) the master switch; (3) take or
 // renew the claim; (4) off: one final state; (5) the folder; (6) background reads; (7) build and publish; (8) actions.
 export async function notchTimer(cx, now = Date.now(), deps = defaultDeps) {
-  try { await firing(cx, now, deps); } catch { /* a read or build that threw: this firing is lost, the next one tries again */ }
+  try { await firing(cx, now, deps); } catch (e) { recordError(deps, now, e); /* a read or build that threw: this firing is lost, the next one tries again */ }
+}
+// The latest timer failure is kept (`st.lastError`) and logged once per distinct message, not twice a second.
+function recordError(deps, now, e) {
+  try {
+    const st = deps.state, message = String(e?.message ?? e);
+    st.lastError = { at: now, message };
+    if (st.errorsLogged.has(message)) return;
+    if (st.errorsLogged.size >= 20) st.errorsLogged.clear();
+    st.errorsLogged.add(message);
+    (deps.log ?? console.error)(`[flockbook-notch] timer: ${message}`);
+  } catch { /* the record itself never throws */ }
 }
 async function firing(cx, now, deps) {
   const st = deps.state;
@@ -438,10 +464,10 @@ async function firing(cx, now, deps) {
     if (now - claim.at >= RENEW_MS) deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
   } else if (!claim || now - claim.at >= CLAIM_MS) {
     deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
-    dropMemory(st); st.folder = null; st.epoch++;
-  } else { dropMemory(st); st.epoch++; return; }
+    dropMemory(st); st.folder = null; st.epoch = nextEpoch(st.epoch);
+  } else { dropMemory(st); st.epoch = nextEpoch(st.epoch); return; }
   // (4)
-  if (!on) { await goOff(st, deps, now); return; }
+  if (!on) { folderProblem(deps, "off"); await goOff(st, deps, now); return; }   // off: the problem line goes too
   // (5) A folder that is not there yet is left alone (the notch app makes it); one that is there but open is a problem.
   if (!st.folder || now - st.folder.at >= FOLDER_MS) {
     const epoch = st.epoch;
@@ -536,7 +562,7 @@ export async function runAction(cx, mem, entry, deps) {
   if (!ageOk(entry.at, deps.now()) || !ACTION_KINDS.has(entry.kind) || entry.kind === "later") return;
   const gen = mem.generation;
   const fresh = () => st.mem === mem && mem.generation === gen && mine(deps) && st.folder?.status === "private" && ageOk(entry.at, deps.now());
-  const say = (text) => { mem.results.set(entry.nonce, { text, at: deps.now() }); };
+  const say = (text) => { mem.results.set(entry.nonce, { text, at: deps.now() }); void publishNow(deps); };   // the result shows at once, not on the next tick
   let id = null, binding = null;
   if (entry.kind !== "switch") {
     id = typeof entry.noteId === "string" ? entry.noteId : null;
@@ -658,6 +684,6 @@ export const defaultDeps = {
   approve: sidecar.approve, answer: sidecar.answer, reenterHelper: sidecar.reenter, hasCommand: sidecar.hasCommand,
   readFull, showAgent, setAlert,
   agents, needing, finished, askLine: (address) => askLine(askOf(address)),
-  setting, alertOn,
+  setting, alertOn, log: (message) => console.error(message),
   window, focused, shownScreen, currentAgent,
 };

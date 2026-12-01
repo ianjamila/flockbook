@@ -6,7 +6,7 @@
 // sections, then the choices; Enter or Space picks one. Also the update line, which the sidebar shows too.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { theme, props, closeOverlay, shared } from "herdr";
+import { theme, props, closeOverlay, shared, notify } from "herdr";
 import { setting, setSetting, loadConfig, configBad, configPath, updateShown, dismissUpdate } from "./config.js";
 import { icon, settingsClosed } from "./state.js";
 import { usageLines, cooledAccounts, accountName, clockText, localOffset, autoPausedUntil, pauseAutoUntilTomorrow, resumeAuto } from "./ai.js";
@@ -36,6 +36,14 @@ export function callsLine() {
   return [`Today: ${parts.length ? parts.join(" · ") : "no requests yet"}.`, `GitHub checks (merged-PR lookups): ${gh.now} this hour, ${gh.last} the hour before.`, ...paused].join(" ");
 }
 import { pollPhone, phoneTick, PHONE_TICK_MS, phoneOn, phoneBlocked, phoneChoose, phoneUser, phoneBody, setPhoneOption } from "./phone.js";
+
+// The notch switch writes its flag file. A write that fails says so (the mod's usual warning note) and re-reads the file,
+// so the switch shows what the file says, not the value that was clicked.
+async function setNotchOrExplain(v) {
+  if (await setNotch(v === "on")) return;
+  notify({ title: "Couldn't change the notch switch. Try again.", level: "warning", timeout: 5000 });
+  await readNotchFlag();
+}
 
 const PHONE = { title: "Phone page", about: "Read your agents on your phone, through Tailscale." };
 
@@ -94,7 +102,7 @@ export const SETTINGS = [
     about: "An agent finished while you weren't looking: Herdr's sound and corner note, and Claude Code's Mac pop-up. Off: none of them for this kind. (In a terminal: cnotify finished on|off.)" },
   // The notch (notch.js): the master switch is a flag file like the two above; the three below it are config.json keys.
   { key: "notch_on", title: "Show notes in the notch", choices: () => [["on", "On", "on"], ["off", "Off", "off"]],
-    current: () => (notchOn() ? "on" : "off"), act: (v) => { setNotch(v === "on"); },
+    current: () => (notchOn() ? "on" : "off"), act: setNotchOrExplain,
     about: "Needs you and Finished notes around the MacBook notch, with their buttons. Off: no notch notes, and Claude Code's Mac pop-ups come back. (In a terminal: cnotify notch on|off.)" },
   { key: "notch_counts", title: "Activity counts beside the notch", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "Working, needs you and ready to continue, as small numbers beside the notch while nothing waits." },
@@ -228,7 +236,7 @@ export class SettingsView {
       : h_flex().id(`set-${s.key}`).w_full().py(14).gap(24).items_center().border_b(1).border_color(t.border)
       .child(about(s.title, typeof s.about === "function" ? s.about() : s.about))
       .child(s.act
-        ? seg(s.key, s.choices(), (v, cx) => { s.act(v); cx?.notify?.(); }, s.current(), false)
+        ? seg(s.key, s.choices(), (v, cx) => { const r = s.act(v); cx?.notify?.(); if (typeof r?.then === "function") r.then(() => cx?.notify?.(), () => cx?.notify?.()); }, s.current(), false)
         : seg(s.key, typeof s.choices === "function" ? s.choices() : s.choices, (v, cx) => this.choose(s.key, v, cx)));
     const sec = SECTIONS.find((x) => x.id === this.section) ?? SECTIONS[0];
     const body = v_flex().w_full().gap(0);

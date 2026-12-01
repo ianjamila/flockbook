@@ -167,3 +167,22 @@ test("setNotch(false) writes off and readNotchFlag follows", async () => {
   assert.equal(await setNotch(true), true);
   assert.equal(files[NOTCH_FLAG], "on\n");
 });
+
+// Catches: the notch switch showing the new value although the flag file could not be written (it would look off while
+// the notch stays on), and no word of it to the person.
+test("settings_shows_an_error_and_the_real_flag_when_setNotch_fails", async () => {
+  await loadConfig();
+  files[NOTCH_FLAG] = "off\n";   // the file says off (cnotify did it); the cached copy has not caught up
+  fake.shared["flockbook.notch.flag"] = true;
+  const write = fake.writeText;
+  fake.writeText = (p, text, expected) => { if (p === NOTCH_FLAG) throw new Error("disk full"); return write(p, text, expected); };
+  const v = new SettingsView(fakeCx()); v.section = "alerts";
+  assert.equal(byId(v.render(fakeCx()), "set-notch_on-on")._a.bg, "#selected", "the stale cache shows On");
+  byId(v.render(fakeCx()), "set-notch_on-on")._h.on_click({}, fakeCx());   // any click: the write fails
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(files[NOTCH_FLAG], "off\n", "nothing was written");
+  assert.equal(log.notify.length, 1, "one error toast");
+  assert.equal(log.notify[0].level, "warning");
+  assert.match(log.notify[0].title, /notch/i);
+  assert.equal(byId(v.render(fakeCx()), "set-notch_on-off")._a.bg, "#selected", "the switch shows what the file says");
+});

@@ -72,16 +72,16 @@ test("same request id, new log path: new id (R15)", () => {
 });
 
 test("no log path: Open/Later only", () => {
-  assert.deepEqual(noteFor(C.approval, null, "x").actions, ["open", "later"]);
-  assert.deepEqual(noteFor(C.singleQuestion, "", "x").actions, ["open", "later"]);
-  assert.equal(noteFor(C.approval, null, "x").kind, "approval");
-  assert.deepEqual(noteFor(C.approval, "/log/a.jsonl", "x").actions, ["allow", "deny", "open", "later"]);
+  assert.deepEqual(noteFor(C.approval, null).actions, ["open", "later"]);
+  assert.deepEqual(noteFor(C.singleQuestion, "").actions, ["open", "later"]);
+  assert.equal(noteFor(C.approval, null).kind, "approval");
+  assert.deepEqual(noteFor(C.approval, "/log/a.jsonl").actions, ["allow", "deny", "open", "later"]);
 });
 
 test("clipped approval is Open/Later", () => {
   assert.equal(CLIPPED_TITLE, "Command too long to show here. Read it in the terminal before you answer.");
   for (const card of [C.clippedTitle, C.emptyCommand, C.cutCommand]) {
-    const n = noteFor(card, "/log/a.jsonl", "x");
+    const n = noteFor(card, "/log/a.jsonl");
     assert.deepEqual([n.kind, n.actions, n.hint], ["approval", ["open", "later"], "Read it in the terminal"]);
   }
 });
@@ -90,8 +90,8 @@ test("clipped approval is Open/Later", () => {
 const padTo = (card, n) => ({ ...card, command: "x".repeat(n - (card.tool.length + 1)) });
 test("an approval whose detail was cut at DETAIL_MAX is Open/Later with the terminal hint; exactly DETAIL_MAX keeps Allow", () => {
   const exact = padTo(C.approval, 2000), over = padTo(C.approval, 2001);
-  assert.deepEqual(noteFor(exact, "/log/a.jsonl", "x").actions, ["allow", "deny", "open", "later"]);
-  const n = noteFor(over, "/log/a.jsonl", "x");
+  assert.deepEqual(noteFor(exact, "/log/a.jsonl").actions, ["allow", "deny", "open", "later"]);
+  const n = noteFor(over, "/log/a.jsonl");
   assert.deepEqual([n.kind, n.actions, n.choices, n.hint], ["approval", ["open", "later"], [], "Read it in the terminal"]);
   const note = build(input({ needs: [needRow("t1", over)] }), mem0()).state.notes[0];
   assert.deepEqual([note.actions, note.hint], [["open", "later"], "Read it in the terminal"]);
@@ -99,18 +99,18 @@ test("an approval whose detail was cut at DETAIL_MAX is Open/Later with the term
 
 test("a question whose text was cut is Open/Later: no choose, no type", () => {
   const long = (n) => ({ ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...C.singleQuestion.question.questions[0], text: "q".repeat(n) }] } });
-  assert.ok(noteFor(long(2000), "/log/a.jsonl", "x").actions.includes("choose"));
-  const n = noteFor(long(2001), "/log/a.jsonl", "x");
+  assert.ok(noteFor(long(2000), "/log/a.jsonl").actions.includes("choose"));
+  const n = noteFor(long(2001), "/log/a.jsonl");
   assert.deepEqual([n.actions, n.choices, n.hint], [["open", "later"], [], "Read it in the terminal"]);
 });
 
 // A choice button is drawn on the note, which clips what does not fit: an option label over LABEL_MAX is a choice the user could only partly read.
 const withLabel = (label) => { const q0 = C.singleQuestion.question.questions[0]; return { ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...q0, options: [...q0.options, { label }] }] } }; };
 test("a question with an option label over 80 characters is Open/Later with the terminal hint; exactly 80 keeps the choices", () => {
-  const ok = noteFor(withLabel("l".repeat(80)), "/log/a.jsonl", "x");
+  const ok = noteFor(withLabel("l".repeat(80)), "/log/a.jsonl");
   assert.ok(ok.actions.includes("choose"));
   assert.equal(ok.choices.length, C.singleQuestion.question.questions[0].options.length + 1);
-  const n = noteFor(withLabel("l".repeat(81)), "/log/a.jsonl", "x");
+  const n = noteFor(withLabel("l".repeat(81)), "/log/a.jsonl");
   assert.deepEqual([n.actions, n.choices, n.hint], [["open", "later"], [], "Read it in the terminal"]);
   const note = build(input({ needs: [needRow("t1", withLabel("l".repeat(81)))] }), mem0()).state.notes[0];
   assert.deepEqual([note.actions, note.choices, note.hint], [["open", "later"], [], "Read it in the terminal"]);
@@ -143,7 +143,7 @@ test("takeover keeps a recent completion's note; after expiry none (R23)", () =>
 });
 
 test("card kinds map as R6", () => {
-  const f = (card) => noteFor(card, "/log/a.jsonl", "ask");
+  const f = (card) => noteFor(card, "/log/a.jsonl");
   assert.deepEqual(f(C.approval), { kind: "approval", actions: ["allow", "deny", "open", "later"], choices: [], hint: null });
   assert.deepEqual(f(C.singleQuestion), { kind: "question", actions: ["choose", "type", "open", "later"], choices: ["Red", "Blue"], hint: null });
   for (const [card, kind] of [[C.multiSelect, "question"], [C.twoQuestions, "question"], [C.unreadQuestion, "question"], [C.blockedQuestion, "question"], [C.unknownKind, "other"]]) {
@@ -473,7 +473,7 @@ test("paused in the folder check, takeover by B, A resumes: A calls no helper", 
   assert.equal(stateWrites(w, "A").length, 0);
 });
 
-test("a 12 s remote card read does not stop renewal or publication", async () => {
+test("a 12 s remote card read does not stop renewal or publication, and is read again once past 10 s", async () => {
   const w = world(); bothTabs(w);
   const hold = deferred(); w.holds["pc/t2"] = [hold];
   const a = copy(w, "A");
@@ -482,7 +482,7 @@ test("a 12 s remote card read does not stop renewal or publication", async () =>
   const s = lastState(w);
   assert.ok(s.notes.some((n) => n.kind === "approval" && n.title.includes("Fix the login")), "the local approval note is out");
   assert.equal(new Set(stateWrites(w).map((x) => JSON.parse(x.text).generation)).size, 1, "the generation never changed");
-  assert.equal(w.log.filter((l) => l[1] === "card" && l[2] === "pc/t2").length, 1, "one remote read, still waiting");
+  assert.equal(w.log.filter((l) => l[1] === "card" && l[2] === "pc/t2").length, 2, "one remote read, given up at 10 s and read again");
   hold.go(); await lag(); await lag();
   await fire(a, w, 13_000);
   assert.ok(lastState(w).notes.some((n) => n.kind === "approval" && n.where.endsWith("· pc")), "the remote card joins when it arrives");
@@ -634,7 +634,7 @@ test("off-state write skipped when the folder is not private", async () => {
   w.folder.mode = "755"; w.flag = false;
   await fire(a, w, 1000);
   assert.equal(stateWrites(w).length, n);
-  assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM] ?? null, null, "switched off: no problem line");
 });
 
 test("folder private → writable by others → repaired: new generation, the old inbox entry is ignored", async () => {
@@ -690,14 +690,14 @@ test("inactive window never overwrites the front record", () => {
   assert.deepEqual(frontOf(w), { address: "t1", at: T0 - 100 });
 });
 
-test("front record older than 2 s is ignored", async () => {
+test("front record older than 4 s is ignored", async () => {
   const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
   w.shared[KEY_NOTCH_FRONT] = { address: "t1", at: T0 };
   const a = copy(w, "A");
-  await fire(a, w, 1500); await fire(a, w, 1600);
+  await fire(a, w, 3500); await fire(a, w, 3600);
   assert.deepEqual([lastState(w).notes.length, lastState(w).counts.needs], [0, 1], "front: no note, still counted");
-  await fire(a, w, 2000);
-  assert.equal(lastState(w).notes.length, 1, "2 s old: not front any more");
+  await fire(a, w, 4000);
+  assert.equal(lastState(w).notes.length, 1, "4 s old: not front any more");
 });
 
 test("front = the chat's agent when the chat shows, else the focused terminal", () => {
@@ -713,16 +713,18 @@ test("front = the chat's agent when the chat shows, else the focused terminal", 
   assert.deepEqual(frontOf(w), { address: null, at: T0 + 3000 });
 });
 
-test("front record not rewritten when unchanged and under 1 s", () => {
+test("the_front_tab_is_written_on_change_and_every_2_s_not_every_second", () => {
   const w = world({ screen: "chat", chatAgent: { address: "t1" } });
   const d = copy(w);
-  noteFront(T0, d); noteFront(T0 + 400, d); noteFront(T0 + 900, d);
-  assert.equal(w.sets.filter((s) => s[1] === KEY_NOTCH_FRONT).length, 1);
+  const writes = () => w.sets.filter((s) => s[1] === KEY_NOTCH_FRONT).length;
+  noteFront(T0, d); noteFront(T0 + 1000, d); noteFront(T0 + 1999, d);
+  assert.equal(writes(), 1, "unchanged and under 2 s old: not rewritten (the 1 s timer used to rewrite it every second)");
+  noteFront(T0 + 2000, d);
+  assert.equal(writes(), 2, "a record 2 s old is refreshed (it is valid for 4 s, so one missed write is covered)");
   w.chatAgent = { address: "t2" };
-  noteFront(T0 + 950, d);
+  noteFront(T0 + 2100, d);
   assert.equal(frontOf(w).address, "t2", "a changed address is written at once");
-  noteFront(T0 + 1900, d); noteFront(T0 + 1950, d);
-  assert.equal(w.sets.filter((s) => s[1] === KEY_NOTCH_FRONT).length, 3, "and a record a second old is refreshed");
+  assert.equal(writes(), 3);
 });
 
 // ---- fix round: first notes held for their read, last good card kept, tenure-checked probe, no thrown firings ----
@@ -1582,7 +1584,7 @@ test("after 60 s the same request, asked again, can be answered", async () => {
 
 test("an empty option label: no choices are offered, Open only", () => {
   const card = { ...C.singleQuestion, question: { ...C.singleQuestion.question, questions: [{ ...C.singleQuestion.question.questions[0], options: [{ label: "Red" }, { label: "" }, { label: "Blue" }] }] } };
-  assert.deepEqual(noteFor(card, "/log/a.jsonl", "x"), { kind: "question", actions: ["open", "later"], choices: [], hint: "Answer this one in Herdr" });
+  assert.deepEqual(noteFor(card, "/log/a.jsonl"), { kind: "question", actions: ["open", "later"], choices: [], hint: "Answer this one in Herdr" });
 });
 
 test("nonces older than 60 s are pruned, and a replay of one is still refused by its age", async () => {
@@ -1841,4 +1843,91 @@ test("the_off_state_prunes_ready_times_and_results", () => {
   const off = build(input({ ready, settings: { notes: false, counts: true, glance: true, floating: true } }), mem, {}, T0 + 1000);
   assert.deepEqual([mem.readyAt.size, mem.ids.size, mem.results.size], [0, 0, 0]);
   assert.deepEqual(off.state.results, {});
+});
+
+// ---- Task 4 (polish): read deadline, hung writes, error record, the problem line, results at once ----
+test("a_hung_card_read_is_retried_after_10_s", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const hold = deferred(); w.holds.t1 = [hold];
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  for (let t = 1000; t < 10_000; t += 1000) await fire(a, w, t);
+  assert.equal(calls(w, "card").length, 1, "a read under 10 s old is waited for, not started twice");
+  await fire(a, w, 10_000);
+  assert.equal(calls(w, "card").length, 2, "a read still out after 10 s is given up and read again");
+  assert.equal(lastState(w).notes[0].kind, "approval", "the retried read's card is shown");
+  w.cards.t1 = C.singleQuestion;   // the hung read finally answers, with what the card is now
+  hold.go(); await lag(); await lag(); await lag();
+  assert.equal(a.state.cards.get("t1").card.kind, "approval", "the late result of the abandoned read is ignored");
+});
+
+test("a_timer_error_is_recorded_once", async () => {
+  const w = world(); const logs = []; let message = "boom";
+  const a = copy(w, "A", { log: (m) => logs.push(String(m)), agents: () => { throw new Error(message); } });
+  await fire(a, w, 0); await fire(a, w, 500); await fire(a, w, 1000);
+  assert.deepEqual(a.state.lastError, { at: T0 + 1000, message: "boom" }, "the latest failure is kept");
+  assert.equal(logs.length, 1, "the same message is logged once, not twice a second");
+  message = "other";
+  await fire(a, w, 1500);
+  assert.equal(logs.length, 2, "a new message is logged");
+  assert.equal(a.state.lastError.message, "other");
+});
+
+test("going_off_clears_the_problem_line", async () => {
+  const w = world(); w.folder.mode = "755";
+  const a = copy(w, "A");
+  await fire(a, w, 0);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], PROBLEM_TEXT);
+  w.flag = false;
+  await fire(a, w, 1000);
+  assert.equal(w.shared[KEY_NOTCH_PROBLEM], null, "switched off: no line saying notes are off for a folder reason");
+});
+
+test("a_result_is_published_at_once_not_on_the_next_tick", async () => {
+  const { w, a, cx, note } = await scene();
+  const c = clickOn(w, note, "allow"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "approve").length, 1);
+  assert.equal(resultOf(w, c.nonce), "Sent", "state.json already holds the result: no further tick ran");
+});
+
+// A copy whose first state write hangs until released; later writes behave as usual (compare-and-swap on the file).
+function hungWriteCopy(w) {
+  const gate = deferred(); let first = true;
+  const a = copy(w, "A", { writeTextFile: async (p, text, expected) => {
+    w.log.push(["A", "write", p]);
+    if (first) { first = false; await gate; return; }   // the hung one: it neither wrote nor failed when it comes back
+    if ((w.files.get(p) ?? null) !== expected) throw new Error("stale snapshot");
+    w.files.set(p, text); w.writes.push({ by: "A", p, text, at: w.now });
+  } });
+  return { a, gate };
+}
+
+test("a_hung_state_write_does_not_stop_publishing", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const { a } = hungWriteCopy(w);
+  void fireHeld(a, w, 0);   // its write never comes back
+  await lag(); await lag();
+  for (let t = 1000; t < 10_000; t += 1000) await fire(a, w, t);
+  assert.equal(stateWrites(w).length, 0, "while the write is under 10 s old nothing else writes (one write at a time)");
+  await fire(a, w, 10_000);
+  assert.equal(stateWrites(w).length, 1, "a write older than 10 s no longer blocks publishing");
+  assert.equal(lastState(w).notes[0].kind, "approval");
+});
+
+test("a_late_hung_write_does_not_overwrite_the_newer_state_record", async () => {
+  const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
+  const { a, gate } = hungWriteCopy(w);
+  void fireHeld(a, w, 0);
+  await lag(); await lag();
+  await fire(a, w, 10_000);
+  const text = w.files.get(STATE), key = a.state.lastKey, at = a.state.lastWriteAt;
+  assert.equal(a.state.expected, text);
+  gate.go(); await lag(); await lag(); await lag();   // the superseded write comes back, "successfully"
+  assert.equal(a.state.expected, text, "the next write is still compared against the newer text");
+  assert.equal(a.state.lastKey, key);
+  assert.equal(a.state.lastWriteAt, at);
+  assert.equal(a.state.writing, false);
+  await fire(a, w, 11_000); await fire(a, w, 14_000);
+  assert.ok(stateWrites(w).length >= 2, "and publishing carries on");
 });
