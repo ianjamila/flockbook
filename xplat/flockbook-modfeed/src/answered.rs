@@ -123,6 +123,22 @@ impl FeedAnswered {
         m.held && m.held_at > 0 && m.tool.is_empty() && m.command.is_empty() && ms(now).abs_diff(m.held_at) < HELD_GUARD.as_millis() as u64
     }
 
+    /// A claim whose key is still in flight: not confirmed, not held, and made less than `HELD_GUARD` ago (`approve`
+    /// waits up to 8 s for the key). A screen read with no box (the gap before an identical re-ask, or a redraw) is no
+    /// evidence that its prompt left. A time in the future counts by how far off it is: it never keeps a claim for good.
+    fn in_flight(path: &Path, mark: &Option<Mark>, now: SystemTime) -> bool {
+        let Some(m) = mark else { return false };
+        if m.sent || m.held {
+            return false;
+        }
+        let Ok(made) = std::fs::metadata(path).and_then(|m| m.modified()) else { return false };
+        let off = match now.duration_since(made) {
+            Ok(d) => d,
+            Err(e) => e.duration(),
+        };
+        off < HELD_GUARD
+    }
+
     /// A file that does not parse and is younger than this may be another run's claim mid-write (an older sidecar
     /// wrote it in two steps): it is not removed.
     const UNREAD_GRACE: Duration = Duration::from_secs(1);
@@ -222,21 +238,45 @@ impl FeedAnswered {
 
     /// The key was typed (`respond_if_open` returned `Ok(true)`: hc's reply to `terminal.keys` comes only after the
     /// key went in, and a key it still holds ends as a timeout, which is `hold`). From now on a new log request id
-    /// with the same tool and command is a new prompt. A claim that is gone stays gone: nothing is left to confirm.
-    pub fn confirm(&self, terminal: &str, id: &str) {
+    /// with the same tool and command is a new prompt. A claim file that is gone (a `seen` removed it, or another run
+    /// did, while the key was in flight) is made again from what is given, as `hold` does: the answered prompt is
+    /// still on screen until the agent moves on, and must show as answered.
+    pub fn confirm(&self, terminal: &str, id: &str, from_log: bool, tool: &str, command: &str) {
         let Some(path) = self.file(terminal, id) else { return };
-        let Some(mut m) = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Mark>(&d).ok()) else { return };
+        let mut m = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Mark>(&d).ok()).unwrap_or(Mark {
+            id: id.into(),
+            tool: tool.into(),
+            command: Self::flat(command),
+            held: false,
+            from_log,
+            sent: false,
+            sent_at: 0,
+            held_at: 0,
+        });
         m.sent = true;
         m.sent_at = ms(SystemTime::now());
         Self::write_mark(&path, &m, ".confirm");
     }
 
-    /// Atomic, as Swift's `.atomic` write: a temp file, then a rename.
+    /// Atomic, as Swift's `.atomic` write: a temp file, then a rename. Private (0600) as `claim` makes it: it holds
+    /// the approved command. A temp file never stays behind, whichever step failed.
     fn write_mark(path: &Path, m: &Mark, tag: &str) {
         let Some(folder) = path.parent() else { return };
         let _ = std::fs::create_dir_all(folder);
         let tmp = folder.join(format!("{tag}-{}", std::process::id()));
-        if std::fs::write(&tmp, serde_json::to_vec(m).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp); // a leftover of a failed write, with its own mode
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let written = opts.open(&tmp).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(&serde_json::to_vec(m).unwrap_or_default())
+        });
+        if written.is_err() || std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -254,12 +294,13 @@ impl FeedAnswered {
     }
 
     /// A screen read that worked shows `bx` (id, id is from the log, tool, command; None: no approval box): the claims
-    /// of other prompts go. A claim whose key is in flight or held is not another prompt for a box with a new log id
-    /// (`same`). Never called when the read failed: that is no evidence.
+    /// of other prompts go. A claim whose key is in flight (`in_flight`) stays whatever the screen shows; one that is
+    /// held is not another prompt for a box with a new log id (`same`). Never called when the read failed: that is no
+    /// evidence.
     pub fn seen(&self, terminal: &str, bx: Option<(&str, bool, &str, &str)>) {
         let now = SystemTime::now();
         for (p, m) in self.marks(terminal) {
-            if Self::fresh_unread(&p, &m, now) || Self::guarding(&m, now) {
+            if Self::fresh_unread(&p, &m, now) || Self::guarding(&m, now) || Self::in_flight(&p, &m, now) {
                 continue;
             }
             if let Some((id, from_log, tool, command)) = bx {

@@ -366,7 +366,7 @@ pub fn approve<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Pat
     match approval::respond_if_open(screen, &pane.id, &id, allow, &agent.kind, blocked, pending.as_ref(), Some(&gate(pane))) {
         Ok(true) => {
             // The key was typed: a new log request id with the same tool and command is now a new prompt.
-            answered.confirm(&pane.id, &id);
+            answered.confirm(&pane.id, &id, from_log, &tool, &command);
             Done::new("sent", None)
         }
         Ok(false) => {

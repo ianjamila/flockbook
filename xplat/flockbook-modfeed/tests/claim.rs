@@ -182,6 +182,7 @@ fn seen_keeps_a_clipped_claim_only_while_its_own_box_shows() {
     assert!(claimed(a.claim(T, "screen-first", false, "", "", true, SystemTime::now())));
     a.seen(T, Some(("screen-first", false, "", "")));
     assert!(folder.join(fnv1a("screen-first")).exists(), "its own box still shows: kept");
+    a.confirm(T, "screen-first", false, "", ""); // the key was typed (a key still in flight keeps its claim: `seen`)
     a.seen(T, Some(("screen-second", false, "", "")));
     assert!(!folder.join(fnv1a("screen-first")).exists(), "another clipped box shows: the first one left, its claim goes");
 }
@@ -263,7 +264,7 @@ const CMD: &str = "touch same.txt";
 
 fn answered(a: &FeedAnswered, id: &str) {
     assert!(claimed(a.claim(T, id, true, "Bash", CMD, true, SystemTime::now())));
-    a.confirm(T, id);
+    a.confirm(T, id, true, "Bash", CMD);
 }
 
 #[test]
@@ -324,7 +325,7 @@ fn a_screen_id_claim_still_blocks_a_log_id_box() {
     let (_d, cache, _folder) = setup();
     let a = FeedAnswered::new(Some(&cache));
     assert!(claimed(a.claim(T, "scr-1", false, "Bash", CMD, true, SystemTime::now())));
-    a.confirm(T, "scr-1");
+    a.confirm(T, "scr-1", false, "Bash", CMD);
     assert!(a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), "a screen-id claim never proves the prompt is over");
 }
 
@@ -353,4 +354,55 @@ fn an_old_claim_file_without_from_log_still_reads() {
     std::fs::write(folder.join(fnv1a(ID)), br#"{"id":"box-1","tool":"Bash","command":"ls","held":false}"#).unwrap();
     let a = FeedAnswered::new(Some(&cache));
     assert!(a.is_claimed(T, "toolu_B", true, "Bash", "ls", true, SystemTime::now()), "an old claim counts and, unconfirmed, blocks");
+}
+
+// Notch polish, outside review: a key still in flight (claimed, not yet confirmed or held) is not evidence that its
+// prompt left, so a screen read that shows no box (the gap between prompt A and an identical re-ask, or a redraw) does
+// not remove it. Without the claim, B (same tool and command, new log id) would show live buttons while A's key may
+// still land on it.
+
+#[test]
+fn seen_with_no_box_keeps_a_claim_whose_key_is_in_flight() {
+    let (_d, cache, folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(claimed(a.claim(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now()))); // `approve` waits up to 8 s for the key
+    a.seen(T, None);
+    assert!(folder.join(fnv1a("toolu_A")).exists(), "no box on screen is no proof that A's key is done");
+    assert!(a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), "so an identical re-ask B still shows no buttons");
+}
+
+#[test]
+fn seen_with_no_box_removes_an_unconfirmed_claim_older_than_the_guard() {
+    let (_d, cache, folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(claimed(a.claim(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now())));
+    age(&folder.join(fnv1a("toolu_A")), HELD_GUARD + Duration::from_secs(1)); // the run that made it is long gone
+    a.seen(T, None);
+    assert!(!folder.join(fnv1a("toolu_A")).exists(), "an abandoned claim does not outlive the guard");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_confirmed_or_held_claim_file_stays_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, cache, folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    let mode = |id: &str| std::fs::metadata(folder.join(fnv1a(id))).unwrap().permissions().mode() & 0o777;
+    assert!(claimed(a.claim(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now())));
+    assert_eq!(mode("toolu_A"), 0o600, "the claim holds the approved command");
+    a.confirm(T, "toolu_A", true, "Bash", CMD);
+    assert_eq!(mode("toolu_A"), 0o600, "and still does once confirmed");
+    a.hold(T, "toolu_A", true, "Bash", CMD);
+    assert_eq!(mode("toolu_A"), 0o600, "and once held");
+}
+
+#[test]
+fn confirm_after_the_claim_file_was_removed_still_marks_the_prompt_answered() {
+    let (_d, cache, folder) = setup();
+    let a = FeedAnswered::new(Some(&cache));
+    assert!(claimed(a.claim(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now())));
+    std::fs::remove_file(folder.join(fnv1a("toolu_A"))).unwrap(); // another run's `seen` while the key was in flight
+    a.confirm(T, "toolu_A", true, "Bash", CMD); // the key was typed after all
+    assert!(a.is_claimed(T, "toolu_A", true, "Bash", CMD, true, SystemTime::now()), "A is still on screen: it shows as answered");
+    assert!(!a.is_claimed(T, "toolu_B", true, "Bash", CMD, true, SystemTime::now()), "and it is a confirmed key: an identical B is a new prompt");
 }
