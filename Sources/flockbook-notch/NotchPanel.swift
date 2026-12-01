@@ -21,6 +21,9 @@ final class NotchWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    // The shape sits in the notch, i.e. over the menu bar: AppKit must not push it down below the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
         if isKeyWindow, command, event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter), onCommandReturn() {
@@ -67,6 +70,7 @@ final class NotchController: NSObject {
     private var flagOn = true
     private var geometry: NotchGeometry?
     private var contentSize = CGSize.zero
+    private var requestedFrame = NSRect.zero
 
     private var hoverIdle = false
     private var hoverSuppressed = false
@@ -263,9 +267,10 @@ final class NotchController: NSObject {
         if let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
             let left = screen.auxiliaryTopLeftArea?.width ?? 0
             let right = screen.auxiliaryTopRightArea?.width ?? 0
-            let width = (left > 0 && right > 0) ? screen.frame.width - left - right : 200
-            geometry = NotchGeometry(hasNotch: true, notchWidth: width, notchHeight: screen.safeAreaInsets.top,
-                                     centerX: screen.frame.midX, topY: screen.frame.maxY)
+            // Centred on the notch itself, which is not always the screen's middle (NotchPlacement).
+            let n = NotchPlacement.notch(screenMinX: screen.frame.minX, screenWidth: screen.frame.width, leftWidth: left, rightWidth: right)
+            geometry = NotchGeometry(hasNotch: true, notchWidth: n?.width ?? 200, notchHeight: screen.safeAreaInsets.top,
+                                     centerX: n?.centerX ?? screen.frame.midX, topY: screen.frame.maxY)
         } else if let screen = NSScreen.main ?? NSScreen.screens.first {
             // No notch screen: a floating pill on the main screen (the model hides it when "floating" is off).
             geometry = NotchGeometry(hasNotch: false, notchWidth: 0, notchHeight: 0,
@@ -278,17 +283,26 @@ final class NotchController: NSObject {
 
     private func place() {
         guard let g = geometry, contentSize.width > 1, contentSize.height > 1 else { return }
-        let frame = NSRect(x: (g.centerX - contentSize.width / 2).rounded(), y: (g.topY - contentSize.height).rounded(),
+        let frame = NSRect(x: NotchPlacement.originX(centerX: g.centerX, width: contentSize.width), y: (g.topY - contentSize.height).rounded(),
                            width: contentSize.width.rounded(.up), height: contentSize.height.rounded(.up))
-        if window.frame != frame { window.setFrame(frame, display: true) }
+        // Asked once per frame: if the system still moves the window, asking again on every size report would loop
+        // forever (live 12-01: 80% CPU, the timers starved, clicks and heartbeats stopped).
+        guard frame != requestedFrame || window.frame == frame else { return }
+        requestedFrame = frame
+        if window.frame != frame {
+            window.setFrame(frame, display: true)
+            if window.frame != frame { notchLog("the system placed the notch window at \(window.frame), not \(frame)") }
+        }
     }
 
     private func configureWindow() {
+        // isFloatingPanel resets the level to .floating (below the menu bar, where AppKit keeps windows out of the
+        // notch row), so the level is set after it (live 12-01: the shape sat 32 pt below the notch at level 3).
+        window.isFloatingPanel = true
         window.level = .statusBar
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         window.hidesOnDeactivate = false
         window.becomesKeyOnlyIfNeeded = true
-        window.isFloatingPanel = true
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false

@@ -57,17 +57,20 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
-# bootstrap can fail with an I/O error while the old job is still going away: retry for up to 5 s.
+# bootstrap fails with an I/O error while the old job is still going away (live 12-01: longer than 5 s, twice in a
+# row): retry for up to 30 s, then show launchd's last answer.
 STARTED=no
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then
+WHY=""
+for i in $(seq 1 60); do
+  if WHY="$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1)"; then
     STARTED=yes
+    if [ "$i" -gt 1 ]; then echo "launchd started it on try $i"; fi
     break
   fi
   sleep 0.5
 done
 if [ "$STARTED" != "yes" ]; then
-  echo "Flockbook Notch is installed but launchd would not start it after 10 tries. Try:  launchctl bootstrap $DOMAIN $PLIST" >&2
+  echo "Flockbook Notch is installed but launchd would not start it within 30 s ($WHY). Try:  launchctl bootstrap $DOMAIN $PLIST" >&2
   exit 1
 fi
 echo "Flockbook Notch installed: $APP"
