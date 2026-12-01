@@ -633,6 +633,9 @@ mod tests {
             let second = log(tmp.path(), "b.jsonl", "toolu_B", "ls");
             let next = card(&pane, &screen, Some(&second), false, c);
             assert_eq!((next.request.as_deref(), next.answered), (Some("toolu_B"), None), "new log id, same command: not answered");
+            // `seen` must be told the box's id is a log id: the answered claim then goes when the next one shows, so the
+            // old id is not "answered" any more.
+            assert_eq!(card(&pane, &screen, Some(&first), false, c).answered, None, "the first prompt's claim went when the next showed");
             assert_eq!(approve(&pane, &screen, Some(&second), "toolu_B", true, c).result, "sent");
             assert_eq!(presses(&screen), 2);
         }
