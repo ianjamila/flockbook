@@ -2448,3 +2448,23 @@ test("the_prune_keeps_an_in_grace_card_while_its_read_runs", async () => {
   w.now = T0 + 1200; hold.go(); await settle();
   assert.deepEqual(lastState(w).notes.map((n) => n.kind), ["question"]);
 });
+
+// Catches (review s69 #1): an answered question card left in the log promoting a blocked tab in its grace, so an Open
+// note for something already answered (or for an auto-mode prompt behind it) showed at once.
+test("an_answered_question_card_does_not_promote_a_tab_in_its_grace", async () => {
+  const w = graceWorld({ ...C.singleQuestion, answered: true }), a = copy(w, "A");
+  for (let t = 0; t <= 1000; t += 500) await fire(a, w, t);
+  const s = lastState(w);
+  assert.deepEqual([s.notes.length, s.counts.needs, s.noteTerminals.length], [0, 0, 0]);
+});
+
+// Catches (review s69 #3): a tab both finished (its last reply gave a hand-off) and blocked on a question in its grace
+// showing a Finished note beside its question note, or being counted in both.
+test("a_finished_tab_blocked_on_a_question_in_its_grace_shows_only_the_question", async () => {
+  const w = graceWorld(C.singleQuestion); w.fin = ["t1"]; w.hand = { t1: { ...HAND, seen: { agent: "claude", path: "/log/t1.jsonl" } } };
+  const a = copy(w, "A");
+  for (let t = 0; t <= 1000; t += 500) { await fire(a, w, t); await settle(); }
+  const s = lastState(w);
+  assert.deepEqual(s.notes.map((n) => n.kind), ["question"]);
+  assert.deepEqual([s.counts.needs, s.counts.ready], [1, 0]);
+});

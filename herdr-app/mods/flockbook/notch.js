@@ -461,13 +461,14 @@ async function buildAndPublish(st, deps, now, mem, ok, all, need, fin, refresh) 
 // Who needs the owner now (owner 12-01 s69: a question shows at once). needing() counts a blocked tab only once it has
 // lasted BLOCK_GRACE_MS (state.js: auto mode settles some permission prompts by itself, owner 11-12). A question never
 // settles by itself, so a blocked tab still in that grace whose card has landed as a question is listed now. An approval
-// in its grace is read (its note is ready the moment the grace passes) but not listed: no note, no count. `need`: the
-// tabs listed; `read`: the tabs whose cards are read and kept (need plus every blocked tab in its grace); `fin`:
-// finished() without a tab listed here as a question (a tab is never both).
+// in its grace is read (its note is ready the moment the grace passes) but not listed: no note, no count; so is an
+// answered question card still in the log. `need`: the tabs listed; `read`: the tabs whose cards are read and kept
+// (need plus every blocked tab in its grace); `fin`: finished() without the tabs promoted here (a promoted question
+// never also shows as finished; an in-grace approval can still be finished, as before).
 function needNow(st, deps, all) {
   const need = deps.needing(), listed = new Set(need.map((a) => a.address));
   const grace = all.filter((a) => a.status === "blocked" && !listed.has(a.address));
-  const asked = new Set(grace.filter((a) => { const e = st.cards.get(a.address); return e?.read && e.card?.kind === "question"; }).map((a) => a.address));
+  const asked = new Set(grace.filter((a) => { const e = st.cards.get(a.address); return e?.read && e.card?.kind === "question" && e.card.answered !== true; }).map((a) => a.address));
   const fin = deps.finished();
   return {
     need: asked.size ? [...need, ...grace.filter((a) => asked.has(a.address))] : need,
