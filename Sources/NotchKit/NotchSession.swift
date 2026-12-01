@@ -91,9 +91,13 @@ public struct NotchSession: Sendable {
 
     /// The note the owner answered, as it was shown, while its action has no result and is under 30 s old: the newest one.
     /// Its own id may be gone by now (the same request comes back under a new id); then it has no buttons, because none of
-    /// them would find an id on the mod's side.
+    /// them would find an id on the mod's side. A note the owner dismissed meanwhile (Open and Later stay live under
+    /// "Sending…") is no longer shown; its result still arrives as the confirmation.
     public func sendingNote(state: NotchState?, now: Int64) -> NotchNote? {
-        let live = sent.filter { $0.value.note != nil && pending($0.key, $0.value, state: state, now: now) }
+        let live = sent.filter { snap in
+            guard let note = snap.value.note, !dismissed.contains(note.id) else { return false }
+            return pending(snap.key, snap.value, state: state, now: now)
+        }
         guard let snap = live.max(by: { $0.value.at != $1.value.at ? $0.value.at < $1.value.at : $0.key < $1.key })?.value,
               var note = snap.note else { return nil }
         if let fresh = state?.notes.first(where: { $0.id == note.id }) { return fresh }

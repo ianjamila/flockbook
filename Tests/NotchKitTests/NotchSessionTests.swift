@@ -205,6 +205,24 @@ import Testing
         #expect(notchDisplay(o.inputs(state: st, now: Self.now, hasNotch: true, hoverIdle: false, glanceKey: false, flagOn: true)) == .note(a, more: 0))
     }
 
+    // Outside review (P2): during "Sending…" the note keeps Open and Later; clicking either dismisses the id, but the sending
+    // snapshot still won in `notchDisplay`, so the note stayed up for up to 30 s and Later looked broken. The result still
+    // arrives as the confirmation.
+    @Test func openOrLaterClosesANoteThatShowsSending() {
+        var s = NotchSession()
+        let a = NotchModelTests.note("a")
+        s.record(Self.act("n", "allow", note: "a"), note: a)
+        func display(_ results: [String: String], at t: Int64) -> NotchDisplay {
+            let st = NotchModelTests.state(at: t, notes: [a], results: results)
+            return notchDisplay(s.inputs(state: st, now: t, hasNotch: true, hoverIdle: false, glanceKey: false, flagOn: true))
+        }
+        #expect(display([:], at: Self.now + 100) == .sending(a, more: 0))
+        s.dismiss("a")   // what NotchPanel.send does for Open and Later
+        #expect(display([:], at: Self.now + 200) != .sending(a, more: 0), "the dismissed note leaves at once")
+        #expect(display([:], at: Self.now + NotchTiming.noAnswerAfterMs) != .sending(a, more: 0))
+        #expect(display(["n": "Sent"], at: Self.now + 700) == .confirmation("Sent"), "the answer is still confirmed")
+    }
+
     // Final review I1: the mod spends the clicked id at once, so the next state re-issues the same request under a NEW id
     // (Open / Later for an approval, full buttons for a finished note). The clicked id is gone from `notes`, so "Sending…"
     // used to give way to that twin until the result came. It stays until the result or the 30 s "No answer".
