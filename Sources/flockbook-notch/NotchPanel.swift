@@ -87,6 +87,7 @@ final class NotchController: NSObject {
     private var contentSize = CGSize.zero
     private var sizeDamper = NotchSizeDamper()
     private var requestedFrame = NSRect.zero
+    private var lastSizeLog = ""
 
     private var hoverIdle = false
     private var hoverSuppressed = false
@@ -384,10 +385,12 @@ final class NotchController: NSObject {
                 // a size from a view drawn for an earlier shown thing (live 12-01 s68: the fading old note shrank the window).
                 guard let self else { return }
                 let target = self.sizeDamper.report(NotchSize(width: size.width, height: size.height), now: nowMs(), generation: generation)
-                // One line per report (they come only when the content's size changes): what was asked, what the window got.
+                // One line per report (they come only when the content's size changes): what was asked, what the window
+                // got. A line repeating the last one is skipped, so a size loop the damper holds cannot flood the log.
                 let verdict = target.map { "→ \(Int($0.width))×\(Int($0.height))" }
                     ?? (generation == self.sizeDamper.generation ? "kept" : "dropped (old view, gen \(generation))")
-                notchLog("size \(Int(size.width))×\(Int(size.height)) gen \(self.sizeDamper.generation) \(verdict) for \(self.model.display.logKind), window \(Int(self.window.frame.width))×\(Int(self.window.frame.height))")
+                let line = "size \(Int(size.width))×\(Int(size.height)) gen \(self.sizeDamper.generation) \(verdict) for \(self.model.display.logKind), window \(Int(self.window.frame.width))×\(Int(self.window.frame.height))"
+                if line != self.lastSizeLog { notchLog(line); self.lastSizeLog = line }
                 guard let target else { return }
                 self.contentSize = CGSize(width: target.width, height: target.height)
                 self.place()
