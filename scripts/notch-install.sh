@@ -35,16 +35,36 @@ mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 NEW="$APP.new"
 OLD="$APP.old"
 SWAPPED=no
+# bootstrap fails with an I/O error while the old job is still going away (live 12-01: longer than 5 s, twice in a
+# row): retry (every 0.5 s, the given number of times). Every failed attempt's stderr is printed (try N: ...), so a
+# changing reason is not lost. 0 = started.
+bootstrap_agent() {
+  local tries=$1 i why
+  for i in $(seq 1 "$tries"); do
+    if why="$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1)"; then
+      AGENT=started
+      if [ "$i" -gt 1 ]; then echo "launchd started it on try $i"; fi
+      return 0
+    fi
+    echo "launchctl bootstrap, try $i: $why" >&2
+    sleep 0.5
+  done
+  return 1
+}
 AGENT=running   # running -> stopped (after bootout) -> tried (the bootstrap loop below ran and prints its own manual line) -> started
 cleanup() {   # runs on every exit: a half-built bundle never stays; a swap that did not finish puts the old app back
   local status=$?
   rm -rf "$NEW"
   if [ "$SWAPPED" = half ] && [ -d "$OLD" ]; then rm -rf "$APP"; mv "$OLD" "$APP"; fi
-  # bootout ran but the agent never came back: do not leave the Mac without the notch. Restart it once from the plist
-  # that is on disk (the old one when the run died before writing the new one) and always print the manual line.
+  # bootout ran but the agent never came back: do not leave the Mac without the notch. Restart it from the plist that
+  # is on disk (the old one when the run died before writing the new one), waiting up to 10 s for the old job to go
+  # away; the manual line is printed only when that fails too.
   if [ "$AGENT" = stopped ]; then
-    if [ -f "$PLIST" ]; then launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || true; fi
-    echo "Flockbook Notch was stopped and is not running. Start it by hand:  launchctl bootstrap $DOMAIN $PLIST" >&2
+    if [ -f "$PLIST" ] && bootstrap_agent 20; then
+      echo "restarted the previous version" >&2
+    else
+      echo "Flockbook Notch was stopped and is not running. Start it by hand:  launchctl bootstrap $DOMAIN $PLIST" >&2
+    fi
   fi
   return $status
 }
@@ -87,22 +107,8 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
-# bootstrap fails with an I/O error while the old job is still going away (live 12-01: longer than 5 s, twice in a
-# row): retry for up to 30 s. Every failed attempt's stderr is printed (try N: ...), so a changing reason is not lost.
-STARTED=no
 AGENT=tried
-WHY=""
-for i in $(seq 1 60); do
-  if WHY="$(launchctl bootstrap "$DOMAIN" "$PLIST" 2>&1)"; then
-    STARTED=yes
-    AGENT=started
-    if [ "$i" -gt 1 ]; then echo "launchd started it on try $i"; fi
-    break
-  fi
-  echo "launchctl bootstrap, try $i: $WHY" >&2
-  sleep 0.5
-done
-if [ "$STARTED" != "yes" ]; then
+if ! bootstrap_agent 60; then   # up to 30 s
   echo "Flockbook Notch is installed but launchd would not start it within 30 s (last answer above). Try:  launchctl bootstrap $DOMAIN $PLIST" >&2
   exit 1
 fi

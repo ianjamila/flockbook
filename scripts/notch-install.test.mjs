@@ -14,7 +14,7 @@ const worlds = [];
 after(() => { for (const w of worlds) rmSync(w, { recursive: true, force: true }); });
 
 // Runs the installer in a fresh world. `codesign` = "ok" | "fail" | "verify-fail" (only
-// `--verify` fails); `bootstrap` = "ok" | "fail"; `failSwap` makes the move of the new bundle into place fail; `oldPlist`
+// `--verify` fails); `bootstrap` = "ok" | "fail" | "fail-twice" (the first two bootstraps fail, as launchd does while the old job goes away); `failSwap` makes the move of the new bundle into place fail; `oldPlist`
 // puts a LaunchAgent plist on disk before the run. The old app holds the text OLD. `calls` = every launchctl call, one per line.
 function install({ codesign = "ok", bootstrap = "ok", killedMidSwap = false, failSwap = false, oldPlist = false } = {}) {
   const w = mkdtempSync(join(tmpdir(), "notch-install-"));
@@ -36,7 +36,8 @@ function install({ codesign = "ok", bootstrap = "ok", killedMidSwap = false, fai
   if (failSwap) tool("mv", 'case "$1" in *.new) echo "mv boom: disk full" >&2; exit 1 ;; esac\nexec /bin/mv "$@"');
   tool("codesign", codesign === "fail" ? 'echo "codesign boom: cannot sign" >&2\nexit 1'
     : codesign === "verify-fail" ? 'if [ "$1" = --verify ]; then echo "codesign boom: invalid signature" >&2; exit 1; fi\nexit 0' : "exit 0");
-  tool("launchctl", `echo "$*" >> "${calls}"\n` + (bootstrap === "fail" ? 'if [ "$1" = bootstrap ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nexit 0' : "exit 0"));
+  const failTwice = 'if [ "$1" = bootstrap ]; then n=$(grep -c "^bootstrap " "' + calls + '"); if [ "$n" -le 2 ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi; fi\nexit 0';
+  tool("launchctl", `echo "$*" >> "${calls}"\n` + (bootstrap === "fail-twice" ? failTwice : bootstrap === "fail" ? 'if [ "$1" = bootstrap ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nexit 0' : "exit 0"));
   tool("sleep", "exit 0");   // the 30 s of bootstrap retries must not take 30 s here
   const r = spawnSync("/bin/bash", [SCRIPT], { env: { HOME: join(w, "home"), PATH: `${join(w, "fake")}:/usr/bin:/bin` }, encoding: "utf8" });
   return { r, out: `${r.stdout}${r.stderr}`, calls: readFileSync(calls, "utf8").split("\n").filter(Boolean), oldBin, beside: readdirSync(apps).filter((n) => n !== "Flockbook Notch.app") };
@@ -72,14 +73,14 @@ test("a leftover .old that is the only copy is put back, not deleted, when the n
 
 // Catches: bootout stopped the running notch, a later step failed, the old app came back on disk but the agent stayed
 // stopped, so the notch was gone from the screen until someone noticed.
-test("a swap that fails after bootout puts the old app back, restarts the agent once and prints the manual line", () => {
+test("a swap that fails after bootout puts the old app back, restarts the agent from the old plist", () => {
   const { r, out, calls, oldBin, beside } = install({ failSwap: true, oldPlist: true });
   assert.notEqual(r.status, 0);
   assert.match(out, /mv boom/);
   assert.equal(readFileSync(oldBin, "utf8"), "OLD", "the old app is back");
   assert.deepEqual(beside, []);
-  assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 1, "one bootstrap attempt from the plist on disk");
-  assert.match(out, /launchctl bootstrap gui\/\d+ .*dev\.flockbook\.notch\.plist/);
+  assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 1, "one bootstrap, from the plist on disk");
+  assert.match(out, /restarted the previous version/);
 });
 
 // Catches: with no plist on disk (first install) the cleanup must not call bootstrap on a missing file, but still tell the owner.
@@ -106,4 +107,24 @@ test("a good run bootstraps exactly once and prints no manual line", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 1);
   assert.doesNotMatch(out, /Start it by hand/);
+});
+
+// Catches: one bootstrap right after the asynchronous bootout fails with an I/O error for several seconds, so a cleanup
+// that tries once leaves the notch stopped after a failed install although the old app is back.
+test("a failed swap restarts the previous version even when launchd needs a few tries, and prints no manual line", () => {
+  const { r, out, calls, oldBin } = install({ failSwap: true, oldPlist: true, bootstrap: "fail-twice" });
+  assert.notEqual(r.status, 0);
+  assert.equal(readFileSync(oldBin, "utf8"), "OLD");
+  assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 3, "two failures, then the start");
+  assert.match(out, /restarted the previous version/);
+  assert.doesNotMatch(out, /Start it by hand/);
+});
+
+// Catches: a cleanup that cannot restart the agent staying silent: the owner needs the exact line to run.
+test("a failed swap with a launchd that never takes the job retries about 20 times and then prints the manual line", () => {
+  const { r, out, calls } = install({ failSwap: true, oldPlist: true, bootstrap: "fail" });
+  assert.notEqual(r.status, 0);
+  assert.equal(calls.filter((c) => c.startsWith("bootstrap ")).length, 20);
+  assert.doesNotMatch(out, /restarted the previous version/);
+  assert.match(out, /Start it by hand:  launchctl bootstrap gui\/\d+ .*dev\.flockbook\.notch\.plist/);
 });
