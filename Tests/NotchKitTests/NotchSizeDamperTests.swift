@@ -51,13 +51,30 @@ import Testing
         #expect(asked <= 1)
     }
 
+    // The real feedback, closed: the content's height is a function of the window's (f(300) = 340, f(340) = 300).
+    // The loop starves the main thread, so one turn can be slow: at 600 ms a turn it must still stop, and it must stay
+    // stopped after the echo window has passed (the first damper started flipping again 500 ms later).
+    @Test func theClosedLoopStopsEvenWhenEachTurnIsSlow() {
+        for stepMs: Int64 in [16, 600] {
+            var d = NotchSizeDamper()
+            var window = Self.a
+            var asked = 0
+            for i in 0..<100 {
+                let content = window == Self.a ? Self.b : Self.a
+                if let next = d.report(content, now: Self.t + Int64(i) * stepMs) { window = next; asked += 1 }
+            }
+            #expect(asked <= 3, "step \(stepMs) ms: asked \(asked) times")
+            #expect(window == Self.b)
+        }
+    }
+
     // Real changes still resize: a size not seen just before, a return to a size after the echo window,
     // and any size once the shown thing changed (reset).
     @Test func realChangesStillResize() {
         var d = NotchSizeDamper()
         _ = d.report(Self.a, now: Self.t)
         _ = d.report(Self.b, now: Self.t + 16)
-        #expect(d.report(Self.a, now: Self.t + 2_000) == Self.a)   // typed text deleted seconds later: shrink back
+        #expect(d.report(Self.a, now: Self.t + 5_000) == Self.a)   // typed text deleted seconds later: shrink back
 
         var e = NotchSizeDamper()
         _ = e.report(Self.a, now: Self.t)

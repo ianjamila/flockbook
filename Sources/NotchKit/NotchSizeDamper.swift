@@ -12,25 +12,30 @@ public struct NotchSize: Equatable, Sendable {
 /// The content is laid out inside the window, so a new window size can make it report a different size, which resizes
 /// the window again… (live 12-01: a long multi-choice question flipped between two heights on every frame, ~60-127 %
 /// CPU, timers starved, clicks and heartbeats dead). A report that goes back to a size the window had within the last
-/// `echoMs` is such an echo: the window takes the larger of the two (both maxima) and stays there, so the content is
-/// never cut and the window is not asked again. Sizes only grow while that lasts, so a cycle of any length ends.
-/// Cost: after a settled flip the window can be up to the difference taller than the content (transparent, below it)
-/// until the next real change.
+/// `echoMs` is such an echo: the window takes the larger of the two (both maxima) and the sizes of that flip are muted
+/// until the shown thing changes (`reset()`) or a size outside them comes, so a slow loop cannot restart once the
+/// window has passed. Sizes only grow while muted, so a cycle of any length ends.
+/// Cost: after a settled flip, or a real change back within `echoMs` (typed text deleted at once), the window can be
+/// taller than the content (transparent, below it) until the next new size or the next shown thing.
 public struct NotchSizeDamper {
     private let echoMs: Int64
     private var placed: NotchSize?
     private var recent: [(size: NotchSize, at: Int64)] = []
+    private var muted: [NotchSize] = []
 
-    public init(echoMs: Int64 = 500) { self.echoMs = echoMs }
+    public init(echoMs: Int64 = 3_000) { self.echoMs = echoMs }
 
     /// The size to give the window, or nil to leave it as it is.
     public mutating func report(_ size: NotchSize, now: Int64) -> NotchSize? {
         recent.removeAll { now - $0.at > echoMs }
-        guard size != placed else { return nil }
+        guard size != placed, !muted.contains(size) else { return nil }
         var target = size
         if let current = placed, recent.contains(where: { $0.size == size }) {
+            muted.append(size)
             target = NotchSize(width: max(current.width, size.width), height: max(current.height, size.height))
             if target == current { return nil }
+        } else {
+            muted.removeAll() // a size not seen just before: a real change
         }
         placed = target
         recent.append((target, now))
@@ -38,5 +43,8 @@ public struct NotchSizeDamper {
     }
 
     /// The shown thing changed (another note, the glance, hidden): sizes seen before it say nothing about the new one.
-    public mutating func reset() { recent.removeAll() }
+    public mutating func reset() {
+        recent.removeAll()
+        muted.removeAll()
+    }
 }
