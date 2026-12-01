@@ -314,7 +314,9 @@ export function noteFront(now = Date.now(), deps = defaultDeps) {
 
 // A read that has not landed yet and began under CARD_MS ago: its note is held back (counted, not shown). A tab with no
 // entry at all (publishNow ran before any firing started its first read) is held back the same way.
-const holding = (e, now) => Boolean(e) && !e.read && now - e.firstSeen < CARD_MS;
+// A card that landed as an approval or a question keeps the hold (CARD_MS from its landing, `cardAt`) until its hand-off lands too,
+// so a slow card plus a slow hand-off never shows Open/Later and then swaps to Allow/Deny (ruling 5).
+const holding = (e, now) => Boolean(e) && !e.read && (now - e.firstSeen < CARD_MS || (e.cardAt !== undefined && now - e.cardAt < CARD_MS));
 
 // Reads for one address run in the background, one in flight each; what comes back touches the cache only while this
 // copy still holds the claim and the cache is the one the read started for (R3, R18).
@@ -349,11 +351,12 @@ function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
       const card = line?.kind ? line : null;
       let path = null;
       if (card?.kind === "approval" || card?.kind === "question") {
+        entry.cardAt = deps.now();   // the card is in, its hand-off is not: the row stays pending (see `holding`)
         const h = await Promise.resolve().then(() => deps.readHandoff(a.address)).catch(() => ({ problem: "read" }));
         if (!live()) return;
         path = h?.problem ? entry.path : (h?.seen?.path ?? null);   // a hand-off problem keeps the fresh card and the last known path
       }
-      entry.card = card; entry.path = path; entry.read = true;
+      entry.card = card; entry.path = path; entry.read = true; entry.cardAt = undefined;
     });
   }
   for (const a of fin) {
@@ -607,6 +610,9 @@ export async function runAction(cx, mem, entry, deps) {
     id = typeof entry.noteId === "string" ? entry.noteId : null;
     binding = id ? mem.ids.get(id) : null;
     if (!binding || !binding.actions.includes(entry.kind) || mem.busy.has(id)) return;
+    // A finished note's binding is kept through a short need blip (so the notch does not show it again): while the tab is
+    // needing, only Open goes through; Re-enter or Copy there would act on a tab sitting on an approval.
+    if (binding.kind.startsWith("finished") && mem.needing.has(binding.address) && entry.kind !== "open") return say(REQUEST_CHANGED);
     mem.busy.add(id);
   }
   const c = { cx, mem, entry, deps, id, binding, fresh, say };

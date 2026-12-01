@@ -1373,6 +1373,25 @@ test("a reenter click whose tab got a run while its reads were out does nothing 
   assert.equal(a.state.mem.results.has(c.nonce), false, "and the click gets no result line");
 });
 
+// Catches: the id a blip keeps (so the notch does not show the note again) letting a click on the still-visible old note start
+// Clear & re-enter in a tab that is now sitting on an approval.
+test("a reenter click during a need blip is refused and calls no helper", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  w.needs = ["t3"]; w.cards = { t3: C.approval };   // the tab blips into needing; the old note's id is kept for 3 s
+  await fireWith(a, w, 2000, cx);
+  assert.equal(a.state.mem.ids.has(note.id), true, "the blip keeps the finished binding");
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  await fireWith(a, w, 2100, cx);
+  assert.equal(calls(w, "reenter").length, 0, "no helper call");
+  assert.deepEqual(cx.clip, [], "no clipboard write");
+  assert.equal(a.state.mem.results.get(c.nonce).text, REQUEST_CHANGED);
+  assert.equal(reenterRuns.has("t3"), false, "no run was started");
+  const k = clickOn(w, note, "copy"); post(w, k);
+  await fireWith(a, w, 2200, cx);
+  assert.deepEqual(cx.clip, [], "Copy is refused too");
+  assert.equal(a.state.mem.results.get(k.nonce).text, REQUEST_CHANGED);
+});
+
 test("takeover while the inner re-enter read is paused: zero reenter calls", async () => {
   const { w, a, cx, note } = await finishedScene();
   const mem = a.state.mem;
@@ -1710,6 +1729,24 @@ test("a_card_read_landing_between_ticks_publishes_the_note_without_waiting_for_t
   assert.equal(s[0].notes[0].kind, "approval");
   assert.deepEqual(s[0].notes[0].actions, ["allow", "deny", "open", "later"]);
   assert.equal(stateWrites(w).at(-1).at, T0 + 200);
+});
+
+// Catches: the hold counting only from the first sighting. A card that lands at 2 s and a hand-off that lands at 4 s ended the
+// hold at 3 s with no card: the note showed Open/Later, then swapped to Allow/Deny (ruling 5).
+test("a_slow_card_and_a_slow_hand_off_never_show_an_Open_Later_note_before_the_answer_buttons", async () => {
+  const { w, a } = heldScene();
+  const cardHold = w.holds.t1[0], handHold = w.handHold[0];
+  await fire(a, w, 0);
+  w.now = T0 + 2000; cardHold.go(); await lag(); await lag(); await lag();
+  for (const t of [2000, 2500, 3000, 3500]) await fire(a, w, t);   // past 3 s from the first sighting, hand-off still out
+  assert.equal(approvalStates(w).length, 0, "no note at all while the hand-off is out");
+  assert.equal(lastState(w).counts.needs, 1, "the row is still counted");
+  w.now = T0 + 4000; handHold.go(); await lag(); await lag(); await lag();
+  await fire(a, w, 4500);
+  const s = approvalStates(w);
+  assert.equal(s.length >= 1, true);
+  for (const x of s) assert.deepEqual(x.notes[0].actions, ["allow", "deny", "open", "later"], "the first note shown has the answer buttons");
+  assert.equal(new Set(s.map((x) => x.notes[0].id)).size, 1, "one id");
 });
 
 // Catches: reading the hand-off beside every card, so each needing tab of every kind paid a second helper call per 3 s
