@@ -1351,6 +1351,28 @@ test("reenter while a run is already on in that tab: nothing starts", async () =
   assert.deepEqual(lastState(w).notes.find((n) => n.title.includes("Finished")).actions, ["open", "later"], "the tab's note no longer offers Re-enter while a run is on");
 });
 
+// Catches: reenterRun's begin() == null branch (another run starts in the tab while the click's fresh reads are out) doing
+// more than nothing: copying the prompt, calling the helper, replacing or releasing the standing run's record or its lock,
+// consuming the clicked id, or answering the click with a result line.
+test("a reenter click whose tab got a run while its reads were out does nothing at all", async () => {
+  const { w, a, cx, note } = await finishedScene();
+  const hold = deferred(); w.handHold = [hold];   // the click's fresh read waits
+  const c = clickOn(w, note, "reenter"); post(w, c);
+  await fireWith(a, w, 2000, cx);
+  assert.equal(calls(w, "handoff").length >= 2, true, "the click is taken up and its fresh read is out");
+  const run = { id: 99, state: "running", prompt: HAND.prompt, seen: HAND.seen };
+  reenterRuns.set("t3", run); reentering.add("t3");   // a run (another view's) began meanwhile
+  hold.go(); await lag(); await lag(); await lag();
+  assert.deepEqual(cx.clip, [], "no clipboard write");
+  assert.equal(calls(w, "reenter").length, 0, "no send");
+  assert.equal(calls(w, "handoff").length, 2, "and no second read: reenter() never ran");
+  assert.equal(reenterRuns.get("t3"), run, "the standing run's record is the same object, untouched");
+  assert.deepEqual(run, { id: 99, state: "running", prompt: HAND.prompt, seen: HAND.seen });
+  assert.equal(reentering.has("t3"), true, "its lock is still held");
+  assert.equal(a.state.mem.ids.get(note.id)?.kind, "finishedHandoff", "the clicked id was not consumed");
+  assert.equal(a.state.mem.results.has(c.nonce), false, "and the click gets no result line");
+});
+
 test("takeover while the inner re-enter read is paused: zero reenter calls", async () => {
   const { w, a, cx, note } = await finishedScene();
   const mem = a.state.mem;
