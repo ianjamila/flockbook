@@ -21,7 +21,7 @@ import Observation
     /// may still be held after the short `maxWait` meant for a redraw.
     public func answer(paneId: String, via screen: any PaneScreen, prompt: String, allow: Bool, agentKind: String, blocked: Bool,
                        pending: PermissionRequest?, gate: KeyGate? = nil, poll: Duration = .seconds(1), maxWait: Duration = .seconds(10),
-                       heldWait: Duration = .seconds(60)) async -> ApprovalAnswer {
+                       heldWait: Duration = .seconds(60), logPending: (@MainActor () -> PermissionRequest?)? = nil) async -> ApprovalAnswer {
         guard begin(paneId) else { return .busy }
         let result: ApprovalAnswer
         do {
