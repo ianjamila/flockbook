@@ -20,14 +20,16 @@ import Observation
     /// keys): `unconfirmed`, claimed the same way but for up to `heldWait` (about hc's send timeout), since the key
     /// may still be held after the short `maxWait` meant for a redraw.
     ///
-    /// `logPending` (the pane's log pending call, read fresh at each poll, never the press-time snapshot) ends a
-    /// CONFIRMED claim early: when the prompt was bound to a log request id (`toolu_…`) and the log now names another
-    /// one that is the prompt box on this screen, the first call is answered and an identical re-ask is on screen, so
-    /// its buttons come back at once instead of after the redraw wait. A held (`unconfirmed`) claim never ends this
-    /// way (the key may still be on its way), nor does a press bound to a screen id. Nil: only the box leaving ends it.
+    /// `logPending` (the pane's log, read fresh at each poll with the bound id, never the press-time snapshot) ends a
+    /// CONFIRMED claim early: when the prompt was bound to a log request id (`toolu_…`), the log shows that call
+    /// answered (it has a result) and now names another pending one that is the prompt box on this screen, an identical
+    /// re-ask is on screen, so its buttons come back at once instead of after the redraw wait. While the bound call is
+    /// still open in the log (two parallel identical calls) the box on screen may still be the first one: it stays
+    /// claimed. A held (`unconfirmed`) claim never ends this way (the key may still be on its way), nor does a press
+    /// bound to a screen id. Nil: only the box leaving ends it.
     public func answer(paneId: String, via screen: any PaneScreen, prompt: String, allow: Bool, agentKind: String, blocked: Bool,
                        pending: PermissionRequest?, gate: KeyGate? = nil, poll: Duration = .seconds(1), maxWait: Duration = .seconds(10),
-                       heldWait: Duration = .seconds(60), logPending: (@MainActor () -> PermissionRequest?)? = nil) async -> ApprovalAnswer {
+                       heldWait: Duration = .seconds(60), logPending: (@MainActor (_ boundId: String) -> LogPending)? = nil) async -> ApprovalAnswer {
         guard begin(paneId) else { return .busy }
         let result: ApprovalAnswer
         do {
@@ -53,7 +55,7 @@ import Observation
     /// Each poll reads the screen once and judges it twice: with the frozen press-time `pending` (exit 1, as before)
     /// and with the log's fresh pending call (exit 2). Read-only.
     static func waitGone(paneId: String, via screen: any PaneScreen, prompt: String, agentKind: String, pending: PermissionRequest?,
-                         poll: Duration, maxWait: Duration, held: Bool = false, logPending: (@MainActor () -> PermissionRequest?)? = nil) async {
+                         poll: Duration, maxWait: Duration, held: Bool = false, logPending: (@MainActor (_ boundId: String) -> LogPending)? = nil) async {
         // The id `respondIfOpen` proved was the box; a screen-id press has none (never `pending?.toolUseId`: it may lag).
         let boundLogId: String? = prompt.hasPrefix("toolu_") ? prompt : nil
         let until = ContinuousClock.now + maxWait
@@ -61,12 +63,32 @@ import Observation
             try? await Task.sleep(for: poll)
             guard let now = await screen.approvalState(paneId: paneId, agentKind: agentKind, blocked: true, pending: pending) else { continue }
             if !ApprovalNotice.promptIDs(now, writes: true).contains(prompt) { return }
-            if !held, let bound = boundLogId, let fresh = logPending?(), fresh.toolUseId.hasPrefix("toolu_"), fresh.toolUseId != bound {
+            if !held, let bound = boundLogId, let log = logPending?(bound), log.boundAnswered, let fresh = log.last,
+               fresh.toolUseId.hasPrefix("toolu_"), fresh.toolUseId != bound {
                 let nowFresh = ApprovalNotice.PaneState(agentKind: agentKind, blocked: true, pendingToolUseId: fresh.toolUseId, screen: now.screen,
                                                         pendingTool: fresh.toolName, pendingCommand: fresh.command)
                 if ApprovalNotice.promptIDs(nowFresh, writes: true).contains(fresh.toolUseId) { return }
             }
         }
+    }
+}
+
+/// The pane's log as `ApprovalSender.answer(logPending:)` reads it at each poll.
+public struct LogPending: Sendable {
+    /// The log's newest tool call without a result (the approval card's request), if any.
+    public var last: PermissionRequest?
+    /// The call the answer was bound to has its result in the log. False when it is still open or not found.
+    public var boundAnswered: Bool
+    public init(last: PermissionRequest?, boundAnswered: Bool) { self.last = last; self.boundAnswered = boundAnswered }
+
+    /// From the conversation items: `last` as `ApprovalNotice.pendingRequest`; the bound call is answered when a chip
+    /// holds it with its output (nil until the result arrives).
+    public init(items: [ConversationItem], boundId: String) {
+        let answered = items.contains { item in
+            guard case .toolChips(let chips) = item.kind else { return false }
+            return chips.contains { $0.calls.contains { $0.id == boundId && $0.output != nil } }
+        }
+        self.init(last: ApprovalNotice.pendingRequest(in: items), boundAnswered: answered)
     }
 }
 

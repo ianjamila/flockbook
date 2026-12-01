@@ -150,13 +150,13 @@ import Foundation
         let sender = ApprovalSender()
         var fresh: PermissionRequest? = call("toolu_A")
         let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
-                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { fresh })
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: fresh, boundAnswered: true) })
         fresh = call("toolu_B")
         let freed = try await released(sender, within: 20)
         check(r == .sent && freed, "new log id: an identical re-ask with a new log id ends the claim at once (\(r), freed \(freed))")
         let second = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_B", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_B"),
-                                         poll: .milliseconds(100), maxWait: .seconds(10), logPending: { fresh })
-        check(second != .busy, "new log id: the new ask is not refused as busy (\(second))")
+                                         poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: fresh, boundAnswered: true) })
+        check(second == .sent, "new log id: the new ask is answered (\(second))")
         try await finish(sender)
     }
 
@@ -164,9 +164,20 @@ import Foundation
     do {
         let sender = ApprovalSender()
         let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
-                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { call("toolu_A") })
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: call("toolu_A"), boundAnswered: true) })
         try await Task.sleep(for: .seconds(1))
         check(r == .sent && sender.isAnswering("hc:t1"), "new log id: the same log id keeps the claim (\(r))")
+        try await finish(sender)
+    }
+
+    // Two parallel identical calls: the log's newest pending is toolu_B, but toolu_A is still open in the log, so the
+    // box on screen may still be A's. The claim stays.
+    do {
+        let sender = ApprovalSender()
+        let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: call("toolu_B"), boundAnswered: false) })
+        try await Task.sleep(for: .seconds(1))
+        check(r == .sent && sender.isAnswering("hc:t1"), "new log id: parallelIdenticalCallKeepsClaimWhileBoundIdStillPending (\(r))")
         try await finish(sender)
     }
 
@@ -175,7 +186,7 @@ import Foundation
         let sender = ApprovalSender()
         fake.keysDelay = 1.0
         let r = await sender.answer(paneId: "hc:t1", via: hc, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
-                                    poll: .milliseconds(100), maxWait: .milliseconds(300), heldWait: .seconds(4), logPending: { call("toolu_B") })
+                                    poll: .milliseconds(100), maxWait: .milliseconds(300), heldWait: .seconds(4), logPending: { _ in LogPending(last: call("toolu_B"), boundAnswered: true) })
         try await Task.sleep(for: .seconds(1))
         check(r == .unconfirmed && sender.isAnswering("hc:t1"), "new log id: a held claim ignores a new log id (\(r))")
         fake.keysDelay = 0
@@ -187,7 +198,7 @@ import Foundation
     do {
         let sender = ApprovalSender()
         let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: screenId, allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
-                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { call("toolu_B") })
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: call("toolu_B"), boundAnswered: true) })
         try await Task.sleep(for: .seconds(1))
         check(r == .sent && sender.isAnswering("hc:t1"), "new log id: a screen-id press stays claimed when the log moves A to B (\(r))")
         try await finish(sender)

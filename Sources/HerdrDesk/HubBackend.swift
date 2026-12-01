@@ -75,7 +75,7 @@ import Foundation
         // keys past their timeout) counts as answered: they may still land, so the phone must not send them again.
         let r = await model.approvals.answer(paneId: id, via: reader, prompt: prompt, allow: allow, agentKind: a.kind,
                                              blocked: a.status == .blocked, pending: model.pendingRequest(p), gate: gate,
-                                             logPending: { [weak model] in model?.freshPendingRequest(paneId: id) })
+                                             logPending: { [weak model] bound in model?.freshLog(paneId: id, boundId: bound) ?? LogPending(last: nil, boundAnswered: false) })
         guard r == .sent || r == .unconfirmed else { return false }
         try? await Task.sleep(for: .seconds(1))
         await store.refresh()
