@@ -67,6 +67,11 @@ struct NotchRootView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var isSending: Bool {
+        if case .sending = model.display { return true }
+        return false
+    }
+
     @ViewBuilder private var content: some View {
         let g = model.geometry
         switch model.display {
@@ -76,12 +81,10 @@ struct NotchRootView: View {
                 .contentShape(Rectangle())
         case .counts(let c):
             CountsView(counts: c, g: g, problem: model.problem)
-        case .note(let n, let more):
-            Shell(g: g, width: Width.note) { NoteView(model: model, note: n, more: more, sending: false) }
-        case .sending(let n, let more):
-            // The same view with the answer buttons swapped for "Sending…" (a separate branch would play the grow
-            // animation again).
-            Shell(g: g, width: Width.note) { NoteView(model: model, note: n, more: more, sending: true) }
+        case .note(let n, let more), .sending(let n, let more):
+            // One branch for both: the same view with the answer buttons swapped for "Sending…". Two `case` branches
+            // of this switch are two views, so the note would be rebuilt and play the grow animation again.
+            Shell(g: g, width: Width.note) { NoteView(model: model, note: n, more: more, sending: isSending) }
         case .confirmation(let text):
             Shell(g: g, width: Width.confirm) { ConfirmationView(text: text) }
         case .glance(let gl):
