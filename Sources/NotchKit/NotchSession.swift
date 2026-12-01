@@ -7,7 +7,7 @@ import Foundation
 public struct NotchSession: Sendable {
     /// Only these kinds write a result into `state.json`; open / later / switch are fire-and-forget (ruling 7), so
     /// tracking them would show a false "No answer" after 30 s.
-    public static let resultKinds: Set<String> = ["allow", "deny", "choose", "type", "reenter", "copy"]
+    public static let resultKinds: Set<String> = ["allow", "deny", "choose", "type", "answer", "reenter", "copy"]
     /// How long a result stays on screen once this app first sees it.
     public static let confirmationHoldMs: Int64 = 2_500
     /// How long "No answer: check the tab" stays once it appears.
@@ -22,7 +22,7 @@ public struct NotchSession: Sendable {
     /// from the end of it: what is still growing is not yet "drawn".
     public static let growAnimationMs: Int64 = 400
     /// Kinds that answer a request or act on a tab; open / later / copy / switch are never held back.
-    public static let guardedKinds: Set<String> = ["allow", "deny", "choose", "type", "reenter"]
+    public static let guardedKinds: Set<String> = ["allow", "deny", "choose", "type", "answer", "reenter"]
     /// Kinds that need no answer from the mod, so they work while another action on the note waits for its result.
     public static let busyAllowedKinds: Set<String> = ["open", "later"]
 
@@ -35,6 +35,8 @@ public struct NotchSession: Sendable {
     public private(set) var drawnSince: [String: Int64] = [:]
     public var pinned: String?
     public var drafts: [String: String] = [:]
+    /// The several-question answers in progress (#9), keyed by the request (not the note id).
+    public var answerDrafts = NotchAnswerDrafts()
     /// nonce → when this app sent it. Only result-writing kinds.
     public private(set) var myNonces: [String: Int64] = [:]
     /// note id → (nonce, at) of the newest result-writing action on it.
@@ -78,6 +80,7 @@ public struct NotchSession: Sendable {
     @discardableResult
     public mutating func record(_ a: NotchAction, note: NotchNote? = nil, row: NotchReadyRow? = nil) -> Bool {
         guard Self.resultKinds.contains(a.kind) else { return false }
+        if a.kind == "answer", let note { answerDrafts.sent(nonce: a.nonce, note: note, at: a.at) }
         myNonces[a.nonce] = a.at
         lastSent[a.noteId] = (a.nonce, a.at)
         if let note { sent[a.nonce] = SentSnapshot(at: a.at, note: note, title: note.title, place: note.where) }
@@ -131,6 +134,7 @@ public struct NotchSession: Sendable {
         switch display {
         case .note(let n, _), .sending(let n, _):
             if shownSince[n.id] == nil { shownSince[n.id] = now }
+            answerDrafts.shown(n, now: now)
             onScreen = [n.id]
         case .glance(let g):
             onScreen = Set(g.ready.map(\.id))
@@ -189,7 +193,9 @@ public struct NotchSession: Sendable {
             shownSince = shownSince.filter { ids.contains($0.key) }
             drafts = drafts.filter { ids.contains($0.key) }
             if let p = pinned, !ids.contains(p) { pinned = nil }
+            answerDrafts.settle(results: s.results, now: now)
         }
+        answerDrafts.expire(now: now)
         for (nonce, at) in myNonces {
             var drop = now - at > Self.tooLongMs
             if state?.results[nonce] != nil {
@@ -221,8 +227,10 @@ public struct NotchSession: Sendable {
 
 /// One action for `actions.json`, stamped with the generation of the state the owner was looking at.
 public func makeNotchAction(kind: String, noteId: String, choice: Int? = nil, text: String? = nil,
+                            picks: [[Int]]? = nil, texts: [String]? = nil,
                             generation: String, now: Int64, nonce: String = randomHex(16)) -> NotchAction {
-    NotchAction(nonce: nonce, generation: generation, noteId: noteId, kind: kind, choice: choice, text: text, at: now)
+    NotchAction(nonce: nonce, generation: generation, noteId: noteId, kind: kind, choice: choice, text: text, at: now,
+                picks: picks, texts: texts)
 }
 
 /// The glance's alert switch: `text` = `needed|finished`, `choice` 0 = off / 1 = on, no note.

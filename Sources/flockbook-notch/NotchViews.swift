@@ -20,6 +20,8 @@ final class NotchViewModel: ObservableObject {
     @Published var problem: String?
     /// "Type an answer…" drafts, keyed by note id; they go with the note.
     @Published var drafts: [String: String] = [:]
+    /// The several-question answers in progress (#9), by request; the session keeps the same values and drops them.
+    @Published var answerDrafts = NotchAnswerDrafts()
     /// Note ids whose last action has no result yet: their buttons wait (no double send).
     @Published var busy: Set<String> = []
     /// Note and Ready-row ids the 500 ms click guard holds right now: their key buttons are drawn dimmed.
@@ -30,6 +32,8 @@ final class NotchViewModel: ObservableObject {
     var onSize: (CGSize) -> Void = { _ in }
     /// kind, note id, choice, text
     var onSend: (String, String, Int?, String?) -> Void = { _, _, _, _ in }
+    /// note id: send the several-question answer in progress
+    var onAnswer: (String) -> Void = { _ in }
     var onSwitch: (String, Bool) -> Void = { _, _ in }
     /// note id, pointer is on its buttons
     var onHoverButtons: (String, Bool) -> Void = { _, _ in }
@@ -202,7 +206,7 @@ private struct NoteView: View {
                 }
                 Text(note.where).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
             }
-            if !layout.body.isEmpty {
+            if !layout.body.isEmpty && pagerQuestions == nil {
                 let text = Text(layout.body)
                     .font(note.kind == .approval ? .system(size: 12, design: .monospaced) : .system(size: 12))
                     .foregroundStyle(.white.opacity(0.88))
@@ -226,37 +230,42 @@ private struct NoteView: View {
             if let hint = layout.hintLine {
                 Text(hint).font(.system(size: 11)).foregroundStyle(Palette.needs).lineLimit(2)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                FlowLayout(spacing: 8) {
-                    if sending { SendingLabel() }
-                    ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in
-                        Button {
-                            model.onSend(b.kind, note.id, b.choice, nil)
-                        } label: {
-                            HStack(spacing: 5) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    // A long label wraps inside the note instead of running past its edge (the Shell clips what overflows).
-                                    Text(b.label)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .multilineTextAlignment(.leading)
-                                    // An option's description, under its label (wraps like the label).
-                                    if let d = b.detail {
-                                        Text(d).font(.system(size: 10.5, weight: .regular)).foregroundStyle(.white.opacity(0.6))
+            if let qs = pagerQuestions {
+                AnswerPager(model: model, note: note, questions: qs, sending: sending, held: held,
+                            outer: buttons.filter { NotchSession.busyAllowedKinds.contains($0.kind) })
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    FlowLayout(spacing: 8) {
+                        if sending { SendingLabel() }
+                        ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in
+                            Button {
+                                model.onSend(b.kind, note.id, b.choice, nil)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        // A long label wraps inside the note instead of running past its edge (the Shell clips what overflows).
+                                        Text(b.label)
                                             .fixedSize(horizontal: false, vertical: true)
                                             .multilineTextAlignment(.leading)
+                                        // An option's description, under its label (wraps like the label).
+                                        if let d = b.detail {
+                                            Text(d).font(.system(size: 10.5, weight: .regular)).foregroundStyle(.white.opacity(0.6))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                                .multilineTextAlignment(.leading)
+                                        }
                                     }
+                                    if let sc = b.shortcut { Text(sc).font(.system(size: 10)).opacity(0.6) }
                                 }
-                                if let sc = b.shortcut { Text(sc).font(.system(size: 10)).opacity(0.6) }
                             }
+                            .buttonStyle(NotchButtonStyle(primary: b.primary, tall: b.detail != nil))
+                            .opacity(held && NotchSession.guardedKinds.contains(b.kind) ? 0.5 : 1)   // the 500 ms guard (#12), full strength once it lifts
                         }
-                        .buttonStyle(NotchButtonStyle(primary: b.primary, tall: b.detail != nil))
-                        .opacity(held && NotchSession.guardedKinds.contains(b.kind) ? 0.5 : 1)   // the 500 ms guard (#12), full strength once it lifts
                     }
+                    .animation(.easeOut(duration: 0.15), value: held)
+                    if layout.hasTypeField && !sending { typeField(held: held) }
                 }
-                .animation(.easeOut(duration: 0.15), value: held)
-                if layout.hasTypeField && !sending { typeField(held: held) }
+                .onHover { model.onHoverButtons(note.id, $0) }
             }
-            .onHover { model.onHoverButtons(note.id, $0) }
             if more > 0 {
                 Text("\(more) more").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -268,6 +277,12 @@ private struct NoteView: View {
         .contentShape(Rectangle())
         .onTapGesture { model.onNoteTap() }
         .onChange(of: fieldFocused) { _, focused in model.onFieldFocus(note.id, focused) }
+    }
+
+    /// The questions of a several-question note: drawn as a pager instead of the single-question rows.
+    private var pagerQuestions: [NotchQuestion]? {
+        guard let qs = note.questions, !qs.isEmpty else { return nil }
+        return qs
     }
 
     private func typeField(held: Bool) -> some View {
@@ -408,7 +423,7 @@ private struct NotchButtonStyle: ButtonStyle {
             .font(.system(size: small ? 11 : 12, weight: primary ? .semibold : .medium))
             .foregroundStyle(primary ? Color.black : Color.white)
             .padding(.horizontal, small ? 9 : 12).padding(.vertical, small ? 3 : 5)
-            .background(tall ? AnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).fill(Color.white.opacity(0.16))
+            .background(tall ? AnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).fill(primary ? Color.white : Color.white.opacity(0.16))
                              : AnyShape(Capsule()).fill(primary ? Color.white : Color.white.opacity(0.16)))
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
@@ -445,5 +460,156 @@ private struct FlowLayout: Layout {
             maxX = max(maxX, x - spacing)
         }
         return (CGSize(width: maxX, height: y + rowHeight), origins, sizes)
+    }
+}
+
+/// A several-question note (#9): one question at a time with its choices as today's rows (a check on the picked ones; a
+/// multi-select question toggles), the own-answer field, and Back / Next / Send. Send is on the last question and waits until
+/// every question has an answer. The state lives in `NotchAnswerDrafts` (NotchKit), so it survives a re-issued note.
+private struct AnswerPager: View {
+    @ObservedObject var model: NotchViewModel
+    let note: NotchNote
+    let questions: [NotchQuestion]
+    let sending: Bool
+    let held: Bool
+    /// Open and Later, as the note offers them.
+    let outer: [NotchButton]
+    @FocusState private var fieldFocused: Bool
+
+    private var draft: NotchAnswerDraft { model.answerDrafts.draft(for: note) ?? NotchAnswerDraft(questions: questions) }
+
+    var body: some View {
+        let d = draft
+        let page = min(d.page, questions.count - 1)
+        let q = questions[page]
+        VStack(alignment: .leading, spacing: 8) {
+            if questions.count > 1 { header(d, page) }
+            VStack(alignment: .leading, spacing: 8) {
+                questionText(q.text)
+                choices(q, d, page)
+                if !sending { ownAnswer(q, d, page) }
+            }
+            .id(page)
+            .transition(.opacity)
+            .animation(.easeOut(duration: 0.15), value: page)
+            VStack(alignment: .leading, spacing: 6) {
+                if let missing = missingHint(d, page) {
+                    Text(missing).font(.system(size: 11)).foregroundStyle(Palette.needs)
+                }
+                FlowLayout(spacing: 8) { actions(d, page) }
+                    .animation(.easeOut(duration: 0.15), value: held)
+            }
+        }
+        .onHover { model.onHoverButtons(note.id, $0) }
+        .onChange(of: fieldFocused) { _, focused in model.onFieldFocus(note.id, focused) }
+    }
+
+    private func header(_ d: NotchAnswerDraft, _ page: Int) -> some View {
+        HStack(spacing: 8) {
+            Text("Question \(page + 1) of \(questions.count)")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+            Spacer(minLength: 8)
+            HStack(spacing: 5) {
+                ForEach(0..<questions.count, id: \.self) { i in
+                    Circle().frame(width: 6, height: 6)
+                        .foregroundStyle(i == page ? Color.white : d.isAnswered(i) ? Palette.ready : Color.white.opacity(0.25))
+                }
+            }
+            .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Short text keeps its height; a long one scrolls in a box capped like the single-question note.
+    private func questionText(_ s: String) -> some View {
+        let t = Text(s).font(.system(size: 12)).foregroundStyle(.white.opacity(0.88)).textSelection(.disabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        return ViewThatFits(in: .vertical) {
+            t.fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical, showsIndicators: true) { t.fixedSize(horizontal: false, vertical: true) }
+                .frame(height: NotchNoteLayout.bodyMaxHeight)
+        }
+        .frame(maxHeight: NotchNoteLayout.bodyMaxHeight)
+    }
+
+    private func choices(_ q: NotchQuestion, _ d: NotchAnswerDraft, _ page: Int) -> some View {
+        let picked = d.selected(page)
+        return FlowLayout(spacing: 8) {
+            ForEach(Array(q.choices.enumerated()), id: \.offset) { i, label in
+                let on = picked.contains(i)
+                let detail = (q.choiceDetails.flatMap { i < $0.count ? $0[i] : nil })?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasDetail = detail?.isEmpty == false
+                Button {
+                    model.answerDrafts.update(note) { $0.tap(i) }
+                } label: {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: q.multi ? (on ? "checkmark.square.fill" : "square") : (on ? "checkmark.circle.fill" : "circle"))
+                            .font(.system(size: 11)).padding(.top, 1).opacity(on ? 1 : 0.55)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Option \(i + 1)" : label)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                            if let detail, hasDetail {
+                                Text(detail).font(.system(size: 10.5, weight: .regular))
+                                    .foregroundStyle(on ? Color.black.opacity(0.6) : Color.white.opacity(0.6))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        }
+                    }
+                }
+                .buttonStyle(NotchButtonStyle(primary: on, tall: hasDetail))
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .animation(.easeOut(duration: 0.12), value: on)
+            }
+        }
+        .disabled(sending)
+    }
+
+    private func ownAnswer(_ q: NotchQuestion, _ d: NotchAnswerDraft, _ page: Int) -> some View {
+        let text = Binding(get: { draft.text(page) }, set: { v in model.answerDrafts.update(note) { $0.setText(v) } })
+        return TextField(q.choices.isEmpty ? "Type an answer…" : "Or type your own answer", text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Capsule().fill(Color.white.opacity(0.12)))
+            .focused($fieldFocused)
+            .opacity(held ? 0.5 : 1)
+            .onSubmit {
+                // Enter does what it does on the Herdr card: on to the next question, or send on the last one.
+                if !draft.isLastPage { model.answerDrafts.update(note) { $0.next() } }
+                else if draft.canSend { model.onAnswer(note.id) }
+            }
+    }
+
+    /// On the last question: which earlier one still has no answer (Send waits for it).
+    private func missingHint(_ d: NotchAnswerDraft, _ page: Int) -> String? {
+        guard !sending, d.isLastPage, !d.canSend, let first = (0..<d.count).first(where: { !d.isAnswered($0) }) else { return nil }
+        return first == page ? nil : "Question \(first + 1) still needs an answer"
+    }
+
+    @ViewBuilder private func actions(_ d: NotchAnswerDraft, _ page: Int) -> some View {
+        if sending {
+            SendingLabel()
+        } else {
+            if !d.isFirstPage {
+                Button("Back") { model.answerDrafts.update(note) { $0.back() } }
+                    .buttonStyle(NotchButtonStyle(primary: false))
+            }
+            if !d.isLastPage && (questions[page].multi || d.isAnswered(page)) {
+                Button("Next") { model.answerDrafts.update(note) { $0.next() } }
+                    .buttonStyle(NotchButtonStyle(primary: false))
+            }
+            if d.isLastPage {
+                Button("Send") { model.onAnswer(note.id) }
+                    .buttonStyle(NotchButtonStyle(primary: true))
+                    .disabled(!d.canSend)
+                    .opacity(!d.canSend ? 0.35 : held ? 0.5 : 1)   // not every question answered yet, or the 500 ms guard (#12)
+            }
+        }
+        ForEach(Array(outer.enumerated()), id: \.offset) { _, b in
+            Button(b.label) { model.onSend(b.kind, note.id, nil, nil) }.buttonStyle(NotchButtonStyle(primary: false))
+        }
     }
 }

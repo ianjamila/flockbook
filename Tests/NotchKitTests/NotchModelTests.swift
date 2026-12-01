@@ -284,3 +284,29 @@ import Testing
         #expect(notchDisplay(k) == .sending(x, more: 1))
     }
 }
+
+@Suite struct NotchQuestionsContractTests {
+    // Catches: a mod from before #9 (no `questions`) failing to decode, or a new note losing its questions.
+    @Test func note_with_questions_decodes_and_old_note_decodes_nil() throws {
+        let base = #"{"id":"n","kind":"question","title":"t","where":"w","detail":"d","actions":["answer","open"],"choices":[],"hint":null,"createdAt":1"#
+        let withQ = base + #","questions":[{"text":"Which?","multi":true,"choices":["a","b"],"choiceDetails":["x",""]},{"text":"Why?","multi":false,"choices":["c"]}]}"#
+        let n = try JSONDecoder().decode(NotchNote.self, from: Data(withQ.utf8))
+        #expect(n.questions == [NotchQuestion(text: "Which?", multi: true, choices: ["a", "b"], choiceDetails: ["x", ""]),
+                                NotchQuestion(text: "Why?", multi: false, choices: ["c"])])
+        let old = try JSONDecoder().decode(NotchNote.self, from: Data((base + "}").utf8))
+        #expect(old.questions == nil)
+    }
+
+    // Catches: a new `answer` click writing `"picks":null` (an old mod reading it) or losing a pick on the way out.
+    @Test func answer_action_encodes_picks_and_texts_and_omits_them_when_nil() throws {
+        let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys]
+        let a = NotchAction(nonce: "n", generation: "g", noteId: "id", kind: "answer", choice: nil, text: nil, at: 5,
+                            picks: [[0, 2], []], texts: ["", "mine"])
+        let json = String(decoding: try enc.encode(a), as: UTF8.self)
+        #expect(json.contains(#""picks":[[0,2],[]]"#) && json.contains(#""texts":["","mine"]"#))
+        let back = try JSONDecoder().decode(NotchAction.self, from: Data(json.utf8))
+        #expect(back == a)
+        let plain = String(decoding: try enc.encode(NotchAction(nonce: "n", generation: "g", noteId: "id", kind: "allow", choice: nil, text: nil, at: 5)), as: UTF8.self)
+        #expect(!plain.contains("picks") && !plain.contains("texts"))
+    }
+}

@@ -33,6 +33,18 @@ public enum NotchKind: String, Decodable, Equatable, Sendable {
     public var isFinished: Bool { !needsYou }
 }
 
+/// One question of a multi-select or several-question card (#9). `choiceDetails` as on the note.
+public struct NotchQuestion: Codable, Equatable, Sendable {
+    public var text: String
+    public var multi: Bool
+    public var choices: [String]
+    public var choiceDetails: [String]?
+
+    public init(text: String, multi: Bool, choices: [String], choiceDetails: [String]? = nil) {
+        self.text = text; self.multi = multi; self.choices = choices; self.choiceDetails = choiceDetails
+    }
+}
+
 public struct NotchNote: Decodable, Equatable, Identifiable, Sendable {
     public var id: String
     public var kind: NotchKind
@@ -47,12 +59,15 @@ public struct NotchNote: Decodable, Equatable, Identifiable, Sendable {
     /// Each choice's description, in the order of `choices` ("" when it has none). Absent from a mod older than this
     /// field, so it is optional: the note then shows labels only.
     public var choiceDetails: [String]?
+    /// The questions of an `answer` note (1-4). Absent from a mod older than #9 and from every other note.
+    public var questions: [NotchQuestion]?
 
     public init(id: String, kind: NotchKind, title: String, where: String, detail: String, actions: [String],
-                choices: [String], hint: String?, createdAt: Int64, choiceDetails: [String]? = nil) {
+                choices: [String], hint: String?, createdAt: Int64, choiceDetails: [String]? = nil,
+                questions: [NotchQuestion]? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.where = `where`; self.detail = detail
         self.actions = actions; self.choices = choices; self.hint = hint; self.createdAt = createdAt
-        self.choiceDetails = choiceDetails
+        self.choiceDetails = choiceDetails; self.questions = questions
     }
 }
 
@@ -250,15 +265,20 @@ public struct NotchAction: Codable, Equatable, Sendable {
     public var nonce: String
     public var generation: String
     public var noteId: String
-    /// `allow deny choose type reenter copy open later switch`.
+    /// `allow deny choose type answer reenter copy open later switch`.
     public var kind: String
     public var choice: Int?
     public var text: String?
     public var at: Int64
+    /// `answer` only: per question, the chosen option indexes (ascending). Omitted from the file when nil.
+    public var picks: [[Int]]?
+    /// `answer` only: per question, the typed own answer ("" where none); exactly as many as there are questions.
+    public var texts: [String]?
 
-    public init(nonce: String, generation: String, noteId: String, kind: String, choice: Int?, text: String?, at: Int64) {
+    public init(nonce: String, generation: String, noteId: String, kind: String, choice: Int?, text: String?, at: Int64,
+                picks: [[Int]]? = nil, texts: [String]? = nil) {
         self.nonce = nonce; self.generation = generation; self.noteId = noteId; self.kind = kind
-        self.choice = choice; self.text = text; self.at = at
+        self.choice = choice; self.text = text; self.at = at; self.picks = picks; self.texts = texts
     }
 }
 
