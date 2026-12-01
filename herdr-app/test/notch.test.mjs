@@ -513,9 +513,16 @@ test("a 12 s remote card read does not stop renewal or publication, and is read 
   assert.ok(s.notes.some((n) => n.kind === "approval" && n.title.includes("Fix the login")), "the local approval note is out");
   assert.equal(new Set(stateWrites(w).map((x) => JSON.parse(x.text).generation)).size, 1, "the generation never changed");
   assert.equal(w.log.filter((l) => l[1] === "card" && l[2] === "pc/t2").length, 2, "one remote read, given up at 10 s and read again");
+  // Catches: a remote card that only joined once the hung read was released (the note waiting on a read given up at 10 s),
+  // or a released hung read landing on top of the retried one (a second publish, a second read).
+  const remote = (st) => st.notes.some((n) => n.kind === "approval" && n.where.endsWith("· pc"));
+  assert.ok(remote(s), "the remote card is already out from the retried read, before the hung one is released");
+  const cardCalls = () => w.log.filter((l) => l[1] === "card" && l[2] === "pc/t2").length, text = w.files.get(STATE);
   hold.go(); await lag(); await lag();
+  assert.equal(cardCalls(), 2, "the release started no read of its own");
+  assert.equal(w.files.get(STATE), text, "and its late answer wrote nothing");
   await fire(a, w, 13_000);
-  assert.ok(lastState(w).notes.some((n) => n.kind === "approval" && n.where.endsWith("· pc")), "the remote card joins when it arrives");
+  assert.equal(lastState(w).notes.filter((n) => n.where.endsWith("· pc")).length, 1, "the remote card is still there, once");
 });
 
 test("off while a remote read is suspended takes effect on the next firing", async () => {
