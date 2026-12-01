@@ -590,6 +590,91 @@ mod tests {
         }
     }
 
+    // Wiring of the claim path in `approve` / `card_with`: `from_log` (is the card's id the log's request id) and
+    // `confirm` (the key was typed). The claim logic itself is tested in tests/claim.rs; these fail when a call site
+    // stops passing them. Known gap, left alone: two parallel identical tool calls (one log id each, one box).
+    mod claim_wiring {
+        use super::super::*;
+        use herdr_core::fake::{hc_pane, FakeScreen};
+        use std::path::PathBuf;
+
+        fn log_line(call: &str, cmd: &str) -> String {
+            format!(r#"{{"type":"assistant","uuid":"u-{call}","timestamp":"2026-11-03T01:40:00.000Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{call}","name":"Bash","input":{{"command":"{cmd}"}}}}]}}}}"#)
+        }
+        fn log(dir: &Path, name: &str, call: &str, cmd: &str) -> PathBuf {
+            let p = dir.join(name);
+            std::fs::write(&p, log_line(call, cmd) + "\n").unwrap();
+            p
+        }
+        fn box_of(cmd: &str) -> String {
+            format!("✻ Working… 3s\n────────────────────\n Bash command\n Run it\n╌╌╌╌╌╌╌╌╌╌\n {cmd}\n╌╌╌╌╌╌╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel")
+        }
+        fn setup(cmd: &str) -> (Pane, FakeScreen, tempfile::TempDir) {
+            let pane = hc_pane("t1", "claude", AgentStatus::Blocked);
+            let mut screen = FakeScreen::with_panes(vec![pane.clone()], vec![&box_of(cmd)]);
+            screen.advance_on_key = false; // the box stays drawn after the key, as before the agent moves on
+            (pane, screen, tempfile::tempdir().unwrap())
+        }
+        fn presses(s: &FakeScreen) -> usize {
+            s.sent().iter().filter(|k| k.starts_with("respond:")).count()
+        }
+
+        // Catches: `confirm` dropped or `from_log` passed as false in `approve`: the agent's identical second ask (a new
+        // request id) then shows "answered" for 60 s and its Allow is refused, so the person cannot approve it.
+        #[test]
+        fn a_new_log_id_after_a_typed_key_is_a_new_prompt() {
+            let (pane, screen, tmp) = setup("ls");
+            let cache = tmp.path().join("cache.json");
+            let c = Some(cache.as_path());
+            let first = log(tmp.path(), "a.jsonl", "toolu_A", "ls");
+            assert_eq!(card(&pane, &screen, Some(&first), false, c).request.as_deref(), Some("toolu_A"));
+            assert_eq!(approve(&pane, &screen, Some(&first), "toolu_A", true, c).result, "sent");
+            assert_eq!(card(&pane, &screen, Some(&first), false, c).answered, Some(true), "same id, box still drawn: answered");
+            let second = log(tmp.path(), "b.jsonl", "toolu_B", "ls");
+            let next = card(&pane, &screen, Some(&second), false, c);
+            assert_eq!((next.request.as_deref(), next.answered), (Some("toolu_B"), None), "new log id, same command: not answered");
+            assert_eq!(approve(&pane, &screen, Some(&second), "toolu_B", true, c).result, "sent");
+            assert_eq!(presses(&screen), 2);
+        }
+
+        // Catches: `from_log` computed as "a pending call exists" instead of "its id is the card's": a box the log did not
+        // name yet (screen id) would be treated as a log claim, and the next identical ask could be answered while the
+        // first key is still unconfirmed to the log.
+        #[test]
+        fn a_screen_id_claim_blocks_the_log_id_that_catches_up() {
+            let (pane, screen, tmp) = setup("rm -rf build");
+            let cache = tmp.path().join("cache.json");
+            let c = Some(cache.as_path());
+            let lagging = log(tmp.path(), "a.jsonl", "toolu_A", "ls -la"); // names the call before; the box is another
+            let id = card(&pane, &screen, Some(&lagging), false, c).request.unwrap();
+            assert!(id.starts_with("screen-"), "the lagging log's id is not the card's ({id})");
+            assert_eq!(approve(&pane, &screen, Some(&lagging), &id, true, c).result, "sent");
+            let caught_up = log(tmp.path(), "b.jsonl", "toolu_B", "rm -rf build");
+            let shown = card(&pane, &screen, Some(&caught_up), false, c);
+            assert_eq!((shown.request.as_deref(), shown.answered), (Some("toolu_B"), Some(true)), "the same box, now named by the log: still answered");
+            assert_eq!(approve(&pane, &screen, Some(&caught_up), "toolu_B", true, c).result, "answered");
+            assert_eq!(presses(&screen), 1, "one key for this box");
+        }
+
+        // Catches: `confirm` called on a timed-out key (or `hold` dropped): hc may still deliver that key, and an
+        // identical new request would then be answered by it.
+        #[test]
+        fn a_key_that_timed_out_keeps_blocking_the_next_log_id() {
+            let (pane, screen, tmp) = setup("ls");
+            let cache = tmp.path().join("cache.json");
+            let c = Some(cache.as_path());
+            let first = log(tmp.path(), "a.jsonl", "toolu_A", "ls");
+            *screen.key_error.borrow_mut() = Some(HerdrError::Timeout("keys".into()));
+            let held = approve(&pane, &screen, Some(&first), "toolu_A", true, c);
+            assert_eq!(held.result, "unconfirmed");
+            let second = log(tmp.path(), "b.jsonl", "toolu_B", "ls");
+            let next = card(&pane, &screen, Some(&second), false, c);
+            assert_eq!((next.request.as_deref(), next.answered), (Some("toolu_B"), Some(true)), "a held key still blocks");
+            assert_eq!(approve(&pane, &screen, Some(&second), "toolu_B", true, c).result, "answered");
+            assert_eq!(presses(&screen), 1);
+        }
+    }
+
     // Issue #11, item 4: the card says so before Send, with the rule `answer` refuses with.
     #[test]
     fn review_note_before_send() {
