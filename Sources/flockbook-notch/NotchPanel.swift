@@ -210,7 +210,6 @@ final class NotchController: NSObject {
         if let p = fieldPin, !ids.contains(p) { fieldPin = nil }
         if let p = tapPin, !ids.contains(p) { tapPin = nil }
         session.drafts = model.drafts
-        session.answerDrafts = model.answerDrafts
         session.pinned = hoverPin ?? fieldPin ?? tapPin
         session.sync(state: state, now: now)
         model.drafts = session.drafts
@@ -222,7 +221,7 @@ final class NotchController: NSObject {
         var display = notchDisplay(inputs)
         if geometry == nil { display = .hidden }
         session.didShow(display, now: now)
-        if model.answerDrafts != session.answerDrafts { model.answerDrafts = session.answerDrafts }
+        if model.answerDrafts != session.answerDrafts { model.answerDrafts = session.answerDrafts }   // a mirror for the view: the session owns the drafts
         scheduleGuardRender(now: now)
 
         // Busy notes (an action sent, no result yet) and the glance's rows ids.
@@ -375,6 +374,7 @@ final class NotchController: NSObject {
             }
         }
         model.onSend = { [weak self] kind, id, choice, text in MainActor.assumeIsolated { self?.send(kind: kind, noteId: id, choice: choice, text: text) } }
+        model.onEditAnswer = { [weak self] note, change in MainActor.assumeIsolated { self?.editAnswer(note, change) } }
         model.onAnswer = { [weak self] id in MainActor.assumeIsolated { self?.sendAnswer(noteId: id) } }
         model.onSwitch = { [weak self] alert, on in MainActor.assumeIsolated { self?.sendSwitch(alert: alert, on: on) } }
         model.onHoverButtons = { [weak self] id, inside in
@@ -472,23 +472,30 @@ final class NotchController: NSObject {
 
     // MARK: actions
 
-    /// Sends the several-question answer in progress for this note. Nothing goes out unless every question is answered.
-    private func sendAnswer(noteId: String) {
-        guard let s = state, let note = s.notes.first(where: { $0.id == noteId }) else { return }
-        session.answerDrafts = model.answerDrafts   // what the owner just typed or picked
-        guard let draft = session.answerDrafts.draft(for: note), draft.canSend else { return }
-        send(kind: "answer", noteId: noteId, choice: nil, text: nil, picks: draft.picks, texts: draft.texts)
+    /// A pick, a typed answer or a page turn in the pager. A new page is a new layout: the size damper starts over, so a
+    /// quick Next then Back is not muted as an echo of the last resize.
+    private func editAnswer(_ note: NotchNote, _ change: (inout NotchAnswerDraft) -> Void) {
+        let page = session.answerDrafts.draft(for: note)?.page
+        session.editAnswer(note, change)
+        if session.answerDrafts.draft(for: note)?.page != page { sizeDamper.reset() }
+        model.answerDrafts = session.answerDrafts
     }
 
-    private func send(kind: String, noteId: String, choice: Int?, text: String?, picks: [[Int]]? = nil, texts: [String]? = nil) {
+    /// Sends the several-question answer in progress for this note. Nothing goes out unless every question is answered.
+    private func sendAnswer(noteId: String) {
+        guard let s = state, let note = s.notes.first(where: { $0.id == noteId }),
+              let action = session.answerAction(for: note, generation: s.generation, now: nowMs()) else { return }
+        send(kind: "answer", noteId: noteId, choice: nil, text: nil, prebuilt: action)
+    }
+
+    private func send(kind: String, noteId: String, choice: Int?, text: String?, prebuilt: NotchAction? = nil) {
         guard let s = state else { return }
         let now = nowMs()
         if kind == "type", text == nil { return }
         // One click, one action: an answer waits while the note's last one has no result; key clicks wait out the
         // guard (aimed at what stood here a moment ago). Open and Later never wait for a result.
         if !session.canSend(kind: kind, noteId: noteId, state: s, now: now) { return }
-        let action = makeNotchAction(kind: kind, noteId: noteId, choice: choice, text: text, picks: picks, texts: texts,
-                                     generation: s.generation, now: now)
+        let action = prebuilt ?? makeNotchAction(kind: kind, noteId: noteId, choice: choice, text: text, generation: s.generation, now: now)
         // waiting = actions.json unreadable: an answer stays queued and tried every tick; an Open / Later is not sent
         switch clicks.click(action, store: store, now: now) {
         case .sent, .waiting: break
@@ -501,7 +508,7 @@ final class NotchController: NSObject {
         session.record(action, note: s.notes.first { $0.id == noteId }, row: s.glance?.ready.first { $0.id == noteId })
         if kind == "open" || kind == "later" { session.dismiss(noteId) }   // fire-and-forget: the note has done its job
         if kind == "type" { model.drafts[noteId] = nil; fieldPin = nil }
-        if kind == "answer" { fieldPin = nil }   // the picks stay (until "Sent"): a refused answer can be sent again
+        if kind == "answer" { fieldPin = nil; model.answerDrafts = session.answerDrafts }   // the picks stay (until "Sent"): a refused answer can be sent again
         if NotchSession.resultKinds.contains(kind) || kind == "open" || kind == "later" { tapPin = nil }
         if kind == "open" || kind == "later" { hoverPin = nil }
         render()

@@ -75,6 +75,18 @@ public struct NotchSession: Sendable {
         }
     }
 
+    /// Edits the answer in progress for this note's request. The session is the only owner of the drafts: the pending
+    /// "Sent" bookkeeping lives beside them, so nothing may copy a draft set over it.
+    public mutating func editAnswer(_ note: NotchNote, _ change: (inout NotchAnswerDraft) -> Void) {
+        answerDrafts.update(note, change)
+    }
+
+    /// The `answer` action for this note from its draft; nil unless the note offers "answer" and every question has an answer.
+    public func answerAction(for note: NotchNote, generation: String, now: Int64) -> NotchAction? {
+        guard note.actions.contains("answer"), let d = answerDrafts.draft(for: note), d.canSend else { return nil }
+        return makeNotchAction(kind: "answer", noteId: note.id, picks: d.picks, texts: d.texts, generation: generation, now: now)
+    }
+
     /// Records a sent action. Returns true when it is tracked for a confirmation. `note` / `row`: what was clicked on, kept
     /// until the result or the 30 s end so "Sending…" outlives the clicked id.
     @discardableResult

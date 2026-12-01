@@ -124,3 +124,49 @@ import Testing
         #expect(s.isBusy(noteId: "n1", state: st, now: Self.now + 100))   // no second answer while one waits
     }
 }
+
+@Suite struct NotchAnswerSessionTests {
+    typealias T = NotchAnswerDraftTests
+
+    // Catches: a draft that outlives its own "Sent" (an identical re-ask coming back pre-filled) because the session that
+    // sent the answer is the one that must see the result: edit, send and settle all go through the one session.
+    @Test func a_sent_answer_clears_the_draft_it_was_built_from() throws {
+        let qs = [T.q("one"), T.q("two", multi: true)]
+        let n = T.note("n1", qs)
+        var s = NotchSession()
+        s.editAnswer(n) { $0.tap(1) }
+        s.editAnswer(n) { $0.tap(0); $0.tap(2) }
+        let a = try #require(s.answerAction(for: n, generation: "g", now: T.now))
+        #expect(a.kind == "answer" && a.noteId == "n1" && a.picks == [[1], [0, 2]] && a.texts == ["", ""])
+        s.didShow(.note(n, more: 0), now: T.now)
+        s.record(a, note: n)
+        let again = T.note("n2", qs)   // the identical re-ask under a new id
+        s.sync(state: NotchModelTests.state(notes: [again], results: [a.nonce: "Sent"]), now: T.now + 200)
+        #expect(s.answerDrafts.draft(for: again)?.picks == [[], []])
+    }
+
+    // Catches: a partial answer, or an answer for a note that does not offer "answer", going out.
+    @Test func no_answer_action_without_every_question_answered_or_without_the_answer_action() {
+        var s = NotchSession()
+        let n = T.note("n1", [T.q("one"), T.q("two")])
+        s.editAnswer(n) { $0.tap(0) }
+        #expect(s.answerAction(for: n, generation: "g", now: T.now) == nil)
+        s.editAnswer(n) { $0.tap(1) }
+        var noAnswer = n; noAnswer.actions = ["open", "later"]
+        #expect(s.answerAction(for: noAnswer, generation: "g", now: T.now) == nil)
+        #expect(s.answerAction(for: n, generation: "g", now: T.now) != nil)
+    }
+
+    // Catches: an unseen-time stamp left behind for a draft that is gone.
+    @Test func expire_forgets_the_sighting_of_a_dropped_draft() {
+        let n = T.note("n1", [T.q("one")])
+        var d = NotchAnswerDrafts()
+        d.shown(n, now: T.now)
+        d.update(n) { $0.tap(0) }
+        d.expire(now: T.now + NotchAnswerDrafts.keepUnseenMs + 1)
+        var fresh = NotchAnswerDrafts()
+        #expect(d == fresh)   // nothing of the old draft remains, stamp included
+        fresh.update(n) { $0.tap(0) }
+        #expect(d != fresh)
+    }
+}

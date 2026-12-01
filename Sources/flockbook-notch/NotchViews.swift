@@ -34,6 +34,8 @@ final class NotchViewModel: ObservableObject {
     var onSend: (String, String, Int?, String?) -> Void = { _, _, _, _ in }
     /// note id: send the several-question answer in progress
     var onAnswer: (String) -> Void = { _ in }
+    /// A pick, a typed answer or a page turn: the controller changes the draft in the session and mirrors it back.
+    var onEditAnswer: (NotchNote, (inout NotchAnswerDraft) -> Void) -> Void = { _, _ in }
     var onSwitch: (String, Bool) -> Void = { _, _ in }
     /// note id, pointer is on its buttons
     var onHoverButtons: (String, Bool) -> Void = { _, _ in }
@@ -281,7 +283,7 @@ private struct NoteView: View {
 
     /// The questions of a several-question note: drawn as a pager instead of the single-question rows.
     private var pagerQuestions: [NotchQuestion]? {
-        guard let qs = note.questions, !qs.isEmpty else { return nil }
+        guard note.actions.contains("answer"), let qs = note.questions, !qs.isEmpty else { return nil }
         return qs
     }
 
@@ -487,11 +489,12 @@ private struct AnswerPager: View {
             VStack(alignment: .leading, spacing: 8) {
                 questionText(q.text)
                 choices(q, d, page)
-                if !sending { ownAnswer(q, d, page) }
             }
             .id(page)
             .transition(.opacity)
             .animation(.easeOut(duration: 0.15), value: page)
+            // outside the page group: turning a page keeps this field, so its focus (and the note's pin) stay as they were
+            if !sending { ownAnswer(q, d, page) }
             VStack(alignment: .leading, spacing: 6) {
                 if let missing = missingHint(d, page) {
                     Text(missing).font(.system(size: 11)).foregroundStyle(Palette.needs)
@@ -540,11 +543,12 @@ private struct AnswerPager: View {
                 let detail = (q.choiceDetails.flatMap { i < $0.count ? $0[i] : nil })?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let hasDetail = detail?.isEmpty == false
                 Button {
-                    model.answerDrafts.update(note) { $0.tap(i) }
+                    model.onEditAnswer(note) { $0.tap(i) }
                 } label: {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: q.multi ? (on ? "checkmark.square.fill" : "square") : (on ? "checkmark.circle.fill" : "circle"))
                             .font(.system(size: 11)).padding(.top, 1).opacity(on ? 1 : 0.55)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Option \(i + 1)" : label)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -567,7 +571,7 @@ private struct AnswerPager: View {
     }
 
     private func ownAnswer(_ q: NotchQuestion, _ d: NotchAnswerDraft, _ page: Int) -> some View {
-        let text = Binding(get: { draft.text(page) }, set: { v in model.answerDrafts.update(note) { $0.setText(v) } })
+        let text = Binding(get: { draft.text(page) }, set: { v in model.onEditAnswer(note) { $0.setText(v) } })
         return TextField(q.choices.isEmpty ? "Type an answer…" : "Or type your own answer", text: text)
             .textFieldStyle(.plain)
             .font(.system(size: 12))
@@ -576,9 +580,10 @@ private struct AnswerPager: View {
             .background(Capsule().fill(Color.white.opacity(0.12)))
             .focused($fieldFocused)
             .opacity(held ? 0.5 : 1)
+            .onDisappear { model.onFieldFocus(note.id, false) }   // a removed field cannot report its focus gone: do not leave the pin set
             .onSubmit {
                 // Enter does what it does on the Herdr card: on to the next question, or send on the last one.
-                if !draft.isLastPage { model.answerDrafts.update(note) { $0.next() } }
+                if !draft.isLastPage { model.onEditAnswer(note) { $0.next() } }
                 else if draft.canSend { model.onAnswer(note.id) }
             }
     }
@@ -594,11 +599,11 @@ private struct AnswerPager: View {
             SendingLabel()
         } else {
             if !d.isFirstPage {
-                Button("Back") { model.answerDrafts.update(note) { $0.back() } }
+                Button("Back") { model.onEditAnswer(note) { $0.back() } }
                     .buttonStyle(NotchButtonStyle(primary: false))
             }
             if !d.isLastPage && (questions[page].multi || d.isAnswered(page)) {
-                Button("Next") { model.answerDrafts.update(note) { $0.next() } }
+                Button("Next") { model.onEditAnswer(note) { $0.next() } }
                     .buttonStyle(NotchButtonStyle(primary: false))
             }
             if d.isLastPage {

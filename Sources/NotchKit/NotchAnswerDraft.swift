@@ -128,5 +128,6 @@ public struct NotchAnswerDrafts: Equatable, Sendable {
             seenAt[key] = seen
             if now - seen > Self.keepUnseenMs { drafts[key] = nil; seenAt[key] = nil }
         }
+        seenAt = seenAt.filter { drafts[$0.key] != nil }   // a sighting of a request with no draft is not kept
     }
 }
