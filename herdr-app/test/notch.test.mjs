@@ -2065,9 +2065,9 @@ test("a_tab_that_needs_again_reads_at_once_while_its_old_read_hangs", async () =
   const a = copy(w, "A");
   await fire(a, w, 0);
   assert.equal(calls(w, "card").length, 1, "the first read is out and held");
-  w.needs = [];
+  w.needs = []; w.agents = [{ ...A1, status: "working" }];          // (a blocked tab off the list is in its grace: still read)
   await fire(a, w, 1000);                                           // the tab stopped needing: its cache entry is pruned
-  w.needs = ["t1"]; w.cards.t1 = { ...C.approval, request: "toolu_NEW" };
+  w.agents = [A1]; w.needs = ["t1"]; w.cards.t1 = { ...C.approval, request: "toolu_NEW" };
   await fire(a, w, 2000);
   assert.equal(calls(w, "card").length, 2, "the new need starts its own read at once");
   assert.equal(lastState(w).notes[0].kind, "approval", "and its note publishes without waiting for the held read");
@@ -2391,4 +2391,60 @@ test("the same request with another question set gets a new id", () => {
   assert.notEqual(b.id, a.id);
   const c = build(input({ needs: [needRow("t1", labelOf(C.twoQuestions, 1, "Huge"))] }), mem, {}, T0 + 6000).state.notes[0];
   assert.equal(c.id, b.id, "unchanged questions keep the id");
+});
+
+// ---- s69: a question shows at once (the 10 s blocked grace is for approvals that auto mode settles by itself) ----
+// A tab in its grace: Herdr says "blocked", but needing() does not list it yet (state.js BLOCK_GRACE_MS).
+const settle = async () => { for (let i = 0; i < 6; i++) await lag(); };
+const graceWorld = (card) => { const w = world(); w.agents = [A1]; w.needs = []; w.cards = { t1: card }; return w; };
+
+// Catches: a question note waited ~10 s behind Herdr's own corner toast (owner 12-01 s69).
+test("a_blocked_question_in_its_grace_gets_its_note_once_the_card_lands", async () => {
+  const w = graceWorld(C.singleQuestion), a = copy(w, "A");
+  const hold = deferred(); w.holds.t1 = [hold];
+  await fire(a, w, 0);
+  assert.equal(calls(w, "card").length, 1, "the in-grace tab's card is read at once");
+  assert.equal(lastState(w).notes.length, 0, "nothing shows before the card lands");
+  assert.equal(lastState(w).counts.needs, 0);
+  w.now = T0 + 300; hold.go(); await settle();
+  const s = lastState(w);
+  assert.deepEqual(s.notes.map((n) => n.kind), ["question"], "the read landing publishes the question note");
+  assert.deepEqual(s.noteTerminals, ["t1"]);
+  assert.equal(s.counts.needs, 1);
+});
+
+// Catches: an auto-mode permission prompt that settles by itself showing a "Needs you" (owner 11-12 rule).
+test("a_blocked_approval_in_its_grace_gets_no_note_and_no_count_until_the_grace_passes", async () => {
+  const w = graceWorld(C.approval), a = copy(w, "A");
+  for (let t = 0; t <= 2000; t += 500) await fire(a, w, t);
+  const s = lastState(w);
+  assert.deepEqual([s.notes.length, s.counts.needs, s.glance.needs.length, s.noteTerminals.length], [0, 0, 0, 0]);
+  assert.equal(a.state.cards.get("t1")?.read, true, "its card is read meanwhile");
+  w.needs = ["t1"];   // the grace passed
+  await fire(a, w, 2500);
+  assert.deepEqual(lastState(w).notes.map((n) => n.kind), ["approval"], "the note shows on that firing, from the card already read");
+});
+
+// Catches: a question answered inside the grace keeping its note after the tab is working again.
+test("a_question_answered_inside_its_grace_drops_its_note", async () => {
+  const w = graceWorld(C.singleQuestion), a = copy(w, "A");
+  await fire(a, w, 0); await settle();
+  assert.equal(lastState(w).notes.length, 1);
+  w.agents = [{ ...A1, status: "working" }];
+  await fire(a, w, 500);
+  const s = lastState(w);
+  assert.deepEqual([s.notes.length, s.counts.needs, s.noteTerminals.length], [0, 0, 0]);
+  assert.equal(a.state.cards.has("t1"), false, "the entry is pruned once it is not blocked");
+});
+
+// Catches: the prune keeping only needing() tabs, so each firing dropped the in-grace entry and its read ticket
+// mid-read, the landed read was ignored and the note never came before the grace passed.
+test("the_prune_keeps_an_in_grace_card_while_its_read_runs", async () => {
+  const w = graceWorld(C.singleQuestion), a = copy(w, "A");
+  const hold = deferred(); w.holds.t1 = [hold];
+  await fire(a, w, 0); await fire(a, w, 500); await fire(a, w, 1000);
+  assert.equal(a.state.cards.has("t1"), true, "the entry survives the firings");
+  assert.equal(calls(w, "card").length, 1, "one read, not one per firing");
+  w.now = T0 + 1200; hold.go(); await settle();
+  assert.deepEqual(lastState(w).notes.map((n) => n.kind), ["question"]);
 });

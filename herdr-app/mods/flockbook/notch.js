@@ -458,6 +458,24 @@ async function buildAndPublish(st, deps, now, mem, ok, all, need, fin, refresh) 
   }
 }
 
+// Who needs the owner now (owner 12-01 s69: a question shows at once). needing() counts a blocked tab only once it has
+// lasted BLOCK_GRACE_MS (state.js: auto mode settles some permission prompts by itself, owner 11-12). A question never
+// settles by itself, so a blocked tab still in that grace whose card has landed as a question is listed now. An approval
+// in its grace is read (its note is ready the moment the grace passes) but not listed: no note, no count. `need`: the
+// tabs listed; `read`: the tabs whose cards are read and kept (need plus every blocked tab in its grace); `fin`:
+// finished() without a tab listed here as a question (a tab is never both).
+function needNow(st, deps, all) {
+  const need = deps.needing(), listed = new Set(need.map((a) => a.address));
+  const grace = all.filter((a) => a.status === "blocked" && !listed.has(a.address));
+  const asked = new Set(grace.filter((a) => { const e = st.cards.get(a.address); return e?.read && e.card?.kind === "question"; }).map((a) => a.address));
+  const fin = deps.finished();
+  return {
+    need: asked.size ? [...need, ...grace.filter((a) => asked.has(a.address))] : need,
+    read: grace.length ? [...need, ...grace] : need,
+    fin: asked.size ? fin.filter((a) => !asked.has(a.address)) : fin,
+  };
+}
+
 // The publish-only step (R3, R8): a background read just landed, so the state is built again and written now instead
 // of at the next tick. It is gated by the same claim, memory and folder checks as a firing and by the last firing
 // having seen the master switch on; it takes or changes no claim and no epoch, reads and runs no action (a read
@@ -470,7 +488,8 @@ export async function publishNow(deps = defaultDeps) {
     if (!mem || !st.on || deps.platform() !== "macos" || st.folder?.status !== "private" || !mine(deps)) return false;
     const ok = () => mine(deps) && st.mem === mem && st.folder?.status === "private" && st.on;
     const before = st.lastWriteAt;
-    await buildAndPublish(st, deps, deps.now(), mem, ok, deps.agents(), deps.needing(), deps.finished(), false);
+    const all = deps.agents(), { need, fin } = needNow(st, deps, all);
+    await buildAndPublish(st, deps, deps.now(), mem, ok, all, need, fin, false);
     return st.lastWriteAt !== before;
   } catch { return false; }   // the next tick publishes
 }
@@ -520,14 +539,14 @@ async function firing(cx, now, deps) {
   const mem = st.mem;
   const ok = () => mine(deps) && st.mem === mem && st.folder?.status === "private";
   // (6)
-  const all = deps.agents(), need = deps.needing(), fin = deps.finished();
-  const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
+  const all = deps.agents(), { need, read, fin } = needNow(st, deps, all);
+  const readSet = new Set(read.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
   // A pruned entry's read ticket goes too: the tab may need again before that read ends (or hangs), and then it reads at once;
   // the old read's live() fails, so it cannot write into the entry it detached from.
-  for (const k of [...st.cards.keys()]) if (!needSet.has(k)) { st.cards.delete(k); st.inflight.delete(`card:${k}`); }
+  for (const k of [...st.cards.keys()]) if (!readSet.has(k)) { st.cards.delete(k); st.inflight.delete(`card:${k}`); }
   for (const k of [...st.hand.keys()]) if (!finSet.has(k)) { st.hand.delete(k); st.inflight.delete(`hand:${k}`); }
   st.on = true;
-  startReads(st, deps, now, need, fin, () => { void publishNow(deps); });
+  startReads(st, deps, now, read, fin, () => { void publishNow(deps); });
   // (7)
   if (!ok()) return;
   await buildAndPublish(st, deps, now, mem, ok, all, need, fin, true);
