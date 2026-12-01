@@ -2,6 +2,11 @@ import Foundation
 import Testing
 @testable import NotchKit
 
+extension NotchSizeDamper {
+    /// A report from a view drawn for the thing shown now (the tests that are not about old views).
+    mutating func report(_ size: NotchSize, now: Int64) -> NotchSize? { report(size, now: now, generation: generation) }
+}
+
 @Suite struct NotchSizeDamperTests {
     static let t: Int64 = 1_764_400_000_000
     static let a = NotchSize(width: 440, height: 300)

@@ -17,6 +17,8 @@ public struct NotchSize: Equatable, Sendable {
 /// window has passed. Sizes only grow while muted, so a cycle of any length ends.
 /// Cost: after a settled flip, or a real change back within `echoMs` (typed text deleted at once), the window can be
 /// taller than the content (transparent, below it) until the next new size or the next shown thing.
+/// Since s68 the content is measured at its own height, not the window's (`NotchRootView`), so that loop has no source
+/// left; the damper stays as the guard should a view that follows the offered height come back (the cost: 100 % CPU).
 public struct NotchSizeDamper {
     private let echoMs: Int64
     private var placed: NotchSize?
@@ -30,8 +32,8 @@ public struct NotchSizeDamper {
     public init(echoMs: Int64 = 3_000) { self.echoMs = echoMs }
 
     /// The size to give the window, or nil to leave it as it is.
-    public mutating func report(_ size: NotchSize, now: Int64, generation from: Int? = nil) -> NotchSize? {
-        if let from, from != generation { return nil }
+    public mutating func report(_ size: NotchSize, now: Int64, generation from: Int) -> NotchSize? {
+        if from != generation { return nil }
         recent.removeAll { now - $0.at > echoMs }
         guard size != placed, !muted.contains(size) else { return nil }
         var target = size

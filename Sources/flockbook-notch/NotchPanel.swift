@@ -11,6 +11,20 @@ func notchLog(_ message: String) {
     FileHandle.standardError.write(Data("\(stamp) \(message)\n".utf8))
 }
 
+extension NotchDisplay {
+    /// What is shown, for the log: the kind and a note's id, never its text.
+    var logKind: String {
+        switch self {
+        case .hidden: return "hidden"
+        case .counts: return "counts"
+        case .note(let n, _): return "note \(n.id)"
+        case .sending(let n, _): return "sending \(n.id)"
+        case .confirmation: return "confirmation"
+        case .glance: return "glance"
+        }
+    }
+}
+
 func nowMs() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded()) }
 
 /// Borderless, never activates the app, but may become key (the answer field, ⌘⏎ and Esc work only while it is).
@@ -237,8 +251,7 @@ final class NotchController: NSObject {
         let problem = (flagOn && state.map { now - $0.at <= NotchTiming.staleAfterMs } == true) ? state?.problem : nil
         if model.problem != problem { model.problem = problem }
         if model.display != display {
-            sizeDamper.reset() // a new thing shown: its sizes are real changes, not echoes of the last resize
-            model.sizeGeneration = sizeDamper.generation
+            resetSizing() // a new thing shown: its sizes are real changes, not echoes of the last resize
             model.display = display
         }
         if let g = geometry, model.geometry != g { model.geometry = g }
@@ -369,8 +382,13 @@ final class NotchController: NSObject {
             MainActor.assumeIsolated {
                 // The damper stops a resize → relayout → new size → resize loop (live 12-01, a long question note), and drops
                 // a size from a view drawn for an earlier shown thing (live 12-01 s68: the fading old note shrank the window).
-                guard let self, let target = self.sizeDamper.report(NotchSize(width: size.width, height: size.height), now: nowMs(), generation: generation)
-                else { return }
+                guard let self else { return }
+                let target = self.sizeDamper.report(NotchSize(width: size.width, height: size.height), now: nowMs(), generation: generation)
+                // One line per report (they come only when the content's size changes): what was asked, what the window got.
+                let verdict = target.map { "→ \(Int($0.width))×\(Int($0.height))" }
+                    ?? (generation == self.sizeDamper.generation ? "kept" : "dropped (old view, gen \(generation))")
+                notchLog("size \(Int(size.width))×\(Int(size.height)) gen \(self.sizeDamper.generation) \(verdict) for \(self.model.display.logKind), window \(Int(self.window.frame.width))×\(Int(self.window.frame.height))")
+                guard let target else { return }
                 self.contentSize = CGSize(width: target.width, height: target.height)
                 self.place()
             }
@@ -476,10 +494,17 @@ final class NotchController: NSObject {
 
     /// A pick, a typed answer or a page turn in the pager. A new page is a new layout: the size damper starts over, so a
     /// quick Next then Back is not muted as an echo of the last resize.
+    /// The size damper starts over and the views learn its new generation, in one place (a reset without the publish would
+    /// make every later report look like one from an old view).
+    private func resetSizing() {
+        sizeDamper.reset()
+        model.sizeGeneration = sizeDamper.generation
+    }
+
     private func editAnswer(_ note: NotchNote, _ change: (inout NotchAnswerDraft) -> Void) {
         let page = session.answerDrafts.draft(for: note)?.page
         session.editAnswer(note, change)
-        if session.answerDrafts.draft(for: note)?.page != page { sizeDamper.reset(); model.sizeGeneration = sizeDamper.generation }
+        if session.answerDrafts.draft(for: note)?.page != page { resetSizing() }
         model.answerDrafts = session.answerDrafts
     }
 

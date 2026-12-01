@@ -66,7 +66,11 @@ struct NotchRootView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
+            // Measured at its own height, never the window's: the window follows the content, so a content height that
+            // depended on the window made a loop (live 12-01 s68: a new note opened at the last note's smaller window
+            // had its top cut off; a taller one stretched the card with gaps above and below the body).
             content
+                .fixedSize(horizontal: false, vertical: true)
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.88, anchor: .top).combined(with: .opacity))
                 .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { [generation = model.sizeGeneration] in model.onSize($0, generation) })
         }
@@ -219,14 +223,15 @@ private struct NoteView: View {
                 if layout.scrollsBody {
                     // An approval or question shows in full: short text keeps its own height, long text scrolls in a
                     // box capped like the in-app card (never a command cut to a few lines under an Allow button).
-                    ViewThatFits(in: .vertical) {
-                        text.fixedSize(horizontal: false, vertical: true)
-                        ScrollView(.vertical, showsIndicators: true) {
+                    CappedBody {
+                        ViewThatFits(in: .vertical) {
                             text.fixedSize(horizontal: false, vertical: true)
+                            ScrollView(.vertical, showsIndicators: true) {
+                                text.fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(height: NotchNoteLayout.bodyMaxHeight)
                         }
-                        .frame(height: NotchNoteLayout.bodyMaxHeight)
                     }
-                    .frame(maxHeight: NotchNoteLayout.bodyMaxHeight)
                 } else {
                     text.lineLimit(5)
                 }
@@ -433,6 +438,21 @@ private struct NotchButtonStyle: ButtonStyle {
     }
 }
 
+/// Offers its content exactly the body cap in height, whatever the note around it is offered, so "short text keeps its
+/// height, long text scrolls" is decided by the text alone. (A `.frame(maxHeight:)` passes the offered height on: the
+/// choice and the box's height then followed the window, and the window follows the content.)
+private struct CappedBody: Layout {
+    var height = CGFloat(NotchNoteLayout.bodyMaxHeight)
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: height)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: height))
+    }
+}
+
 /// Buttons that wrap onto further rows.
 private struct FlowLayout: Layout {
     var spacing: CGFloat = 8
@@ -529,12 +549,13 @@ private struct AnswerPager: View {
     private func questionText(_ s: String) -> some View {
         let t = Text(s).font(.system(size: 12)).foregroundStyle(.white.opacity(0.88)).textSelection(.disabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-        return ViewThatFits(in: .vertical) {
-            t.fixedSize(horizontal: false, vertical: true)
-            ScrollView(.vertical, showsIndicators: true) { t.fixedSize(horizontal: false, vertical: true) }
-                .frame(height: NotchNoteLayout.bodyMaxHeight)
+        return CappedBody {
+            ViewThatFits(in: .vertical) {
+                t.fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical, showsIndicators: true) { t.fixedSize(horizontal: false, vertical: true) }
+                    .frame(height: NotchNoteLayout.bodyMaxHeight)
+            }
         }
-        .frame(maxHeight: NotchNoteLayout.bodyMaxHeight)
     }
 
     private func choices(_ q: NotchQuestion, _ d: NotchAnswerDraft, _ page: Int) -> some View {
