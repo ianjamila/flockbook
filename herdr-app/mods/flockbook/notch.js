@@ -182,7 +182,7 @@ export function buildState(input, mem, done, now, seenMap = {}) {
     if (!a || a.status !== "done" || needingNow.has(address) || address === front || now - doneAt >= FINISHED_MS) continue;
     if (readyRow.get(address)?.pending) continue;   // its hand-off read has not landed yet: no note that would flip to another id
     const h = readyRow.get(address)?.handoff ?? a.handoff ?? null;
-    if (!h && input.alerts?.finished === false) continue;
+    if (input.alerts?.finished === false) continue;   // finished alerts off: no finished note of either kind (the hand-over hook shows the banner at once); the glance's Ready row keeps Re-enter / Copy
     const kind = h ? "finishedHandoff" : "finished";
     // While a Clear & re-enter is running in this tab its note is re-issued under a new id (the clicked one is spent): Open only,
     // so a second click cannot start a run that would end with no answer.

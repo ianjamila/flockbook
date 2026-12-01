@@ -196,6 +196,19 @@ test("a completion with a hand-off is a finishedHandoff note", () => {
   assert.equal(mem.ids.get(state.notes[0].id).prompt, h.prompt, "the prompt waits in writer memory");
 });
 
+// Ruling M (outside review): the hand-over hook stops waiting at once when "Alert when a tab finishes" is off and the Mac banner
+// shows; a hand-off corner note on top of it would be a second alert. The glance's Ready row (Re-enter / Copy) is unchanged.
+test("finished alerts off: a finished tab with a hand-off makes no note, its Ready row keeps Re-enter and Copy", () => {
+  const mem = freshMemory({ t1: "working" });
+  const h = handoff();
+  const agents = [{ address: "t1", path: h.path, status: "done", title: "x", where: "app", handoff: h }];
+  const ready = [{ address: "t1", path: h.path, title: "x", where: "app", handoff: h }];
+  const { state } = build(input({ agents, ready, alerts: { needed: true, finished: false } }), mem);
+  assert.deepEqual(state.notes, [], "no finished note of either kind");
+  assert.equal(state.glance.ready.length, 1);
+  assert.deepEqual(mem.ids.get(state.glance.ready[0].id).actions, ["reenter", "copy", "open"], "nothing is lost: the Ready row still offers them");
+});
+
 test("persistent hand-off is not re-issued after its 10 min expiry; a second completion is a new note", () => {
   const mem = freshMemory({ t1: "working" });
   const h = handoff();
