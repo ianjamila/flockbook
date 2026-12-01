@@ -69,7 +69,9 @@ final class NotchController: NSObject {
     private var state: NotchState?
     private var flagOn = true
     private var geometry: NotchGeometry?
+    /// The size the window is given: the content's reported size after the damper (it may hold a settled, larger one).
     private var contentSize = CGSize.zero
+    private var sizeDamper = NotchSizeDamper()
     private var requestedFrame = NSRect.zero
 
     private var hoverIdle = false
@@ -232,7 +234,10 @@ final class NotchController: NSObject {
         if model.pendingSwitch != session.pendingSwitchValues { model.pendingSwitch = session.pendingSwitchValues }
         let problem = (flagOn && state.map { now - $0.at <= NotchTiming.staleAfterMs } == true) ? state?.problem : nil
         if model.problem != problem { model.problem = problem }
-        if model.display != display { model.display = display }
+        if model.display != display {
+            sizeDamper.reset() // a new thing shown: its sizes are real changes, not echoes of the last resize
+            model.display = display
+        }
         if let g = geometry, model.geometry != g { model.geometry = g }
 
         // Key status is only for a pinned note (its answer field, or ⌘⏎ after a click on it).
@@ -356,8 +361,10 @@ final class NotchController: NSObject {
     private func wireModel() {
         model.onSize = { [weak self] size in
             MainActor.assumeIsolated {
-                guard let self, size != self.contentSize else { return }
-                self.contentSize = size
+                // The damper stops a resize → relayout → new size → resize loop (live 12-01, a long question note).
+                guard let self, let target = self.sizeDamper.report(NotchSize(width: size.width, height: size.height), now: nowMs())
+                else { return }
+                self.contentSize = CGSize(width: target.width, height: target.height)
                 self.place()
             }
         }
