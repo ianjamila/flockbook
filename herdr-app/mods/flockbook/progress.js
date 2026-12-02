@@ -186,7 +186,7 @@ export function parseStat(stdout) {
 }
 
 // A file is read again only when its mtime or size changed. path → { mtime, size, value }.
-const REVIEW = ".rev" + "iew";   // the review record's folder
+const REVIEW = ".review";   // the review record's folder
 const cache = new Map();
 // The highest fill shown for one record of one tab (the bar never runs backwards). `address\trecord key` → fill.
 const maxFill = new Map();

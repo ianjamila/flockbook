@@ -90,7 +90,7 @@ test("unreadable plan or no tasks gives the gliding block", () => {
 // ---- reading the records each tick (Task 2) ----
 const T0 = 1_700_000_000_000;
 const DIR = "/w/a";
-const REV = ".rev" + "iew";   // the records' folder name, spelled in pieces
+const REV = ".review";   // the review records' folder name
 const STATE_FILE = `${DIR}/${REV}/state.json`;
 const ST = { maxRounds: 3, pr: 12, rounds: [{ n: 1, items: [{ final: { decision: "ACCEPT" } }] }] };
 const PLAN = "## Task 1 — a\n## Task 2 — b\n## Task 3 — c\n## Task 4 — d\n## Task 5 — e\n";
