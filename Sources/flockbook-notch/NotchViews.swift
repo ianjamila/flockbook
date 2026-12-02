@@ -471,11 +471,11 @@ private struct ProgressTrack: View {
                     let fw = w * CGFloat(min(max(fill, 0), 1))
                     Capsule().fill(progress.toneColor)
                         .frame(width: fw)
+                        .animation(.linear(duration: 15), value: fill)   // the width only: the sweep keeps its own repeat
                         .overlay(alignment: .leading) {
                             if progress.tone == "working" && !reduceMotion { Sweep(width: fw) }
                         }
                         .clipShape(Capsule())
-                        .animation(.linear(duration: 15), value: fill)
                 } else {
                     Glider(track: w, color: progress.toneColor, still: reduceMotion)
                 }
