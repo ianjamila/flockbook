@@ -37,7 +37,7 @@
 - Pipeline round share p: 0 = no entry yet for round k; 0.5 = the entry exists but some items have no `final.decision`; 0.8 = every item is ruled and none is `implemented`; 0.95 = any item is `implemented`. Fill = min(0.95, (k−1+p)/C). Past the cap (k > C): 0.95, head `Round k` with no "of".
 - Plan fill = min(0.95, (D + min(0.95, elapsedInStep/avgStep)) / T). Time left = avgStep × (T−D) − elapsedInStep (widget formula, credit task-progress-widget, MIT).
 - Gliding block: a quarter of the track wide, `loop("left", {from: 0, to: track − seg, period: 2400, easing: "ease-in-out"})`. Fill: `transition("width", {duration: TICK_MS, easing: "linear"})`. Highlight: an 18 px lighter pill swinging over the fill, `loop("left", {period: 1600})`.
-- Copy: right label `NN%` / `needs you` / `done` / `N min`. Info line `<head> · <left> · <now step>`, where the now step is `nowOf(address)`, shortened to fit. Needs-you info: `Waiting for your answer` (need `question`), `Waiting for your permission` (blocked with no need), else `Waiting for you`. Finished info: `Finished`.
+- Copy: right label `NN%` / `needs you` / `done` / `N min`. Info line `<head> · <left> · <now step>`, where the now step is `nowOf(address)`, shortened to fit. Needs-you info: `Waiting for your answer` (need `question`), else `Waiting for you` (needReason cannot tell a permission prompt from a question: ruling 12-02, final review). Finished info: `Finished`.
 - Mac + PC run the same mod. A tab whose address names another machine (`pc-wsl/t3`) shows the gliding block here.
 - Credit the formula in `THIRD_PARTY_NOTICES.md` (formula only, no code copied).
 

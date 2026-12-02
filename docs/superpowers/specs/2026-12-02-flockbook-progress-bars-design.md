@@ -173,6 +173,6 @@ Source: task-progress-widget `progress_widget.py` draw_row (lines ~511-594), MIT
 ## Row look (owner 12-02, with a screenshot of the widget: "it should match") — supersedes the row layout above
 
 Each tab-list row (and notch glance row) is laid out like task-progress-widget's: program icon (dancing while working, in place of the widget's dot) · tab name · right label (percent; "needs you" in amber; "done" in green; minutes for a stripe row) · full-width bar · one info line "progress · time left · current step" (current step = the tick's existing Now line words, `nowOf(address)`).
-- Needs-you rows: bar held at its last fill, amber, info "Waiting for your answer" / "Waiting for your permission" (from needReason). Finished rows: full green bar, "Finished", for as long as the tab shows as done today.
+- Needs-you rows: bar held at its last fill, amber, info "Waiting for your answer" (need question or reply) / "Waiting for you" (any other need; needReason cannot tell a permission prompt from a question, ruling 12-02). Finished rows: full green bar, "Finished", for as long as the tab shows as done today.
 - This widens the earlier non-goal "needs-you and finished keep their looks": they now get the widget's amber/green bars.
 - Rows get taller (3 lines) for agent tabs with a bar. Mock-up: the Claude Doc's drawing (doc colours; the app uses Flockbook's working/blocked/done theme colours).
