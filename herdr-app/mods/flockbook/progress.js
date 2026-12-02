@@ -123,6 +123,31 @@ export function pickRecord(review, plan, now) {
   if (!fresh.length) return null;
   return fresh.reduce((a, b) => (b.mtime > a.mtime ? b : a)).entry;
 }
+
+// The tab-list row's bar (switch `progress_bars`). null = today's row untouched: switch off, a status with no bar,
+// or a working tab no tick has filled yet. `entry`: progressOf(address); `need`: needReason(agent); `step`: nowOf(address)?.now.
+// Needs-you holds the bar at the entry's last fill (0 with none, never gliding); finished is full green whatever the entry.
+export const STEP_MAX = 44;
+const fitStep = (s) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > STEP_MAX ? `${t.slice(0, STEP_MAX - 1).trimEnd()}…` : t; };
+const joinInfo = (...parts) => parts.filter(Boolean).join(" · ");
+const NEED_INFO = { question: "Waiting for your answer" };
+export function barLook({ on, status, entry, need, step }) {
+  if (!on) return null;
+  if (status === "done") return { tone: "done", fill: 1, right: "done", info: "Finished", tip: null };
+  if (status === "blocked") {
+    const info = need ? NEED_INFO[need] ?? "Waiting for you" : "Waiting for your permission";
+    return { tone: "blocked", fill: entry?.fill ?? 0, right: "needs you", info, tip: null };
+  }
+  if (status !== "working" || !entry) return null;
+  const tip = entry.tip ?? null;
+  if (entry.fill == null) {
+    const minutes = String(entry.left ?? "").replace(/\s+(in|left)$/, "");
+    return { tone: "working", fill: null, right: minutes, info: joinInfo(entry.head ?? "Working", fitStep(step)), tip };
+  }
+  return { tone: "working", fill: entry.fill, right: `${Math.round(entry.fill * 100)}%`, info: joinInfo(entry.head, entry.left, fitStep(step)), tip };
+}
+// The status slot of a row: a working row with a bar leaves it empty (the program icon's dance is its sign), else the usual mark.
+export const markFor = (status, look) => (status === "working" && look?.tone === "working" ? "blank" : "status");
 // </pure>
 
 // ---- Reading the records on the tick (everything below talks to the machine; the block above does not) ----

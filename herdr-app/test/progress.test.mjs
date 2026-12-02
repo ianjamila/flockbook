@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
-  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn } from "../mods/flockbook/progress.js";
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, markFor } from "../mods/flockbook/progress.js";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -220,4 +220,58 @@ test("both switches off: no reads", async () => {
   assert.equal(log.shared.filter(([k]) => k === KEY_PROGRESS).length, 1, "cleared once");
   assert.equal(progressOf("t1"), null);
   reset();
+});
+
+// ---- Tab-list rows (Task 3) ----
+const pipe = { kind: "pipeline", fill: 0.6, head: "Round 2 of 3", left: "9 min left", tip: "x" };
+
+test("switch off returns today's row", () => {
+  for (const status of ["working", "blocked", "done", "idle"]) assert.equal(barLook({ on: false, status, entry: pipe, need: "question", step: "Running the tests" }), null);
+});
+
+test("working row with a bar hides the spinner", () => {
+  const look = barLook({ on: true, status: "working", entry: pipe, need: null, step: "Running the tests" });
+  assert.equal(markFor("working", look), "blank");
+  assert.equal(markFor("working", null), "status");
+  assert.equal(markFor("blocked", barLook({ on: true, status: "blocked", entry: pipe, need: "question", step: null })), "status");
+});
+
+test("working with no tick yet keeps today's row", () => {
+  assert.equal(barLook({ on: true, status: "working", entry: null, need: null, step: null }), null);
+});
+
+test("needs-you is amber with the last fill", () => {
+  const look = barLook({ on: true, status: "blocked", entry: pipe, need: "question", step: "Running the tests" });
+  assert.deepEqual([look.tone, look.fill, look.right, look.info], ["blocked", 0.6, "needs you", "Waiting for your answer"]);
+  assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: null, step: null }).info, "Waiting for your permission");
+  assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: "merge", step: null }).info, "Waiting for you");
+});
+
+test("needs-you with no fill yet is held at 0, not gliding", () => {
+  for (const entry of [null, { kind: "none", fill: null, head: "Working", left: "", tip: "Working" }]) {
+    const look = barLook({ on: true, status: "blocked", entry, need: "question", step: null });
+    assert.equal(look.fill, 0);
+    assert.equal(look.tone, "blocked");
+  }
+});
+
+test("finished is a full green bar", () => {
+  for (const entry of [null, pipe]) {
+    const look = barLook({ on: true, status: "done", entry, need: null, step: null });
+    assert.deepEqual([look.tone, look.fill, look.right, look.info], ["done", 1, "done", "Finished"]);
+  }
+});
+
+test("no record shows minutes and the step", () => {
+  const entry = { kind: "none", fill: null, head: "Working", left: "12 min in", tip: "Working · 12 min in" };
+  const look = barLook({ on: true, status: "working", entry, need: null, step: "Running the tests" });
+  assert.deepEqual([look.tone, look.fill, look.right, look.info], ["working", null, "12 min", "Working · Running the tests"]);
+});
+
+test("working with a fill shows percent, head, time left and a shortened step", () => {
+  const look = barLook({ on: true, status: "working", entry: pipe, need: null, step: "x".repeat(90) });
+  assert.equal(look.right, "60%");
+  assert.ok(look.info.startsWith("Round 2 of 3 · 9 min left · xxx"));
+  assert.ok(look.info.length < 80 && look.info.endsWith("…"));
+  assert.equal(barLook({ on: true, status: "working", entry: pipe, need: null, step: null }).info, "Round 2 of 3 · 9 min left");
 });

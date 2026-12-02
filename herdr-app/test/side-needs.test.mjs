@@ -759,3 +759,18 @@ test("finished screen: ffw_changed_with_no_prompt_shows_the_new_read", async () 
   assert.match(detail(v, cx), /No re-entry prompt in its last reply\./);
   assert.match(detail(v, cx), /The re-entry prompt changed\./);
 });
+
+// Progress bars (#19): a busy agent row gets a bar and no spinner; with the switch off the row is today's (no bar, spinner kept).
+test("tab list: a working row shows its bar and no spinner; switch off keeps the spinner and no bar", () => {
+  fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "working" }] })];
+  fake.shared["flockbook.progress"] = { t2: { kind: "pipeline", fill: 0.5, head: "Round 2 of 4", left: "8 min left", tip: "Review round 2 of 4" } };
+  const spinners = (el) => JSON.stringify(el).includes("spinner");
+  let el = new TabsView(fakeCx()).render(fakeCx());
+  assert.ok(byId(el, "vbar-tb-t2") && byId(el, "vfill-tb-t2"), "bar drawn");
+  assert.match(textOf(byId(el, "vtab-tb-t2")), /50%.*Round 2 of 4 · 8 min left/);
+  assert.ok(!spinners(byId(el, "vtab-tb-t2")), "no spinner on a row with a bar");
+  fake.shared["flockbook.config"] = { file: { progress_bars: "off" } };
+  el = new TabsView(fakeCx()).render(fakeCx());
+  assert.ok(!byId(el, "vbar-tb-t2"), "no bar with the switch off");
+  assert.ok(spinners(byId(el, "vtab-tb-t2")), "spinner kept with the switch off");
+});
