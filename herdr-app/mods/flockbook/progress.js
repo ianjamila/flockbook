@@ -163,27 +163,26 @@ export const progressOn = () => ({ list: setting("progress_bars") !== "off", not
 // path with spaces or non-ASCII letters is safe). Mac (BSD stat) and Linux (GNU stat) both work, as in sessions.js.
 // Tab separated lines per folder: `S dir mtime size` (the review record), `R dir n born` (each round folder; born falls
 // back to its mtime where the file system keeps no birth time), `L dir mtime size path` (each SDD ledger). Times are seconds.
+const ROUND_N = "$" + "{p##*/round-}";   // sh's parameter expansion: the round's number, with no basename / sed fork (a literal `${` cannot sit inside the template below)
 export const STAT_SCRIPT = String.raw`LC_ALL=C; export LC_ALL
+t=$(printf '\t')
 if stat -c %Y / >/dev/null 2>&1; then gnu=1; else gnu=; fi
-mt() { if [ -n "$gnu" ]; then stat -c %Y "$1"; else stat -f %m "$1"; fi; }
-sz() { if [ -n "$gnu" ]; then stat -c %s "$1"; else stat -f %z "$1"; fi; }
-bt() {
-  if [ -n "$gnu" ]; then b=$(stat -c %W "$1" 2>/dev/null); else b=$(stat -f %B "$1" 2>/dev/null); fi
-  case "$b" in ''|*[!0-9]*|0) b=$(mt "$1");; esac
-  printf '%s' "$b"
-}
-rv=.review
+# One stat per folder prints a line per file: birth, mtime, size, name (last: it may hold spaces). A folder's birth time
+# that the file system does not keep (0, ?, empty) falls back to its mtime.
 for d in "$@"; do
-  f="$d/$rv/state.json"
-  [ -f "$f" ] && printf 'S\t%s\t%s\t%s\n' "$d" "$(mt "$f")" "$(sz "$f")"
-  for r in "$d/$rv"/round-*; do
-    [ -d "$r" ] || continue
-    n=$(basename "$r" | sed -e 's/^round-//')
-    printf 'R\t%s\t%s\t%s\n' "$d" "$n" "$(bt "$r")"
-  done
-  for l in "$d"/.superpowers/sdd/*/progress.md; do
-    [ -f "$l" ] || continue
-    printf 'L\t%s\t%s\t%s\t%s\n' "$d" "$(mt "$l")" "$(sz "$l")" "$l"
+  if [ -n "$gnu" ]; then
+    stat -c "%W$t%Y$t%s$t%n" "$d/.review/state.json" "$d"/.review/round-* "$d"/.superpowers/sdd/*/progress.md
+  else
+    stat -f "%B$t%m$t%z$t%N" "$d/.review/state.json" "$d"/.review/round-* "$d"/.superpowers/sdd/*/progress.md
+  fi 2>/dev/null | while IFS="$t" read -r b m z p; do
+    case "$p" in
+      "$d/.review/state.json") printf 'S\t%s\t%s\t%s\n' "$d" "$m" "$z";;
+      "$d/.review/round-"*)
+        [ -d "$p" ] || continue
+        case "$b" in ''|*[!0-9]*|0) b=$m;; esac
+        printf 'R\t%s\t%s\t%s\n' "$d" "${ROUND_N}" "$b";;
+      *) printf 'L\t%s\t%s\t%s\t%s\n' "$d" "$m" "$z" "$p";;
+    esac
   done
 done 2>/dev/null
 exit 0`;
