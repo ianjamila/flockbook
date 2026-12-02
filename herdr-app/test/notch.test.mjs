@@ -371,7 +371,7 @@ function copy(w, name = "A", over = {}) {
     },
     readHandoff: async (a) => { note("handoff", a); const h = w.handHold?.shift(); if (h) await h; return w.hand?.[a] ?? { prompt: null, file: null, seen: { agent: "claude", path: `/log/${a}.jsonl` }, problem: null }; },
     agents: () => w.agents, needing: () => w.agents.filter((a) => w.needs.includes(a.address)), finished: () => w.agents.filter((a) => w.fin.includes(a.address)),
-    progressOf: (a) => w.progress?.[a] ?? null, progressOn: () => ({ list: true, notch: w.settings.notch_progress === "on" }), nowOf: (a) => w.nowStep?.[a] ?? null, needReason: () => w.needReasonIs ?? null,
+    progressOf: (a) => w.progress?.[a] ?? null, progressOn: () => ({ list: true, notch: w.settings.notch_progress === "on" }), nowOf: (a) => w.nowStep?.[a] ?? null, needReason: (x) => { (w.needReasonFor ??= []).push(x.address); return w.needReasonIs ?? null; },
     askLine: () => "ready to merge", usage: () => w.usage, setting: (k) => w.settings[k] ?? "on", alertOn: () => true,
     window: () => ({ platform: w.platform, active: w.active ?? true }), focused: () => w.focused ?? null, shownScreen: () => w.screen ?? "chat", currentAgent: () => w.chatAgent ?? null,
     approve: async (a, req, allow) => { note("approve", a, req, allow); return w.replies?.approve ?? SENT; },
@@ -727,8 +727,10 @@ test("working row carries progress; needs and ready rows get their tone; notch_p
   await fire(a, w, 0); await fire(a, w, 1000);
   const g = lastState(w).glance;
   assert.deepEqual(g.working[0].progress, { tone: "working", fill: 0.6, right: "60%", info: "Round 2 of 3 · 8 min left · Run tests" });
-  assert.deepEqual(g.needs[0].progress, { tone: "blocked", fill: 0, right: "needs you", info: "Waiting for your permission" });
+  assert.deepEqual(g.needs[0].progress, { tone: "blocked", fill: 0, right: "needs you", info: "Waiting for you" });
   assert.deepEqual(g.ready[0].progress, { tone: "done", fill: 1, right: "done", info: "Finished" });
+  // The 0.5 s timer builds this: the need's wording is read for the needs section only, not for every working or finished row.
+  assert.deepEqual([...new Set(w.needReasonFor)], ["t1"]);
   w.settings = { notch_progress: "off" };
   await fire(a, w, 2000);
   const off = lastState(w).glance;

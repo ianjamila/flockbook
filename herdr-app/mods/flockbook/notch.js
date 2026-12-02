@@ -7,7 +7,7 @@
 import { randomBytes } from "crypto";
 import { exec, readTextFile, writeTextFile, shared, setShared, appHome, focused, window } from "herdr";
 import { machineOf, sessionTitle, needing, needReason, finished, shownScreen, currentAgent, reenterRuns, showAgent } from "./state.js";
-import { agents } from "./parked.js";
+import { agents, withSnapshot } from "./parked.js";
 import { setting } from "./config.js";
 import { alertOn, readNotchFlag, setAlert, KEY_NOTCH_PROBLEM } from "./alerts.js";
 import { askOf, askLine, nowOf } from "./asks.js";
@@ -382,12 +382,17 @@ function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
 }
 
 // What buildState reads, from the live lists and what the background reads cached so far.
+// The 0.5 s timer builds this: one snapshot (parked.js withSnapshot) so the shared maps and Herdr's lists are read once per tick.
 function gather(st, deps, now, all, need, fin) {
+  return withSnapshot(() => gatherBody(st, deps, now, all, need, fin));
+}
+function gatherBody(st, deps, now, all, need, fin) {
   // `status` is the row's section, not the agent's own: a listed need is amber whatever its status, a finished one green.
+  // The need (its wording) is read only for the needs section.
   const on = deps.progressOn?.().notch === true;
   const bar = (a, status) => {
     if (!on) return {};
-    const { tone, fill, right, info } = barLook({ on, status, entry: deps.progressOf(a.address), need: deps.needReason(a), step: deps.nowOf(a.address)?.now ?? null }) ?? {};
+    const { tone, fill, right, info } = barLook({ on, status, entry: deps.progressOf(a.address), need: status === "blocked" ? deps.needReason(a) : null, step: deps.nowOf(a.address)?.now ?? null }) ?? {};
     return tone ? { progress: { tone, fill, right, info } } : {};
   };
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
