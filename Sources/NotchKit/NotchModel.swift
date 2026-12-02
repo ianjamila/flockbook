@@ -71,13 +71,27 @@ public struct NotchNote: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// The bar a glance row may carry (the mod's progress.js barLook; absent = the row as before, with the switch off or no bar yet).
+/// `tone`: "working" | "blocked" | "done". `fill` 0...1, nil = no basis for a percentage (a gliding block).
+public struct NotchProgress: Decodable, Equatable, Sendable {
+    public var tone: String
+    public var fill: Double?
+    public var right: String
+    public var info: String
+
+    public init(tone: String, fill: Double?, right: String, info: String) {
+        self.tone = tone; self.fill = fill; self.right = right; self.info = info
+    }
+}
+
 public struct NotchGlanceRow: Decodable, Equatable, Sendable {
     public var id: String
     public var title: String
     public var `where`: String
+    public var progress: NotchProgress?
 
-    public init(id: String, title: String, where: String) {
-        self.id = id; self.title = title; self.where = `where`
+    public init(id: String, title: String, where: String, progress: NotchProgress? = nil) {
+        self.id = id; self.title = title; self.where = `where`; self.progress = progress
     }
 }
 
@@ -88,9 +102,10 @@ public struct NotchReadyRow: Decodable, Equatable, Sendable {
     public var doneAt: Int64
     /// What the row may offer now (the mod computes it). nil = a mod from before this field: today's buttons.
     public var actions: [String]?
+    public var progress: NotchProgress?
 
-    public init(id: String, title: String, where: String, doneAt: Int64, actions: [String]? = nil) {
-        self.id = id; self.title = title; self.where = `where`; self.doneAt = doneAt; self.actions = actions
+    public init(id: String, title: String, where: String, doneAt: Int64, actions: [String]? = nil, progress: NotchProgress? = nil) {
+        self.id = id; self.title = title; self.where = `where`; self.doneAt = doneAt; self.actions = actions; self.progress = progress
     }
 }
 

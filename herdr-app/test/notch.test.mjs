@@ -371,6 +371,7 @@ function copy(w, name = "A", over = {}) {
     },
     readHandoff: async (a) => { note("handoff", a); const h = w.handHold?.shift(); if (h) await h; return w.hand?.[a] ?? { prompt: null, file: null, seen: { agent: "claude", path: `/log/${a}.jsonl` }, problem: null }; },
     agents: () => w.agents, needing: () => w.agents.filter((a) => w.needs.includes(a.address)), finished: () => w.agents.filter((a) => w.fin.includes(a.address)),
+    progressOf: (a) => w.progress?.[a] ?? null, progressOn: () => ({ list: true, notch: w.settings.notch_progress === "on" }), nowOf: (a) => w.nowStep?.[a] ?? null, needReason: () => w.needReasonIs ?? null,
     askLine: () => "ready to merge", usage: () => w.usage, setting: (k) => w.settings[k] ?? "on", alertOn: () => true,
     window: () => ({ platform: w.platform, active: w.active ?? true }), focused: () => w.focused ?? null, shownScreen: () => w.screen ?? "chat", currentAgent: () => w.chatAgent ?? null,
     approve: async (a, req, allow) => { note("approve", a, req, allow); return w.replies?.approve ?? SENT; },
@@ -713,6 +714,25 @@ test("the live readers feed the glance: working, ready with a hand-off, idle cou
   assert.equal(g.idleNoHandoff, 1);
   assert.equal(g.limits, null, "owner 12-01: a usage reading no longer puts the weekly limit in the notch");
   assert.equal(w.files.get(STATE).includes("SECRET"), false);
+});
+
+// Catches: the notch's Working / Needs / Ready rows ignoring the progress bar's data, or (switch off) a progress key leaking into today's JSON.
+test("working row carries progress; needs and ready rows get their tone; notch_progress off leaves no progress key", async () => {
+  const w = world({ progress: { t9: { fill: 0.6, head: "Round 2 of 3", left: "8 min left" } }, nowStep: { t9: { now: "Run tests" } } });
+  w.settings = { notch_progress: "on" };
+  const done = { address: "t3", status: "done", title: "✳ Ship it", space_name: "app", tab: "tb3" };
+  w.agents = [{ address: "t9", status: "working", title: "✳ Build it", space_name: "app", tab: "tb9" }, A1, done];
+  w.needs = ["t1"]; w.cards = { t1: C.approval }; w.fin = ["t3"];
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 1000);
+  const g = lastState(w).glance;
+  assert.deepEqual(g.working[0].progress, { tone: "working", fill: 0.6, right: "60%", info: "Round 2 of 3 · 8 min left · Run tests" });
+  assert.deepEqual(g.needs[0].progress, { tone: "blocked", fill: 0, right: "needs you", info: "Waiting for your permission" });
+  assert.deepEqual(g.ready[0].progress, { tone: "done", fill: 1, right: "done", info: "Finished" });
+  w.settings = { notch_progress: "off" };
+  await fire(a, w, 2000);
+  const off = lastState(w).glance;
+  for (const row of [...off.working, ...off.needs, ...off.ready]) assert.equal("progress" in row, false);
 });
 
 // ---- the front-tab record ----

@@ -6,11 +6,12 @@
 // do. One observed click authorises at most one action, on the exact request shown (R1-R5, R15, R19).
 import { randomBytes } from "crypto";
 import { exec, readTextFile, writeTextFile, shared, setShared, appHome, focused, window } from "herdr";
-import { machineOf, sessionTitle, needing, finished, shownScreen, currentAgent, reenterRuns, showAgent } from "./state.js";
+import { machineOf, sessionTitle, needing, needReason, finished, shownScreen, currentAgent, reenterRuns, showAgent } from "./state.js";
 import { agents } from "./parked.js";
 import { setting } from "./config.js";
 import { alertOn, readNotchFlag, setAlert, KEY_NOTCH_PROBLEM } from "./alerts.js";
-import { askOf, askLine } from "./asks.js";
+import { askOf, askLine, nowOf } from "./asks.js";
+import { barLook, progressOf, progressOn } from "./progress.js";
 import * as sidecar from "./sidecar.js";
 import { AGENT_CHANGED, agentChanged } from "./sidecar.js";
 import { readHandoff, readFull } from "./handoff-read.js";
@@ -115,6 +116,10 @@ function offState(mem, settings, now) {
   return { v: 1, at: int(now), generation: mem.generation, settings, counts: { working: 0, needs: 0, ready: 0 }, notes: [], glance: null, results: {}, noteTerminals: [], problem: null };
 }
 
+// A glance row's bar (progress.js barLook, the tab list's look; field `{tone, fill, right, info}`): present only when gather
+// found one, so a row with the switch off, or a working tab no tick has filled yet, is today's JSON.
+const withBar = (r) => (r.progress ? { progress: r.progress } : {});
+
 // The state.json for one tick: { state, done }. Pure but for `mem` (ids, last statuses, results) and `done`, the
 // completion map ({ address: ms }), which comes back as the same object unless a completion changed it; `seen` is the first-seen
 // map of the needs notes (KEY_NOTCH_SEEN), the same.
@@ -207,8 +212,8 @@ export function buildState(input, mem, done, now, seenMap = {}) {
   notes.sort((x, y) => x.createdAt - y.createdAt);   // stable: ties keep the list's order
 
   const glance = {
-    needs: needs.map((r) => ({ id: rowId.get(r.address), title: r.title, where: whereOf(r) })),
-    working: working.map((r) => ({ id: bind(mem, used, { kind: "working", address: r.address, path: r.path, actions: ["open"] }, now), title: r.title, where: whereOf(r) })),
+    needs: needs.map((r) => ({ id: rowId.get(r.address), title: r.title, where: whereOf(r), ...withBar(r) })),
+    working: working.map((r) => ({ id: bind(mem, used, { kind: "working", address: r.address, path: r.path, actions: ["open"] }, now), title: r.title, where: whereOf(r), ...withBar(r) })),
     ready: ready.map((r) => {
       const h = r.handoff;
       const actions = h?.prompt && !isRunning(r.address) ? ["reenter", "copy", "open"] : ["open"];   // Re-enter / Copy only for a prompt a finished read gave, and not while a run is on in that tab
@@ -217,7 +222,7 @@ export function buildState(input, mem, done, now, seenMap = {}) {
       // reload must not reorder the list). `replyAt` is the same log time for a tab with no prompt (no `handoff`).
       const at = [h?.at, r.replyAt, nextDone[r.address], mem.readyAt.get(r.address)].find((x) => Number.isFinite(x));
       return { id: bind(mem, used, { kind: "ready", address: r.address, path: h?.path ?? r.path, prompt: h?.prompt, file: h?.file, actions }, now),
-        title: r.title, where: whereOf(r), doneAt: int(at), actions };
+        title: r.title, where: whereOf(r), doneAt: int(at), actions, ...withBar(r) };
     }).sort((x, y) => y.doneAt - x.doneAt),   // newest first: the glance shows only the first few (live 12-01)
     idleNoHandoff: int(input.idleNoHandoff ?? 0) || 0,
     alerts: { needed: input.alerts?.needed !== false, finished: input.alerts?.finished !== false },
@@ -378,15 +383,22 @@ function startReads(st, deps, now, needs, fin, onLanded = () => {}) {
 
 // What buildState reads, from the live lists and what the background reads cached so far.
 function gather(st, deps, now, all, need, fin) {
+  // `status` is the row's section, not the agent's own: a listed need is amber whatever its status, a finished one green.
+  const on = deps.progressOn?.().notch === true;
+  const bar = (a, status) => {
+    if (!on) return {};
+    const { tone, fill, right, info } = barLook({ on, status, entry: deps.progressOf(a.address), need: deps.needReason(a), step: deps.nowOf(a.address)?.now ?? null }) ?? {};
+    return tone ? { progress: { tone, fill, right, info } } : {};
+  };
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
   const base = (a) => ({ address: a.address, title: sessionTitle(a) ?? "", where: a.space_name ?? "" });
   const handoffOf = (a) => st.hand.get(a.address)?.value ?? null;
   const rec = deps.shared(KEY_NOTCH_FRONT);
   return {
-    needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: !e || holding(e, now), askLine: deps.askLine(a.address) }; }),
+    needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: !e || holding(e, now), askLine: deps.askLine(a.address), ...bar(a, "blocked") }; }),
     agents: all.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, status: a.status, handoff: handoffOf(a) })),
-    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), replyAt: st.hand.get(a.address)?.replyAt ?? null, pending: !st.hand.has(a.address) || holding(st.hand.get(a.address), now) })),
-    working: all.filter((a) => a.status === "working" && !needSet.has(a.address)).map((a) => ({ ...base(a), path: null })),
+    ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), replyAt: st.hand.get(a.address)?.replyAt ?? null, pending: !st.hand.has(a.address) || holding(st.hand.get(a.address), now), ...bar(a, "done") })),
+    working: all.filter((a) => a.status === "working" && !needSet.has(a.address)).map((a) => ({ ...base(a), path: null, ...bar(a, "working") })),
     idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address)).length,
     alerts: { needed: deps.alertOn("needed"), finished: deps.alertOn("finished") },
     settings: settingsOf(deps, true),
@@ -775,6 +787,7 @@ export const defaultDeps = {
   approve: sidecar.approve, answer: sidecar.answer, reenterHelper: sidecar.reenter, hasCommand: sidecar.hasCommand,
   readFull, showAgent, setAlert,
   agents, needing, finished, askLine: (address) => askLine(askOf(address)),
+  progressOf, progressOn, nowOf, needReason,
   setting, alertOn, log: (message) => console.error(message),
   window, focused, shownScreen, currentAgent,
 };

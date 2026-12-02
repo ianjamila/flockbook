@@ -319,11 +319,11 @@ private struct GlanceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             section("Needs you", Palette.needs, glance.needs.count) {
-                ForEach(Array(glance.needs.prefix(Self.rowLimit)), id: \.id) { r in row(r.title, r.where) { model.onSend("open", r.id, nil, nil) } }
+                ForEach(Array(glance.needs.prefix(Self.rowLimit)), id: \.id) { r in row(r.title, r.where, progress: r.progress) { model.onSend("open", r.id, nil, nil) } }
                 overflow(glance.needs.count)
             }
             section("Working", Palette.working, glance.working.count) {
-                ForEach(Array(glance.working.prefix(Self.rowLimit)), id: \.id) { r in row(r.title, r.where) { model.onSend("open", r.id, nil, nil) } }
+                ForEach(Array(glance.working.prefix(Self.rowLimit)), id: \.id) { r in row(r.title, r.where, progress: r.progress) { model.onSend("open", r.id, nil, nil) } }
                 overflow(glance.working.count)
             }
             section("Ready to continue", Palette.ready, glance.ready.count) {
@@ -361,19 +361,55 @@ private struct GlanceView: View {
         }
     }
 
-    private func row(_ title: String, _ place: String, open: @escaping () -> Void) -> some View {
-        Button(action: open) {
-            HStack {
-                Text(title).font(.system(size: 12)).foregroundStyle(.white).lineLimit(1)
-                Spacer(minLength: 8)
-                Text(place).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+    @ViewBuilder
+    private func row(_ title: String, _ place: String, progress: NotchProgress? = nil, open: @escaping () -> Void) -> some View {
+        if let p = progress {
+            // A bar row: today's line with the progress label (tone colour) in the place of the workspace, then the bar and its info line.
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(title).font(.system(size: 12)).foregroundStyle(.white).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(p.right).font(.system(size: 11, weight: .semibold)).foregroundStyle(p.toneColor).lineLimit(1)
+                    }
+                    ProgressTrack(progress: p)
+                    Text(p.info).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+        } else {
+            Button(action: open) {
+                HStack {
+                    Text(title).font(.system(size: 12)).foregroundStyle(.white).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(place).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
+    /// A Ready row: today's row, and with a bar under it the full green track and the info line, "done" at its right.
+    @ViewBuilder
     private func readyRow(_ r: NotchReadyRow) -> some View {
+        if let p = r.progress {
+            VStack(alignment: .leading, spacing: 3) {
+                readyLine(r)
+                ProgressTrack(progress: p)
+                HStack {
+                    Text(p.info).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(p.right).font(.system(size: 11, weight: .semibold)).foregroundStyle(p.toneColor).lineLimit(1)
+                }
+            }
+        } else {
+            readyLine(r)
+        }
+    }
+
+    private func readyLine(_ r: NotchReadyRow) -> some View {
         let busy = model.busy.contains(r.id)
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
@@ -405,6 +441,82 @@ private struct GlanceView: View {
             Text(label).font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
         }
         .toggleStyle(.switch).controlSize(.mini)
+    }
+}
+
+extension NotchProgress {
+    /// The tone's colour: working blue, needs-you amber, done green (an unknown tone reads as working).
+    fileprivate var toneColor: Color {
+        switch tone {
+        case "blocked": return Palette.needs
+        case "done": return Palette.ready
+        default: return Palette.working
+        }
+    }
+}
+
+/// The 3 pt bar under a glance row (owner 12-02, the look of task-progress-widget). A fill grows to its share, taking one tick
+/// (15 s) to get there; `fill == nil` is a quarter-width block gliding there and back (2.4 s, ease in-out); a working fill
+/// carries a lighter 18 pt highlight sweeping over it every 1.6 s. Reduce Motion: no gliding, no sweep, a still block.
+private struct ProgressTrack: View {
+    let progress: NotchProgress
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.14))
+                if let fill = progress.fill {
+                    let fw = w * CGFloat(min(max(fill, 0), 1))
+                    Capsule().fill(progress.toneColor)
+                        .frame(width: fw)
+                        .overlay(alignment: .leading) {
+                            if progress.tone == "working" && !reduceMotion { Sweep(width: fw) }
+                        }
+                        .clipShape(Capsule())
+                        .animation(.linear(duration: 15), value: fill)
+                } else {
+                    Glider(track: w, color: progress.toneColor, still: reduceMotion)
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 3)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(progress.right)
+    }
+}
+
+/// The quarter-width block of a bar with no percentage: left to right and back, ease in-out, 2.4 s a pass.
+private struct Glider: View {
+    let track: CGFloat
+    let color: Color
+    let still: Bool
+    @State private var far = false
+
+    var body: some View {
+        let seg = track / 4
+        let x: CGFloat = still ? (track - seg) / 2 : (far ? track - seg : 0)
+        Capsule().fill(color)
+            .frame(width: seg)
+            .offset(x: x)
+            .animation(still ? nil : .easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: far)
+            .onAppear { if !still { far = true } }
+    }
+}
+
+/// An 18 pt lighter pill crossing the fill from its start to its end, one way, every 1.6 s.
+private struct Sweep: View {
+    let width: CGFloat
+    @State private var moving = false
+
+    var body: some View {
+        Capsule().fill(Color.white.opacity(0.35))
+            .frame(width: 18)
+            .offset(x: moving ? max(width, 18) : -18)
+            .animation(.linear(duration: 1.6).repeatForever(autoreverses: false), value: moving)
+            .onAppear { moving = true }
     }
 }
 

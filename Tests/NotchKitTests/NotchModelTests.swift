@@ -66,6 +66,23 @@ import Testing
         #expect(try JSONDecoder().decode(NotchState.self, from: Data(noHint.utf8)).notes[0].hint == nil)
     }
 
+    // Catches: a glance row with a bar failing to decode (or a barless one from an older mod no longer decoding); a null fill (the gliding block) read as 0.
+    @Test func testGlanceRowDecodesWithAndWithoutProgress() throws {
+        let json = """
+        {"needs":[{"id":"n","title":"t","where":"w","progress":{"tone":"blocked","fill":null,"right":"needs you","info":"Waiting for you"}}],
+         "working":[{"id":"a","title":"t","where":"w","progress":{"tone":"working","fill":0.6,"right":"60%","info":"Round 2 of 3"}},
+                    {"id":"b","title":"t","where":"w"}],
+         "ready":[{"id":"r","title":"t","where":"w","doneAt":1,"progress":{"tone":"done","fill":1,"right":"done","info":"Finished"}},
+                  {"id":"q","title":"t","where":"w","doneAt":2}],
+         "idleNoHandoff":0,"alerts":{"needed":true,"finished":true},"limits":null}
+        """
+        let g = try JSONDecoder().decode(NotchGlance.self, from: Data(json.utf8))
+        #expect(g.working[0].progress == NotchProgress(tone: "working", fill: 0.6, right: "60%", info: "Round 2 of 3"))
+        #expect(g.working[1].progress == nil)
+        #expect(g.needs[0].progress?.fill == nil && g.needs[0].progress?.tone == "blocked")
+        #expect(g.ready[0].progress?.tone == "done" && g.ready[1].progress == nil)
+    }
+
     @Test func staleStateShowsNothing() {
         let a = Self.note("a")
         #expect(notchDisplay(Self.inputs(Self.state(at: Self.now - 10_001, notes: [a]))) == .hidden)
