@@ -13,6 +13,7 @@
 import { hc, shared, setShared, exec, panes, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { agents, snapShared } from "./parked.js";
 import { setting } from "./config.js";
+import { progressStep } from "./progress.js";
 import * as sidecar from "./sidecar.js";
 
 export const KEY_ASKS = "flockbook.asks";       // { [address]: { kind: "round" | "merge" | "migration" | "reply" | "question", pr?, round?, words?, text? } }
@@ -572,11 +573,13 @@ async function tickOnce() {
   // The plus build's workflow switches (Settings → Workflow).
   const opts = { pipeline: setting("pipeline_asks") === "on", worth: setting("worth_considering") === "on" };
   const handoffs = setting("handoff_marks") === "on";
+  const busy = [], blocked = [];   // for the progress bars: working tabs with their folder, and the tabs waiting on the owner
   for (const a of agents()) {
     if (!a.address) continue;
     const remote = a.address.includes("/");
     // Blocked: only whether it is an MCP server's input request (the sidebar's 🔌).
     if (a.status === "blocked") {
+      blocked.push(a.address);
       try { const r = await hc(["read", a.address]); const el = r.code === 0 ? elicitation(r.stdout) : null; if (el) elicit[a.address] = el; const n = r.code === 0 ? nowDoing(r.stdout) : null; if (n) now[a.address] = n; if (r.code === 0) await captureElicit(a.address, r.stdout); } catch { /* gone meanwhile */ }
       continue;
     }
@@ -590,6 +593,7 @@ async function tickOnce() {
       if (handoffs && r.code === 0 && a.status !== "working" && !ask && handoffGiven(r.stdout)) handoff[a.address] = true;
       const n = r.code === 0 ? nowDoing(r.stdout) : null;
       if (n) now[a.address] = n;
+      if (a.status === "working") busy.push({ address: a.address, dir: r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null });
       // The PR its 🔀 is about: from the hand-off, else a "#N is merged" line; kept while the 🔀 stays (review-pipeline
       // asks on: the 🔀 is that setup's tab-title mark).
       if (!opts.pipeline || !hasMergeMark(a)) continue;
@@ -602,6 +606,7 @@ async function tickOnce() {
       if (dir && !prs[a.address].dir) prs[a.address] = { ...prs[a.address], dir };
     } catch { /* gone meanwhile */ }
   }
+  try { await progressStep(busy, blocked, { exec, readTextFile, shared, setShared, now: Date.now() }); } catch { /* the bars are optional */ }
   if (JSON.stringify(shared(KEY_ELICIT) ?? {}) !== JSON.stringify(elicit)) setShared(KEY_ELICIT, elicit);
   if (JSON.stringify(shared(KEY_NOW) ?? {}) !== JSON.stringify(now)) setShared(KEY_NOW, now);
   // The asks first: Needs you must not wait for GitHub. One the owner just answered stays out (answered()).

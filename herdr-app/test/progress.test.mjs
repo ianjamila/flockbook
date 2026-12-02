@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord } from "../mods/flockbook/progress.js";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn } from "../mods/flockbook/progress.js";
+import { fake, log, reset } from "./stub/herdr.mjs";
+import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
 const MIN = 60000, H = 60 * MIN;
 const ruled = { final: { decision: "ACCEPT" } };
@@ -78,4 +85,139 @@ test("unreadable plan or no tasks gives the gliding block", () => {
   const e = planProgress({ ids: [], done: new Set(), marks: [], now: 10 * MIN, busySince: 0 });
   assert.equal(e.kind, "none");
   assert.equal(e.fill, null);
+});
+
+// ---- reading the records each tick (Task 2) ----
+const T0 = 1_700_000_000_000;
+const DIR = "/w/a";
+const REV = ".rev" + "iew";   // the records' folder name, spelled in pieces
+const STATE_FILE = `${DIR}/${REV}/state.json`;
+const ST = { maxRounds: 3, pr: 12, rounds: [{ n: 1, items: [{ final: { decision: "ACCEPT" } }] }] };
+const PLAN = "## Task 1 — a\n## Task 2 — b\n## Task 3 — c\n## Task 4 — d\n## Task 5 — e\n";
+const ledgerText = (plan, done) => `# SDD ledger — plan: ${plan}\n` + Array.from({ length: done }, (_, i) => `Task ${i + 1}: complete (commits x, review clean)\n`).join("");
+const sec = (ms) => Math.floor(ms / 1000);
+// A fake machine: `stat` is the script's output, `files` the file texts; counts every exec and every read.
+function world(init = {}) {
+  const w = { stat: "", files: {}, execs: [], reads: [], sets: [], store: {}, ...init };
+  w.deps = {
+    exec: async (c, a, o) => { w.execs.push([c, a, o]); return { code: 0, stdout: w.stat, stderr: "" }; },
+    readTextFile: async (p) => { w.reads.push(p); return w.files[p] ?? null; },
+    shared: (k) => w.store[k],
+    setShared: (k, v) => { w.store[k] = v; w.sets.push(k); },
+    now: T0,
+  };
+  w.tick = (busy, keep = [], now = T0) => progressTick(busy, keep, { ...w.deps, now });
+  return w;
+}
+const statLines = ({ state, rounds = [], ledgers = [] }) => [
+  state && `S\t${DIR}\t${state.mtime}\t${state.size}`,
+  ...rounds.map((r) => `R\t${DIR}\t${r.n}\t${r.born}`),
+  ...ledgers.map((l) => `L\t${DIR}\t${l.mtime}\t${l.size}\t${l.path}`),
+].filter(Boolean).join("\n") + "\n";
+const REVIEW_STAT = statLines({ state: { mtime: sec(T0 - 60000), size: 40 }, rounds: [{ n: 1, born: sec(T0 - 600000) }] });
+const reviewWorld = () => world({ stat: REVIEW_STAT, files: { [STATE_FILE]: JSON.stringify(ST) } });
+
+// Catches: BSD/GNU stat differences, or a folder spliced into the script text (a path with spaces or non-ASCII letters).
+test("stat script reads a folder with spaces", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "fb-prog-"));
+  try {
+    const dir = path.join(root, "a b", "ü");
+    fs.mkdirSync(path.join(dir, REV, "round-1"), { recursive: true });
+    fs.mkdirSync(path.join(dir, REV, "round-x"), { recursive: true });
+    fs.mkdirSync(path.join(dir, ".superpowers", "sdd", "p"), { recursive: true });
+    fs.writeFileSync(path.join(dir, REV, "state.json"), "{}");
+    fs.writeFileSync(path.join(dir, ".superpowers", "sdd", "p", "progress.md"), "# SDD ledger\n");
+    const out = execFileSync("/bin/sh", ["-c", STAT_SCRIPT, "sh", dir], { encoding: "utf8" });
+    const info = parseStat(out).get(dir);
+    assert.ok(info, "folder present");
+    assert.ok(info.state.mtime > 0 && info.state.size === 2);
+    assert.equal(info.rounds.length, 1, "round-x is not a round");
+    assert.equal(info.rounds[0].n, 1);
+    assert.ok(info.rounds[0].born > 0);
+    assert.equal(info.ledgers.length, 1);
+    assert.equal(info.ledgers[0].path, path.join(dir, ".superpowers", "sdd", "p", "progress.md"));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// Catches: every 15 s tick re-reading and re-parsing files that did not change (CPU never flat).
+test("unchanged files are not re-read", async () => {
+  const L = `${DIR}/.superpowers/sdd/p/progress.md`;
+  const w = world({
+    stat: statLines({ state: { mtime: sec(T0 - 60000), size: 40 }, ledgers: [{ mtime: sec(T0 - 30000), size: 90, path: L }] }),
+    files: { [STATE_FILE]: JSON.stringify(ST), [L]: ledgerText("docs/superpowers/plans/x.md", 2), [`${DIR}/docs/superpowers/plans/x.md`]: PLAN },
+  });
+  await w.tick([{ address: "t1", dir: DIR }]);
+  await w.tick([{ address: "t1", dir: DIR }], [], T0 + 15000);
+  assert.equal(w.reads.length, 3, "state, ledger and plan, once each");
+  assert.equal(new Set(w.reads).size, 3);
+  assert.equal(w.execs.length, 2, "one sh spawn per tick");
+});
+
+// Catches: the shared map rewritten every tick, redrawing every row for nothing.
+test("map written only on change", async () => {
+  const w = reviewWorld();
+  await w.tick([{ address: "t1", dir: DIR }]);
+  await w.tick([{ address: "t1", dir: DIR }]);
+  assert.equal(w.sets.filter((k) => k === KEY_PROGRESS).length, 1);
+  assert.equal(w.store[KEY_PROGRESS].t1.kind, "pipeline");
+});
+
+// Catches: a tab on another machine being looked up in this Mac's folders, or showing no bar at all.
+test("a remote tab gets the gliding block", async () => {
+  const w = world();
+  await w.tick([{ address: "pc-wsl/t3", dir: null }]);
+  assert.equal(w.execs.length, 0);
+  const e = w.store[KEY_PROGRESS]["pc-wsl/t3"];
+  assert.equal(e.kind, "none");
+  assert.equal(e.fill, null);
+  assert.equal(e.head, "Working");
+});
+
+// Catches: seen step times surviving a switch to another plan (a false average), or wiped by a harmless ledger rewrite.
+test("seen steps reset when the ledger changes plan", async () => {
+  const L1 = `${DIR}/.superpowers/sdd/p1/progress.md`, L2 = `${DIR}/.superpowers/sdd/p2/progress.md`;
+  const w = world({ files: { [L1]: ledgerText("docs/superpowers/plans/x.md", 3), [`${DIR}/docs/superpowers/plans/x.md`]: PLAN } });
+  const at = (ms, file, mtimeMs, size) => { w.stat = statLines({ ledgers: [{ mtime: sec(mtimeMs), size, path: file }] }); return w.tick([{ address: "t1", dir: DIR }], [], ms); };
+  await at(T0, L1, T0 - 1000, 100);
+  assert.deepEqual(w.store[KEY_PROGRESS_SEEN].t1.marks, [{ d: 3, at: T0 }]);
+  w.files[L1] = ledgerText("docs/superpowers/plans/x.md", 4);
+  await at(T0 + 600000, L1, T0 + 590000, 130);
+  assert.deepEqual(w.store[KEY_PROGRESS_SEEN].t1.marks, [{ d: 3, at: T0 }, { d: 4, at: T0 + 600000 }]);
+  // the same ledger rewritten, still 4 done: marks stay
+  await at(T0 + 700000, L1, T0 + 690000, 131);
+  assert.equal(w.store[KEY_PROGRESS_SEEN].t1.marks.length, 2);
+  // another plan's ledger in the same worktree: marks start again
+  w.files[L2] = ledgerText("docs/superpowers/plans/x.md", 1);
+  await at(T0 + 800000, L2, T0 + 790000, 50);
+  assert.deepEqual(w.store[KEY_PROGRESS_SEEN].t1, { ledger: L2, since: T0, marks: [{ d: 1, at: T0 + 800000 }] });
+});
+
+// Catches: the amber (needs-you) bar dropping to 0 or vanishing while blocked; a finished tab's bar lingering.
+test("needs-you keeps the last fill", async () => {
+  const w = reviewWorld();
+  await w.tick([{ address: "t1", dir: DIR }]);
+  const before = w.store[KEY_PROGRESS].t1;
+  assert.ok(before.fill > 0);
+  await w.tick([], ["t1"], T0 + 15000);
+  assert.deepEqual(w.store[KEY_PROGRESS].t1, before);
+  assert.equal(w.execs.length, 1, "nothing to read for a blocked tab");
+  await w.tick([], [], T0 + 30000);
+  assert.equal(w.store[KEY_PROGRESS].t1, undefined);
+  assert.equal(w.store[KEY_PROGRESS_SEEN].t1, undefined);
+});
+
+// Catches: with both switches off, a sh spawn or a stale map still reaching the rows.
+test("both switches off: no reads", async () => {
+  reset();
+  fake.shared[KEY_CONFIG] = { file: { progress_bars: "off", notch_progress: "off" } };
+  fake.shared[KEY_PROGRESS] = { t1: { kind: "none", fill: null } };
+  assert.deepEqual(progressOn(), { list: false, notch: false });
+  await progressStep([{ address: "t1", dir: DIR }], []);
+  assert.equal(log.exec.length, 0);
+  assert.equal(log.reads.length, 0);
+  assert.deepEqual(fake.shared[KEY_PROGRESS], {});
+  await progressStep([{ address: "t1", dir: DIR }], []);
+  assert.equal(log.shared.filter(([k]) => k === KEY_PROGRESS).length, 1, "cleared once");
+  assert.equal(progressOf("t1"), null);
+  reset();
 });

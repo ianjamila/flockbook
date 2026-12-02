@@ -64,6 +64,8 @@ export const SETTINGS = [
     about: "A reply ending with “🔁 Extra review round needed #N: round K · … · repo …”, “🔀 Ready to merge #N — say \"merge\"” or 'reply \"go migration N\"' is listed under Needs you, with Extra round and Merge buttons, and a tab whose title shows 🔀 is checked on GitHub (gh) until its pull request is merged." },
   { key: "handoff_marks", title: "Hand-off marks", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "A finished tab whose last reply hands the work to a fresh session (“yes, clear”, a “re-entry prompt”, “safe to /clear”) gets 🤝 and goes under Done → Hand-off given." },
+  { key: "progress_bars", title: "Progress bars", choices: [["on", "On", "on"], ["off", "Off", "off"]],
+    about: "In the tab list, a working tab shows how far along it is and about how long is left (review rounds and plan tasks), like a progress widget. Off: the rows look as before, with the spinner." },
   { key: "worth_considering", title: "“Also worth considering” lists", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "A reply that ends with an “Also worth considering” list of optional ideas is not taken as asking you something, even when an idea ends with a question or a “say …”." },
   // Set in config.json only (lists): shown here so the dialog says what is in use.
@@ -108,6 +110,8 @@ export const SETTINGS = [
     about: "Working, needs you and ready to continue, as small numbers beside the notch while nothing waits." },
   { key: "notch_glance", title: "Glance on hover", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "Point at the notch (or press ⌥Space) to see every tab that needs you, is working or is ready to continue." },
+  { key: "notch_progress", title: "Progress bars in the notch", choices: [["on", "On", "on"], ["off", "Off", "off"]],
+    about: "The notch glance shows the same bars. Off: its rows look as before." },
   { key: "notch_floating", title: "Floating note without a notch", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "When the screen has no notch (lid closed on an external display), notes float at the top centre." },
   { key: "alert_words", title: "What a note says",
@@ -117,8 +121,8 @@ export const SETTINGS = [
 // The sidebar's sections; `parts`: [heading, setting keys] in order.
 export const SECTIONS = [
   { id: "general", label: "General", icon: "sliders", parts: [["CHAT", ["text_size", "status_row"]], ["TERMINAL", ["terminal_size"]], ["TAB LIST", ["dance"]], ["OVERVIEW", ["about_line", "about_pause", "about_cap", "accounts_info"]], ["THIS COMPUTER", ["stay_awake"]], ["OTHER MACHINES", ["remote_helper"]]] },
-  { id: "alerts", label: "Alerts", icon: "bell", parts: [["PINGS", ["alert_needed", "alert_finished", "alert_words"]], ["NOTCH", ["notch_on", "notch_counts", "notch_glance", "notch_floating"]]] },
-  { id: "workflow", label: "Workflow", icon: "tool", parts: [["NEEDS YOU", ["pipeline_asks", "worth_considering"]], ["DONE", ["handoff_marks"]], ["WORKSPACES", ["auto_move"]]] },
+  { id: "alerts", label: "Alerts", icon: "bell", parts: [["PINGS", ["alert_needed", "alert_finished", "alert_words"]], ["NOTCH", ["notch_on", "notch_counts", "notch_glance", "notch_progress", "notch_floating"]]] },
+  { id: "workflow", label: "Workflow", icon: "tool", parts: [["NEEDS YOU", ["pipeline_asks", "worth_considering"]], ["PROGRESS", ["progress_bars"]], ["DONE", ["handoff_marks"]], ["WORKSPACES", ["auto_move"]]] },
   { id: "phone", label: "Phone page", icon: "phone" },
   { id: "updates", label: "Updates", icon: "refresh", parts: [["UPDATES", ["check_updates"]]] },
 ];

@@ -3,6 +3,10 @@
 // (tasks done). This file's pure block turns those records into an Entry; reading them comes below it.
 // The plan formula (time left = avgStep x (T - D) - elapsedInStep) is credited in THIRD_PARTY_NOTICES.md.
 
+import { exec, readTextFile, shared, setShared } from "herdr";
+import { snapShared } from "./parked.js";
+import { setting } from "./config.js";
+
 // <pure>
 export const CAP_FILL = 0.95;        // the bar never reads full until the work is done
 export const FRESH_MS = 6 * 3600000; // a record counts only if it changed within 6 h
@@ -120,3 +124,163 @@ export function pickRecord(review, plan, now) {
   return fresh.reduce((a, b) => (b.mtime > a.mtime ? b : a)).entry;
 }
 // </pure>
+
+// ---- Reading the records on the tick (everything below talks to the machine; the block above does not) ----
+
+export const KEY_PROGRESS = "flockbook.progress";           // { [address]: Entry }: what each busy tab's bar shows
+export const KEY_PROGRESS_SEEN = "flockbook.progress.seen"; // { [address]: { ledger, since, marks: [{d, at}] } }: what the ticks have seen so far
+
+export const progressOf = (address) => (address ? snapShared(KEY_PROGRESS)?.[address] ?? null : null);
+export const progressOn = () => ({ list: setting("progress_bars") !== "off", notch: setting("notch_progress") !== "off" });
+
+// One fixed `sh` script for every busy local tab: its text never holds a folder (they are positional arguments, so a
+// path with spaces or non-ASCII letters is safe). Mac (BSD stat) and Linux (GNU stat) both work, as in sessions.js.
+// Tab separated lines per folder: `S dir mtime size` (the review record), `R dir n born` (each round folder; born falls
+// back to its mtime where the file system keeps no birth time), `L dir mtime size path` (each SDD ledger). Times are seconds.
+export const STAT_SCRIPT = String.raw`LC_ALL=C; export LC_ALL
+if stat -c %Y / >/dev/null 2>&1; then gnu=1; else gnu=; fi
+mt() { if [ -n "$gnu" ]; then stat -c %Y "$1"; else stat -f %m "$1"; fi; }
+sz() { if [ -n "$gnu" ]; then stat -c %s "$1"; else stat -f %z "$1"; fi; }
+bt() {
+  if [ -n "$gnu" ]; then b=$(stat -c %W "$1" 2>/dev/null); else b=$(stat -f %B "$1" 2>/dev/null); fi
+  case "$b" in ''|*[!0-9]*|0) b=$(mt "$1");; esac
+  printf '%s' "$b"
+}
+rv=.review
+for d in "$@"; do
+  f="$d/$rv/state.json"
+  [ -f "$f" ] && printf 'S\t%s\t%s\t%s\n' "$d" "$(mt "$f")" "$(sz "$f")"
+  for r in "$d/$rv"/round-*; do
+    [ -d "$r" ] || continue
+    n=$(basename "$r" | sed -e 's/^round-//')
+    printf 'R\t%s\t%s\t%s\n' "$d" "$n" "$(bt "$r")"
+  done
+  for l in "$d"/.superpowers/sdd/*/progress.md; do
+    [ -f "$l" ] || continue
+    printf 'L\t%s\t%s\t%s\t%s\n' "$d" "$(mt "$l")" "$(sz "$l")" "$l"
+  done
+done 2>/dev/null
+exit 0`;
+
+// The script's output as Map<folder, { state?: {mtime, size}, rounds: [{n, born}], ledgers: [{path, mtime, size}] }>, times in ms.
+// A `round-<x>` folder whose x is not all digits is no round (roundOf takes the largest n; a NaN would print "Round NaN").
+export function parseStat(stdout) {
+  const out = new Map();
+  const at = (dir) => { let e = out.get(dir); if (!e) out.set(dir, (e = { rounds: [], ledgers: [] })); return e; };
+  const ms = (v) => (/^\d+$/.test(v ?? "") ? Number(v) * 1000 : NaN);
+  for (const line of String(stdout ?? "").split("\n")) {
+    const f = line.split("\t");
+    if (f.length < 4 || !f[1]) continue;
+    if (f[0] === "S") {
+      const mtime = ms(f[2]), size = Number(f[3]);
+      if (Number.isFinite(mtime) && Number.isFinite(size)) at(f[1]).state = { mtime, size };
+    } else if (f[0] === "R") {
+      const born = ms(f[3]);
+      if (/^\d+$/.test(f[2]) && Number.isFinite(born)) at(f[1]).rounds.push({ n: Number(f[2]), born });
+    } else if (f[0] === "L" && f.length >= 5) {
+      const mtime = ms(f[2]), size = Number(f[3]);
+      if (Number.isFinite(mtime) && Number.isFinite(size)) at(f[1]).ledgers.push({ path: f.slice(4).join("\t"), mtime, size });
+    }
+  }
+  return out;
+}
+
+// A file is read again only when its mtime or size changed. path → { mtime, size, value }.
+const REVIEW = ".rev" + "iew";   // the review record's folder
+const cache = new Map();
+// The highest fill shown for one record of one tab (the bar never runs backwards). `address\trecord key` → fill.
+const maxFill = new Map();
+
+async function cachedRead(d, touched, file, mtime, size, parse) {
+  touched.add(file);
+  const c = cache.get(file);
+  if (c && c.mtime === mtime && c.size === size) return c.value;
+  let text = null;
+  try { text = await d.readTextFile(file); } catch { /* gone meanwhile */ }
+  if (typeof text !== "string") return null;
+  const r = await parse(text);
+  if (r.keep !== false) cache.set(file, { mtime, size, value: r.value });
+  return r.value;
+}
+
+async function reviewRecord(d, touched, info) {
+  if (!info?.state) return null;
+  const state = await cachedRead(d, touched, `${info.dir}/${REVIEW}/state.json`, info.state.mtime, info.state.size, (text) => {
+    try { return { value: JSON.parse(text) }; } catch { return { value: null }; }
+  });
+  const entry = state ? pipelineProgress({ state, roundDirs: info.rounds, now: d.now }) : null;
+  if (!entry || entry.kind === "none") return null;
+  const mtime = Math.max(info.state.mtime, ...info.rounds.map((r) => r.born));
+  return { mtime, entry, key: `state.json:${state.pr ?? ""}` };
+}
+
+// The newest ledger of the folder, with the plan it names (read once per ledger change; its path is relative to the
+// folder). Updates `s.marks`: when each done count was first seen. Another ledger resets them; a rewrite with the same
+// done count does not.
+async function planRecord(d, touched, info, s) {
+  if (!info?.ledgers.length) return null;
+  const ledger = info.ledgers.reduce((a, b) => (b.mtime > a.mtime ? b : a));
+  const value = await cachedRead(d, touched, ledger.path, ledger.mtime, ledger.size, async (text) => {
+    const rel = ledgerPlanPath(text);
+    let planText = null;
+    if (rel) { try { planText = await d.readTextFile(rel.startsWith("/") ? rel : `${info.dir}/${rel}`); } catch { /* no such plan */ } }
+    const ids = planTaskIds(planText);
+    return { value: { ids, done: ledgerDone(text, ids) }, keep: !rel || typeof planText === "string" };
+  });
+  if (!value?.ids.length) return null;
+  const D = value.ids.filter((id) => value.done.has(id)).length;
+  if (s.ledger !== ledger.path || (s.marks.length && D < s.marks[s.marks.length - 1].d)) { s.ledger = ledger.path; s.marks = []; }
+  if (!s.marks.length || s.marks[s.marks.length - 1].d !== D) s.marks = [...s.marks, { d: D, at: d.now }].slice(-50);
+  const entry = planProgress({ ids: value.ids, done: value.done, marks: s.marks, now: d.now, busySince: s.since });
+  return { mtime: ledger.mtime, entry, key: ledger.path };
+}
+
+const byKey = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
+// One tick: `busy` = [{address, dir}] (dir null for a tab on another machine), `keep` = the blocked addresses (their bar
+// stays as it was). Anything else is dropped. One sh spawn for all the local folders; a changed result is written once.
+export async function progressTick(busy, keep = [], deps = {}) {
+  const d = { exec, readTextFile, shared, setShared, now: Date.now(), ...deps };
+  const was = d.shared(KEY_PROGRESS) ?? {}, seenWas = d.shared(KEY_PROGRESS_SEEN) ?? {};
+  const out = {}, seen = {};
+  for (const a of keep) { if (was[a]) out[a] = was[a]; if (seenWas[a]) seen[a] = seenWas[a]; }
+  const folders = [...new Set(busy.map((b) => b.dir).filter(Boolean))];
+  let stats = new Map();
+  if (folders.length) {
+    try { stats = parseStat((await d.exec("/bin/sh", ["-c", STAT_SCRIPT, "sh", ...folders], { timeout: 10_000 }))?.stdout); } catch { /* no sh: gliding blocks */ }
+  }
+  const touched = new Set();
+  for (const b of busy) {
+    const s = { ledger: "", since: d.now, ...(seenWas[b.address] ?? {}) };
+    s.marks = [...(s.marks ?? [])];
+    const info = b.dir ? stats.get(b.dir) : null;
+    if (info) info.dir = b.dir;
+    const review = await reviewRecord(d, touched, info);
+    const plan = await planRecord(d, touched, info, s);
+    let entry = pickRecord(review, plan, d.now);
+    const chosen = [review, plan].find((r) => r && r.entry === entry);
+    if (entry && chosen && entry.fill != null) {
+      const k = `${b.address}\t${chosen.key}`;
+      const fill = Math.max(entry.fill, maxFill.get(k) ?? 0);
+      maxFill.set(k, fill);
+      if (fill !== entry.fill) entry = { ...entry, fill };
+    }
+    out[b.address] = entry ?? planProgress({ ids: [], done: new Set(), marks: [], now: d.now, busySince: s.since });
+    seen[b.address] = s;
+  }
+  for (const k of [...cache.keys()]) if (!touched.has(k)) cache.delete(k);
+  const live = new Set([...keep, ...busy.map((b) => b.address)]);
+  for (const k of [...maxFill.keys()]) if (!live.has(k.split("\t")[0])) maxFill.delete(k);
+  if (JSON.stringify(was) !== JSON.stringify(byKey(out))) d.setShared(KEY_PROGRESS, byKey(out));
+  if (JSON.stringify(seenWas) !== JSON.stringify(byKey(seen))) d.setShared(KEY_PROGRESS_SEEN, byKey(seen));
+}
+
+// The tick's one call: nothing is read while both switches are off, and what was shown is cleared once.
+export async function progressStep(busy, keep, deps = {}) {
+  const on = progressOn();
+  if (on.list || on.notch) return progressTick(busy, keep, deps);
+  const d = { shared, setShared, ...deps };
+  for (const key of [KEY_PROGRESS, KEY_PROGRESS_SEEN]) if (Object.keys(d.shared(key) ?? {}).length) d.setShared(key, {});
+  cache.clear();
+  maxFill.clear();
+}

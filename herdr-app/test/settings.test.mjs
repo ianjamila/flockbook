@@ -469,3 +469,13 @@ test("a notch problem shows under NOTCH", async () => {
   const order = nodes(pane).map((n) => n.kids?.[0] === "NOTCH" ? "H" : n._a?.id === "set-notch-problem" ? "P" : n._a?.id === "set-notch_on" ? "R" : null).filter(Boolean);
   assert.deepEqual(order.slice(0, 3), ["H", "P", "R"], "the line sits right under the NOTCH heading");
 });
+
+// Catches: a progress switch missing from the dialog, or defaulting off (the bars would never show).
+test("progress switches exist and default on", async () => {
+  await loadConfig();
+  for (const k of ["progress_bars", "notch_progress"]) { assert.equal(DEFAULTS[k], "on", k); assert.equal(setting(k), "on", k); }
+  const v = new SettingsView(fakeCx()); v.section = "workflow";
+  assert.ok(byId(byId(v.render(fakeCx()), "settings-root"), "set-progress_bars-off"));
+  v.section = "alerts";
+  assert.ok(byId(byId(v.render(fakeCx()), "settings-root"), "set-notch_progress-off"));
+});
