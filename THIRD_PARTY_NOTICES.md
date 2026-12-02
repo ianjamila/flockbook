@@ -36,6 +36,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 https://github.com/apple/swift-argument-parser, Apache License 2.0. A dependency of SwiftTerm (resolved in `Package.resolved`). Full text: https://www.apache.org/licenses/LICENSE-2.0
 
+## task-progress-widget
+
+https://github.com/OhMyGodItIsMe/task-progress-widget, MIT License. Flockbook's progress bars follow its time-left formula (average time per finished step × steps left − time already spent on the current step) and its row look (name, right label, full-width bar, info line). No code was copied.
+
 ## Herdr
 
 Flockbook talks to [Herdr](https://herdr.dev) through Herdr's public socket API. It contains no Herdr code. Herdr is a product of Herdr, Inc. Flockbook is not affiliated with, endorsed by, or supported by Herdr, Inc.
