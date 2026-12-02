@@ -774,3 +774,17 @@ test("tab list: a working row shows its bar and no spinner; switch off keeps the
   assert.ok(!byId(el, "vbar-tb-t2"), "no bar with the switch off");
   assert.ok(spinners(byId(el, "vtab-tb-t2")), "spinner kept with the switch off");
 });
+
+// Catches (#19 review): a finished turn that ends in an ask (here a merge) showing the green Finished bar on the tab list
+// while the notch shows amber: needs-you is one amber bar at the last fill in both.
+test("tab list: a done tab that waits on you via an ask is amber at its last fill, not the green Finished bar", () => {
+  fake.agents = [agent("t2", "done")];
+  fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "done" }] })];
+  fake.shared["flockbook.asks"] = { t2: { kind: "merge", pr: 5 } };
+  fake.shared["flockbook.progress"] = { t2: { kind: "pipeline", fill: 0.5, head: "Round 2 of 4", left: "8 min left", tip: "Review round 2 of 4" } };
+  const el = new TabsView(fakeCx()).render(fakeCx());
+  assert.ok(byId(el, "vfill-tb-t2"), "bar drawn at the entry's fill");
+  assert.equal(textOf(byId(el, "vright-tb-t2")), "needs you");
+  assert.match(textOf(byId(el, "vinfo-tb-t2")), /Waiting for you/);
+  assert.ok(!/Finished/.test(textOf(byId(el, "vtab-tb-t2"))), "not the Finished bar");
+});

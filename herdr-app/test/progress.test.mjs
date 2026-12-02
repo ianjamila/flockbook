@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
-  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, markFor } from "../mods/flockbook/progress.js";
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, markFor, keepAddresses } from "../mods/flockbook/progress.js";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -206,6 +206,18 @@ test("needs-you keeps the last fill", async () => {
   assert.equal(w.store[KEY_PROGRESS_SEEN].t1, undefined);
 });
 
+// Catches (#19 review): a standing ask (the tab is finished or idle, so not blocked) dropping its entry at the next tick,
+// so the amber bar fell to 0.
+test("keepAddresses: blocked tabs and tabs with a standing ask both keep their entry", async () => {
+  assert.deepEqual(keepAddresses(["t1"], { t2: { kind: "merge" }, t1: { kind: "question" } }).sort(), ["t1", "t2"]);
+  assert.deepEqual(keepAddresses(["t1"], undefined), ["t1"]);
+  const w = reviewWorld();
+  await w.tick([{ address: "t1", dir: DIR }]);
+  const before = w.store[KEY_PROGRESS].t1;
+  await w.tick([], keepAddresses([], { t1: { kind: "merge" } }), T0 + 15000);
+  assert.deepEqual(w.store[KEY_PROGRESS].t1, before);
+});
+
 // Catches: with both switches off, a sh spawn or a stale map still reaching the rows.
 test("both switches off: no reads", async () => {
   reset();
@@ -243,7 +255,9 @@ test("working with no tick yet keeps today's row", () => {
 test("needs-you is amber with the last fill", () => {
   const look = barLook({ on: true, status: "blocked", entry: pipe, need: "question", step: "Running the tests" });
   assert.deepEqual([look.tone, look.fill, look.right, look.info], ["blocked", 0.6, "needs you", "Waiting for your answer"]);
-  assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: null, step: null }).info, "Waiting for your permission");
+  // needReason cannot tell a permission prompt from a question: only an answer-shaped need says "answer".
+  assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: "reply", step: null }).info, "Waiting for your answer");
+  assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: null, step: null }).info, "Waiting for you");
   assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: "merge", step: null }).info, "Waiting for you");
 });
 

@@ -198,9 +198,10 @@ function list(t, view) {
     const need = needReason(a), status = tabStatus(tab);
     const parts = rowParts({ label: tabLabel(tab), ss: subStatus(tab), title: sessionTitle(a), need, index: space ? null : tab.index });
     // The progress bar (progress.js): null with the switch off, so the row is today's.
-    const look = a ? barLook({ on: bars, status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null }) : null;
+    // A tab with a need is amber whatever its own status (a finished turn that ends in an ask); the mark and dance keep `status`.
+    const look = a ? barLook({ on: bars, status: need ? "blocked" : status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null }) : null;
     // The list is 250 px until measured; minus the scroll area's, the row's and the list border's side room.
-    const trackW = Math.max(40, (shared(KEY_LIST_W) ?? 250) - 1 - 12 - 8 - (on ? 4 : 8));
+    const trackW = look ? Math.max(40, (shared(KEY_LIST_W) ?? 250) - 1 - 12 - 8 - (on ? 4 : 8)) : 0;
     const moved = movedBadge(a?.address);
     // Blocked on an MCP server's input request (s10, as the sidebar's 🔌): one click opens its terminal to answer.
     const mcp = a?.status === "blocked" ? elicitOf(a.address) : null;

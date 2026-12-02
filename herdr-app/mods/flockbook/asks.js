@@ -13,7 +13,7 @@
 import { hc, shared, setShared, exec, panes, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { agents, snapShared } from "./parked.js";
 import { setting } from "./config.js";
-import { progressStep } from "./progress.js";
+import { progressStep, keepAddresses } from "./progress.js";
 import * as sidecar from "./sidecar.js";
 
 export const KEY_ASKS = "flockbook.asks";       // { [address]: { kind: "round" | "merge" | "migration" | "reply" | "question", pr?, round?, words?, text? } }
@@ -606,7 +606,7 @@ async function tickOnce() {
       if (dir && !prs[a.address].dir) prs[a.address] = { ...prs[a.address], dir };
     } catch { /* gone meanwhile */ }
   }
-  try { await progressStep(busy, blocked, { exec, readTextFile, shared, setShared, now: Date.now() }); } catch { /* the bars are optional */ }
+  try { await progressStep(busy, keepAddresses(blocked, out), { exec, readTextFile, shared, setShared, now: Date.now() }); } catch { /* the bars are optional */ }
   if (JSON.stringify(shared(KEY_ELICIT) ?? {}) !== JSON.stringify(elicit)) setShared(KEY_ELICIT, elicit);
   if (JSON.stringify(shared(KEY_NOW) ?? {}) !== JSON.stringify(now)) setShared(KEY_NOW, now);
   // The asks first: Needs you must not wait for GitHub. One the owner just answered stays out (answered()).

@@ -130,12 +130,13 @@ export function pickRecord(review, plan, now) {
 export const STEP_MAX = 44;
 const fitStep = (s) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > STEP_MAX ? `${t.slice(0, STEP_MAX - 1).trimEnd()}…` : t; };
 const joinInfo = (...parts) => parts.filter(Boolean).join(" · ");
-const NEED_INFO = { question: "Waiting for your answer" };
+// needReason cannot tell a permission prompt from a question, so only an answer-shaped need says "answer".
+const ANSWER_NEEDS = new Set(["question", "reply"]);
 export function barLook({ on, status, entry, need, step }) {
   if (!on) return null;
   if (status === "done") return { tone: "done", fill: 1, right: "done", info: "Finished", tip: null };
   if (status === "blocked") {
-    const info = need ? NEED_INFO[need] ?? "Waiting for you" : "Waiting for your permission";
+    const info = ANSWER_NEEDS.has(need) ? "Waiting for your answer" : "Waiting for you";
     return { tone: "blocked", fill: entry?.fill ?? 0, right: "needs you", info, tip: null };
   }
   if (status !== "working" || !entry) return null;
@@ -259,6 +260,10 @@ async function planRecord(d, touched, info, s) {
   const entry = planProgress({ ids: value.ids, done: value.done, marks: s.marks, now: d.now, busySince: s.since });
   return { mtime: ledger.mtime, entry, key: ledger.path };
 }
+
+// The addresses whose bar stays as it was: the blocked tabs and every tab with a standing ask (a finished or idle tab that
+// ends in a merge, a round or a question is needs-you too, amber at its last fill).
+export const keepAddresses = (blocked, asks) => [...new Set([...(blocked ?? []), ...Object.keys(asks ?? {})])];
 
 const byKey = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
