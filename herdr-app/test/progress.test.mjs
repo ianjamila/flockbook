@@ -43,6 +43,17 @@ test("time left from finished rounds", () => {
   assert.equal(first.left, "8 min in");
 });
 
+// Catches (owner 12-03 screenshot): a round that sat overnight made the average 300+ min ("Round 4 · 309 min left"),
+// and a round open since yesterday read "964 min in". A round over 3 h waited on someone: its time is left out.
+test("overnight rounds stay out of the time left, and a round open over 3 h shows no time", () => {
+  const t0 = 1_000_000_000_000;
+  const state = { maxRounds: 3, rounds: [round(1, [ruled]), round(2, [ruled]), round(3, [ruled])] };
+  const dirs = [{ n: 1, born: t0 }, { n: 2, born: t0 + 40 * MIN }, { n: 3, born: t0 + 40 * MIN + 14 * H }, { n: 4, born: t0 + 90 * MIN + 14 * H }];
+  assert.equal(pipelineProgress({ state, roundDirs: dirs, now: t0 + 100 * MIN + 14 * H }).left, "35 min left");
+  const stale = pipelineProgress({ state: { maxRounds: 3, rounds: [round(1, [])] }, roundDirs: [{ n: 1, born: t0 }], now: t0 + 16 * H });
+  assert.deepEqual([stale.head, stale.left, stale.tip], ["Round 1 of 3", "", "Review round 1 of 3"]);
+});
+
 test("plan task ids and done", () => {
   const plan = "# Plan\n### Task 1: A\ntext\n### Task E2\n### Task 3\n";
   const ids = planTaskIds(plan);
