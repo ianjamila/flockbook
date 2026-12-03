@@ -106,6 +106,14 @@ eq("…a live wait (the merge-queue bar)", S.overlays({ ...AGENTS.cx, address: "
 PRS.cx = { pr: 2912, repo: "o/r", state: "MERGED" };
 eq("…not once the PR merged", S.overlays({ ...AGENTS.cx, address: "cx" }).some((o) => o.group === "merging"), false);
 delete PRS.cx;
+// Live 12-03 11:36: the pipeline's ⏳ title while its PR sits in the merge queue ("⏳ Eaglewatch PR #2925 merge") is that
+// merge wait, not CI.
+AGENTS.mq = { ...ag("⏳ Eaglewatch PR #2925 merge"), status: "working" };
+NOWW.mq = "merge";
+eq("working ⏳ title, Now line in the merge queue → Merging, no CI", [S.subStatus(tab("mq", "working"))?.key, S.overlays({ ...AGENTS.mq, address: "mq" }).map((o) => [o.group, Boolean(o.wait)])], ["merging", [["merging", true]]]);
+NOWW.mq = "ci";
+eq("…a ⏳ title with a CI Now line stays CI", S.subStatus(tab("mq", "working"))?.key, "ci");
+delete AGENTS.mq; delete NOWW.mq;
 AGENTS.cx.status = "done"; NOWW.cx = "review";
 eq("a finished turn's old Now line is not live work", S.subStatus(tab("cx", "done"))?.key, "results");
 delete AGENTS.bw; delete AGENTS.cx; delete NOWW.cx;

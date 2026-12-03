@@ -75,6 +75,14 @@ eq("nowWait: plain work → null", [asks.nowWait("t3"), asks.nowWait("nope"), as
 st.setShared("flockbook.now", { t4: { now: "Watching #2912 in the merge queue: 6 checks still running", steps: [], helpers: [] }, t5: { now: "Waiting for CI, then it goes through the merge queue", steps: [], helpers: [] } });
 eq("nowWait: in the merge queue with checks running → merge", asks.nowWait("t4"), "merge");
 eq("nowWait: CI first, the merge queue later → ci", asks.nowWait("t5"), "ci");
+// Live 12-03 11:36 (tabs "⏳ Eaglewatch PR #2925 merge" / "#2913 merge" read "Stage 3 of 4 · CI"): a PR sent to the queue,
+// or one that has not merged yet, is a merge wait; one that will be added later is not.
+st.setShared("flockbook.now", {
+  t6: { now: "I've sent #2925 to GitHub's merge queue, which re-tests it on top of the latest main and then merges it.", steps: [], helpers: [] },
+  t7: { now: "#2913 hasn't merged yet.", steps: [], helpers: [] },
+  t8: { now: "Once CI passes it'll be added to the merge queue.", steps: [], helpers: [] },
+});
+eq("nowWait: sent to the merge queue / not merged yet → merge; added later → not", ["t6", "t7", "t8"].map(asks.nowWait), ["merge", "merge", null]);
 eq("CI wins over review when both", backgroundWork(`⏺ Waiting for CI on #3; the Codex review is still running too.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
 
 // state.js: a ✅ tab (results) whose turn ended waiting on CI sits under "Waiting on CI" and counts as working.
@@ -83,7 +91,7 @@ const agent = { address: "t24", tab: "tb1", status: "done", title: "✅ Claude-p
 let bg = { shells: 1, agents: 0, ci: true };
 const state = await loadMod("state.js", {
   herdr: { ...st, agents: () => [agent], panes: () => [], spaces: () => [], focused: () => null, appHome: () => "/x" },
-  "./asks.js": { askOf: () => null, prOf: () => null, bgOf: () => bg, bgWords: asks.bgWords, askMark: () => null, handoffOf: () => true },
+  "./asks.js": { askOf: () => null, prOf: () => null, bgOf: () => bg, bgWords: asks.bgWords, askMark: () => null, handoffOf: () => true, nowWait: () => null },
 });
 const ss = state.subStatus(tab);
 eq("CI wait: sub-group", ss?.key, "ci");
