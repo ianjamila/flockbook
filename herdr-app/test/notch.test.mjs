@@ -726,7 +726,8 @@ test("working row carries progress; needs and ready rows get their tone; notch_p
   const a = copy(w, "A");
   await fire(a, w, 0); await fire(a, w, 1000);
   const g = lastState(w).glance;
-  assert.deepEqual(g.working[0].progress, { tone: "working", fill: 0.6, right: "60% · 8m left", info: "Round 2 of 3 · Run tests" });
+  // Owner 12-03 ("Yes, in this PR"): the notch lines up percentages and times as the tab list does: the columns go with it.
+  assert.deepEqual(g.working[0].progress, { tone: "working", fill: 0.6, right: "60% · 8m left", cols: { pct: "60%", time: "8m left" }, info: "Round 2 of 3 · Run tests" });
   assert.deepEqual(g.needs[0].progress, { tone: "blocked", fill: 0, right: "needs you", info: "Waiting for you" });
   assert.deepEqual(g.ready[0].progress, { tone: "done", fill: 1, right: "done", info: "Finished" });
   // The 0.5 s timer builds this: the need's wording is read for the needs section only, not for every working or finished row.

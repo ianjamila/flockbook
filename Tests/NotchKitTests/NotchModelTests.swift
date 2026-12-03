@@ -83,6 +83,18 @@ import Testing
         #expect(g.ready[0].progress?.tone == "done" && g.ready[1].progress == nil)
     }
 
+    // Catches (owner 12-03, aligned notch labels): a working bar's percentage / time columns not decoding, or a mod from
+    // before them (no "cols") no longer decoding.
+    @Test func testProgressColumnsDecode() throws {
+        let with = #"{"tone":"working","fill":0.6,"right":"60% · 8m left","cols":{"pct":"60%","time":"8m left"},"info":"i"}"#
+        let p = try JSONDecoder().decode(NotchProgress.self, from: Data(with.utf8))
+        #expect(p.cols == NotchCols(pct: "60%", time: "8m left"))
+        let glide = #"{"tone":"working","fill":null,"right":"40m so far","cols":{"pct":null,"time":"40m so far"},"info":"i"}"#
+        #expect(try JSONDecoder().decode(NotchProgress.self, from: Data(glide.utf8)).cols == NotchCols(pct: nil, time: "40m so far"))
+        let old = #"{"tone":"working","fill":0.6,"right":"60%","info":"i"}"#
+        #expect(try JSONDecoder().decode(NotchProgress.self, from: Data(old.utf8)).cols == nil)
+    }
+
     @Test func staleStateShowsNothing() {
         let a = Self.note("a")
         #expect(notchDisplay(Self.inputs(Self.state(at: Self.now - 10_001, notes: [a]))) == .hidden)

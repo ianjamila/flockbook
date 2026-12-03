@@ -77,11 +77,21 @@ public struct NotchProgress: Decodable, Equatable, Sendable {
     public var tone: String
     public var fill: Double?
     public var right: String
+    /// A working bar's label as columns (owner 12-03: percentages and times line up down the list); nil = draw `right`.
+    public var cols: NotchCols?
     public var info: String
 
-    public init(tone: String, fill: Double?, right: String, info: String) {
-        self.tone = tone; self.fill = fill; self.right = right; self.info = info
+    public init(tone: String, fill: Double?, right: String, info: String, cols: NotchCols? = nil) {
+        self.tone = tone; self.fill = fill; self.right = right; self.info = info; self.cols = cols
     }
+}
+
+/// "60%" / "8m left" (or "40m so far"); either may be nil (a gliding bar has no percentage).
+public struct NotchCols: Decodable, Equatable, Sendable {
+    public var pct: String?
+    public var time: String?
+
+    public init(pct: String?, time: String?) { self.pct = pct; self.time = time }
 }
 
 public struct NotchGlanceRow: Decodable, Equatable, Sendable {
