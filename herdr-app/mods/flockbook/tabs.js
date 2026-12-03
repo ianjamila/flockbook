@@ -9,13 +9,13 @@
 // click shows the tab in the screen's middle instead of opening it, as the screen's own list did (owner 11-29).
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { theme, run, openOverlay, props, shared } from "herdr";
+import { theme, run, openOverlay, props, shared, settings } from "herdr";
 import { spaces, withSnapshot } from "./parked.js";
 import { spaceTitle } from "./machines.js";
 import { openMenu, tabItems, suggestBadge } from "./menu.js";
 import { watchGrace, spaceTabs, shownScreen, openTab, tabAgents, tabLabel, sessionTitle, subStatus, tabStatus, needReason, keepOrRename, showTab, closeTab, icon, toggleTablist, answerInTerminal, noteWidth, KEY_LIST_W, needing, finished, requestPick, shownOn } from "./state.js";
 import { elicitOf, nowOf, TICK_MS } from "./asks.js";
-import { barLook, markFor, progressOf, progressOn } from "./progress.js";
+import { barLook, barColor, markFor, progressOf, progressOn } from "./progress.js";
 import { withHover } from "./hover.js";
 import { statusMark, BAR_H } from "./top.js";
 import { dragger, dropPlace } from "./drag.js";
@@ -131,11 +131,10 @@ function keepFor(mode, listed = listedFor(mode)) {
 
 // The progress bar under a row's text (progress.js barLook; owner 12-02, the look of task-progress-widget). `trackW`: the
 // track's width in px. A fill moves with a `width` transition over one tick, so it glides; no fill: a block glides back
-// and forth. The tone's colour is the row's: working / blocked (amber) / done (green).
+// and forth. `color`: the tone's colour (progress.js barColor: Claude orange / amber / green, owner 12-03).
 const BAR_H_PX = 4, SHINE_W = 18;
 const GLIDE = { period: 2400, easing: "ease-in-out" }, SHINE = { period: 1600 };
-function progressBar(look, id, t, trackW) {
-  const color = t[look.tone];
+function progressBar(look, id, t, trackW, color) {
   const track = div().id(`vbar-${id}`).relative().w_full().h(BAR_H_PX).flex_none().rounded(2).overflow_hidden()
     .child(div().absolute().inset_0().bg(t.dim).opacity(0.35));
   if (look.fill == null) {
@@ -199,18 +198,20 @@ function list(t, view) {
     const parts = rowParts({ label: tabLabel(tab), ss: subStatus(tab), title: sessionTitle(a), need, index: space ? null : tab.index });
     // The progress bar (progress.js): null with the switch off, so the row is today's.
     // A tab with a need is amber whatever its own status (a finished turn that ends in an ask); the mark and dance keep `status`.
-    const look = a ? barLook({ on: bars, status: need ? "blocked" : status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null }) : null;
+    // Its info line starts with the row's background-work line (parts.sub), which then leaves the name (owner 12-03).
+    const look = a ? barLook({ on: bars, status: need ? "blocked" : status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null, sub: parts.sub }) : null;
+    const tone = look ? barColor(look.tone, settings()?.dark !== false) : null;
     // The list is 250 px until measured; minus the scroll area's, the row's and the list border's side room.
     const trackW = look ? Math.max(40, (shared(KEY_LIST_W) ?? 250) - 1 - 12 - 8 - (on ? 4 : 8)) : 0;
     const moved = movedBadge(a?.address);
     // Blocked on an MCP server's input request (s10, as the sidebar's 🔌): one click opens its terminal to answer.
     const mcp = a?.status === "blocked" ? elicitOf(a.address) : null;
     const line = lineOn?.id === tab.id ? lineOn : null;
-    const name = parts.sub
+    const name = parts.sub && !look
       ? v_flex().flex_1().min_w(0).child(div().truncate().child(parts.text))
         .child(div().truncate().text_size(11.5).font_weight(400).text_color(t.muted).child(parts.sub))
       : div().flex_1().min_w(0).truncate().child(parts.text);
-    const el = (look ? v_flex() : h_flex()).id(`vtab-${tab.id}`).relative().w_full().min_h(look ? 54 : 30).py(look ? 5 : parts.sub ? 4 : 0).flex_none().pl(8).pr(on ? 4 : 8).gap(look ? 3 : 8).rounded(6).text_size(13)
+    const el = (look ? v_flex() : h_flex()).id(`vtab-${tab.id}`).relative().w_full().min_h(look ? 0 : 30).py(look ? 3 : parts.sub ? 4 : 0).flex_none().pl(8).pr(on ? 4 : 8).gap(look ? 2 : 8).rounded(6).text_size(13)
       .when(!look, (el) => el.items_center())
       // A shell tab keeps the plain label; an agent's tab gets the hover box (hover.js, s11).
       .when(Boolean(parts.tip) && !a, (el) => el.tooltip(parts.tip))
@@ -232,10 +233,12 @@ function list(t, view) {
       .when(Boolean(line), (el) => el.child(div().id("vdrop-line").absolute().left(4).right(4).h(3).rounded(2).bg(t.accent)
         .when(line.after, (l) => l.bottom(-2)).when(!line.after, (l) => l.top(-2))));
     // Today's children; with a bar they form the row's first line, the bar and its info line follow.
-    const first = look ? h_flex().w_full().min_h(30).gap(8).items_center() : el;
+    // A bar row is compact (owner 12-03): a 22 px first line and no empty status slot.
+    const first = look ? h_flex().w_full().min_h(22).gap(8).items_center() : el;
     first
       .child(programMark(a, t, lit ? t.foreground : t.muted, dances({ agent: a, status, setting: setting("dance") }) ? `vdance-${tab.id}` : null))
-      .child(markFor(status, look) === "blank" ? div().size(13).flex_none() : statusMark(status, t))
+      // A working row with a bar has no status mark (the icon's dance is its sign) and no empty slot either (owner 12-03).
+      .when(markFor(status, look) !== "blank", (el) => el.child(statusMark(status, t)))
       .child(name)
       .when(parts.bell && !mcp, (el) => el.child(svg(icon("bell")).size(13).flex_none().text_color(t.blocked)))
       .when(Boolean(mcp), (el) => el.child(div().id(`vmcp-${tab.id}`).flex_none().px(3).rounded(4).text_size(12).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -246,7 +249,7 @@ function list(t, view) {
       .when(Boolean(moved), (el) => el.child(div().id(`vmoved-${tab.id}`).flex_none().flex().items_center().text_color(t.accent)
         .tooltip(badgeTip(moved)).child(svg(icon("moved")).size(12))))
       // The bar's right label ("62%", "needs you", "done", "12 min"), in the tone's colour.
-      .when(Boolean(look?.right), (el) => el.child(div().id(`vright-${tab.id}`).flex_none().text_size(12).font_weight(600).text_color(t[look.tone]).child(look.right)))
+      .when(Boolean(look?.right), (el) => el.child(div().id(`vright-${tab.id}`).flex_none().text_size(12).font_weight(600).text_color(tone).child(look.right)))
       // ⌘1–⌘9 select tabs 1–9 (keys.json): a faint hint; the shown tab has its × there instead.
       .when(Boolean(parts.key) && !on, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(parts.key)))
       .when(on, (el) => el.child(div().id(`vclose-${tab.id}`).size(20).flex_none().flex().items_center().justify_center().rounded(10)
@@ -256,8 +259,8 @@ function list(t, view) {
         .on_click((_e, cx) => { cx.stop_propagation(); closeTab(tab.id); }).child("×")));
     if (look) {
       el.child(first)
-        .child(progressBar(look, tab.id, t, trackW))
-        .child(div().id(`vinfo-${tab.id}`).w_full().truncate().text_size(11.5).font_weight(400).text_color(look.tone === "working" ? t.muted : t[look.tone]).child(look.info));
+        .child(progressBar(look, tab.id, t, trackW, tone))
+        .child(div().id(`vinfo-${tab.id}`).w_full().truncate().text_size(11.5).font_weight(400).text_color(look.tone === "working" ? t.muted : tone).child(look.info));
     }
     if (!a) return el;
     const ss = subStatus(tab);
