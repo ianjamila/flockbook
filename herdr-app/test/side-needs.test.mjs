@@ -799,6 +799,23 @@ test("tab list: a bar row's right label stays put when the row becomes the shown
   assert.equal(byId(el, "vkey-tb-t3")?._a.w, 20, "the other rows' ⌘ hint sits in a slot as wide as the ×");
 });
 
+// Owner 12-03 ("fix alignment of percentages and min left to be uniform"): one right-aligned text made "27% · 13m so far"
+// and "95% · 6m left" start at different places. Now fixed columns: the percentage, the dot, the time.
+test("tab list: working bar labels line up in fixed percentage and time columns", () => {
+  fake.agents = [agent("t2", "working"), agent("t3", "working"), agent("t4", "working")];
+  fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "working" }, { id: "tb-t3", index: 2, status: "working" }, { id: "tb-t4", index: 3, status: "working" }] })];
+  fake.shared["flockbook.progress"] = {
+    t2: { kind: "pipeline", fill: 0.27, head: "Round 1 of 3", leftMin: null, spentMin: 13, tip: "x" },
+    t3: { kind: "pipeline", fill: 0.95, head: "Round 5", leftMin: 6, spentMin: 3, tip: "x" },
+    t4: { kind: "none", fill: null, head: "Working", leftMin: null, spentMin: 12, tip: "x" },
+  };
+  const el = new TabsView(fakeCx()).render(fakeCx());
+  const cols = (t) => ["vpct", "vdot", "vtime"].map((k) => [textOf(byId(el, `${k}-tb-${t}`)), byId(el, `${k}-tb-${t}`)._a.w]);
+  assert.deepEqual(cols("t2"), [["27%", 36], ["·", 14], ["13m so far", 78]]);
+  assert.deepEqual(cols("t3"), [["95%", 36], ["·", 14], ["6m left", 78]]);
+  assert.deepEqual(cols("t4"), [["", 36], ["", 14], ["12m so far", 78]], "a gliding row keeps the columns, time in its place");
+});
+
 // Catches (#19 review): a finished turn that ends in an ask (here a merge) showing the green Finished bar on the tab list
 // while the notch shows amber: needs-you is one amber bar at the last fill in both.
 test("tab list: a done tab that waits on you via an ask is amber at its last fill, not the green Finished bar", () => {
