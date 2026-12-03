@@ -37,10 +37,13 @@ test("time left from finished rounds", () => {
   const t0 = 1_000_000_000_000;
   const state = { maxRounds: 3, rounds: [round(1, [ruled]), round(2, [ruled])] };
   const dirs = [{ n: 1, born: t0 }, { n: 2, born: t0 + 20 * MIN }, { n: 3, born: t0 + 40 * MIN }];
-  assert.equal(pipelineProgress({ state, roundDirs: dirs, now: t0 + 45 * MIN }).left, "15 min left");
-  assert.equal(pipelineProgress({ state, roundDirs: dirs, now: t0 + 70 * MIN }).left, "1 min left");
+  const at45 = pipelineProgress({ state, roundDirs: dirs, now: t0 + 45 * MIN });
+  assert.deepEqual([at45.leftMin, at45.spentMin], [15, 5]);
+  // Catches (owner 12-03, right label option 2): a round past its usual length read "1 min left" forever; it says so far.
+  const over = pipelineProgress({ state, roundDirs: dirs, now: t0 + 70 * MIN });
+  assert.deepEqual([over.leftMin, over.spentMin], [null, 30]);
   const first = pipelineProgress({ state: { maxRounds: 3, rounds: [] }, roundDirs: [{ n: 1, born: t0 }], now: t0 + 8 * MIN });
-  assert.equal(first.left, "8 min in");
+  assert.deepEqual([first.leftMin, first.spentMin], [null, 8]);
 });
 
 // Catches (owner 12-03 screenshot): a round that sat overnight made the average 300+ min ("Round 4 · 309 min left"),
@@ -49,9 +52,9 @@ test("overnight rounds stay out of the time left, and a round open over 3 h show
   const t0 = 1_000_000_000_000;
   const state = { maxRounds: 3, rounds: [round(1, [ruled]), round(2, [ruled]), round(3, [ruled])] };
   const dirs = [{ n: 1, born: t0 }, { n: 2, born: t0 + 40 * MIN }, { n: 3, born: t0 + 40 * MIN + 14 * H }, { n: 4, born: t0 + 90 * MIN + 14 * H }];
-  assert.equal(pipelineProgress({ state, roundDirs: dirs, now: t0 + 100 * MIN + 14 * H }).left, "35 min left");
+  assert.equal(pipelineProgress({ state, roundDirs: dirs, now: t0 + 100 * MIN + 14 * H }).leftMin, 35);
   const stale = pipelineProgress({ state: { maxRounds: 3, rounds: [round(1, [])] }, roundDirs: [{ n: 1, born: t0 }], now: t0 + 16 * H });
-  assert.deepEqual([stale.head, stale.left, stale.tip], ["Round 1 of 3", "", "Review round 1 of 3"]);
+  assert.deepEqual([stale.head, stale.leftMin, stale.spentMin, stale.tip], ["Round 1 of 3", null, null, "Review round 1 of 3"]);
 });
 
 test("plan task ids and done", () => {
@@ -70,7 +73,7 @@ test("fewer than two seen steps gives minutes worked", () => {
   const now = 100 * MIN;
   const e = planProgress({ ids: ["1", "2", "3"], done: new Set(["1"]), marks: [{ d: 1, at: 90 * MIN }], now, busySince: 80 * MIN });
   assert.equal(e.kind, "plan");
-  assert.equal(e.left, "20 min in");
+  assert.deepEqual([e.leftMin, e.spentMin], [null, 20]);
 });
 
 test("sleep gap left out of the average", () => {
@@ -78,7 +81,7 @@ test("sleep gap left out of the average", () => {
   const marks = [{ d: 1, at: 0 }, { d: 2, at: 10 * MIN }, { d: 3, at: 60 * MIN }];
   const e = planProgress({ ids, done: new Set(["1", "2", "3"]), marks, now: 65 * MIN, busySince: 0 });
   // avg step 10 min: 10 * (10 - 3) - 5 elapsed = 65
-  assert.equal(e.left, "65 min left");
+  assert.equal(e.leftMin, 65);
 });
 
 test("stale record ignored, newest record wins", () => {
@@ -246,7 +249,7 @@ test("both switches off: no reads", async () => {
 });
 
 // ---- Tab-list rows (Task 3) ----
-const pipe = { kind: "pipeline", fill: 0.6, head: "Round 2 of 3", left: "9 min left", tip: "x" };
+const pipe = { kind: "pipeline", fill: 0.6, head: "Round 2 of 3", leftMin: 9, spentMin: 11, tip: "x" };
 
 test("switch off returns today's row", () => {
   for (const status of ["working", "blocked", "done", "idle"]) assert.equal(barLook({ on: false, status, entry: pipe, need: "question", step: "Running the tests" }), null);
@@ -273,7 +276,7 @@ test("needs-you is amber with the last fill", () => {
 });
 
 test("needs-you with no fill yet is held at 0, not gliding", () => {
-  for (const entry of [null, { kind: "none", fill: null, head: "Working", left: "", tip: "Working" }]) {
+  for (const entry of [null, { kind: "none", fill: null, head: "Working", leftMin: null, spentMin: null, tip: "Working" }]) {
     const look = barLook({ on: true, status: "blocked", entry, need: "question", step: null });
     assert.equal(look.fill, 0);
     assert.equal(look.tone, "blocked");
@@ -287,10 +290,19 @@ test("finished is a full green bar", () => {
   }
 });
 
-test("no record shows minutes and the step", () => {
-  const entry = { kind: "none", fill: null, head: "Working", left: "12 min in", tip: "Working · 12 min in" };
+test("no record shows minutes so far and the step", () => {
+  const entry = { kind: "none", fill: null, head: "Working", leftMin: null, spentMin: 12, tip: "Working · 12 min in" };
   const look = barLook({ on: true, status: "working", entry, need: null, step: "Running the tests" });
-  assert.deepEqual([look.tone, look.fill, look.right, look.info], ["working", null, "12 min", "Working · Running the tests"]);
+  assert.deepEqual([look.tone, look.fill, look.right, look.info], ["working", null, "12m so far", "Working · Running the tests"]);
+});
+
+// Owner 12-03 picked right label option 2: "62% · 4m left"; no known end: "15m so far"; the info line has no time.
+test("right label: percent and time left, else minutes so far, else percent", () => {
+  const look = (e) => barLook({ on: true, status: "working", entry: { kind: "x", head: "H", tip: null, ...e }, need: null, step: null }).right;
+  assert.equal(look({ fill: 0.62, leftMin: 4, spentMin: 6 }), "62% · 4m left");
+  assert.equal(look({ fill: 0.12, leftMin: null, spentMin: 18 }), "18m so far");
+  assert.equal(look({ fill: 0.62, leftMin: null, spentMin: null }), "62%");
+  assert.equal(look({ fill: null, leftMin: null, spentMin: null }), "");
 });
 
 // Owner 12-03: the Flockbook dark theme's working/blocked/done are greys, so theme-coloured bars came out grey.
@@ -302,16 +314,16 @@ test("bar colours are Claude orange / amber / green in any theme", () => {
 // Owner 12-03 (compact rows, A): the row's second line (background work) leads the info line instead.
 test("the background-work line leads the info line", () => {
   const sub = "🟣 Fable review";
-  assert.equal(barLook({ on: true, status: "working", entry: pipe, need: null, step: null, sub }).info, "🟣 Fable review · Round 2 of 3 · 9 min left");
+  assert.equal(barLook({ on: true, status: "working", entry: pipe, need: null, step: null, sub }).info, "🟣 Fable review · Round 2 of 3");
   assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: "question", step: null, sub }).info, "🟣 Fable review · Waiting for your answer");
   assert.equal(barLook({ on: true, status: "done", entry: pipe, need: null, step: null, sub }).info, "🟣 Fable review · Finished");
-  assert.equal(barLook({ on: true, status: "working", entry: { kind: "none", fill: null, head: "Working", left: "12 min in" }, need: null, step: null, sub }).info, "🟣 Fable review · Working");
+  assert.equal(barLook({ on: true, status: "working", entry: { kind: "none", fill: null, head: "Working", leftMin: null, spentMin: 12 }, need: null, step: null, sub }).info, "🟣 Fable review · Working");
 });
 
-test("working with a fill shows percent, head, time left and a shortened step", () => {
+test("working with a fill shows percent and time left on the right, head and a shortened step below", () => {
   const look = barLook({ on: true, status: "working", entry: pipe, need: null, step: "x".repeat(90) });
-  assert.equal(look.right, "60%");
-  assert.ok(look.info.startsWith("Round 2 of 3 · 9 min left · xxx"));
+  assert.equal(look.right, "60% · 9m left");
+  assert.ok(look.info.startsWith("Round 2 of 3 · xxx"));
   assert.ok(look.info.length < 80 && look.info.endsWith("…"));
-  assert.equal(barLook({ on: true, status: "working", entry: pipe, need: null, step: null }).info, "Round 2 of 3 · 9 min left");
+  assert.equal(barLook({ on: true, status: "working", entry: pipe, need: null, step: null }).info, "Round 2 of 3");
 });

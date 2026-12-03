@@ -718,7 +718,7 @@ test("the live readers feed the glance: working, ready with a hand-off, idle cou
 
 // Catches: the notch's Working / Needs / Ready rows ignoring the progress bar's data, or (switch off) a progress key leaking into today's JSON.
 test("working row carries progress; needs and ready rows get their tone; notch_progress off leaves no progress key", async () => {
-  const w = world({ progress: { t9: { fill: 0.6, head: "Round 2 of 3", left: "8 min left" } }, nowStep: { t9: { now: "Run tests" } } });
+  const w = world({ progress: { t9: { fill: 0.6, head: "Round 2 of 3", leftMin: 8, spentMin: 3 } }, nowStep: { t9: { now: "Run tests" } } });
   w.settings = { notch_progress: "on" };
   const done = { address: "t3", status: "done", title: "✳ Ship it", space_name: "app", tab: "tb3" };
   w.agents = [{ address: "t9", status: "working", title: "✳ Build it", space_name: "app", tab: "tb9" }, A1, done];
@@ -726,7 +726,7 @@ test("working row carries progress; needs and ready rows get their tone; notch_p
   const a = copy(w, "A");
   await fire(a, w, 0); await fire(a, w, 1000);
   const g = lastState(w).glance;
-  assert.deepEqual(g.working[0].progress, { tone: "working", fill: 0.6, right: "60%", info: "Round 2 of 3 · 8 min left · Run tests" });
+  assert.deepEqual(g.working[0].progress, { tone: "working", fill: 0.6, right: "60% · 8m left", info: "Round 2 of 3 · Run tests" });
   assert.deepEqual(g.needs[0].progress, { tone: "blocked", fill: 0, right: "needs you", info: "Waiting for you" });
   assert.deepEqual(g.ready[0].progress, { tone: "done", fill: 1, right: "done", info: "Finished" });
   // The 0.5 s timer builds this: the need's wording is read for the needs section only, not for every working or finished row.
