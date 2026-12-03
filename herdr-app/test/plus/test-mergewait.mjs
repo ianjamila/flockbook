@@ -28,6 +28,9 @@ eq("CI wins over merge when both", backgroundWork(`⏺ Waiting for CI on #3; it 
 const inQueue = `⏺ #2912 is back in the merge queue at position 2, with 16 checks passed, 6 still running and 0 failed. A completed\n  queue run took about 2.5 hours last time. I'll be notified when it finishes. Once #2912 merges, I'll remove its\n  worktree and the two helper scripts.\n\n${foot(" · 1 shell")}`;
 eq("in the merge queue with its checks running: merge, not CI", backgroundWork(inQueue), { shells: 1, agents: 0, merge: true });
 eq("waiting on CI, then it joins the merge queue: CI", backgroundWork(`⏺ Waiting on CI, then it joins the merge queue.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
+eq("CI first, then through the merge queue: CI", backgroundWork(`⏺ Waiting for CI on #3; then it goes through the merge queue.\n\n${foot(" · 1 shell")}`)?.ci, true);
+eq("dropped from the merge queue, its checks running again: CI", backgroundWork(`⏺ #3 was dropped from the merge queue; its checks are still running on the new head.\n\n${foot(" · 1 shell")}`)?.ci, true);
+eq("going through the merge queue, checks pending: merge", backgroundWork(`⏺ #3 is going through the merge queue; 4 checks pending.\n\n${foot(" · 1 shell")}`)?.merge, true);
 
 // state.js
 const tab = { id: "tb1", status: "done" };

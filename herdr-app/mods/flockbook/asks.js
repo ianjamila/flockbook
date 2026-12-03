@@ -363,6 +363,8 @@ export function backgroundWork(screen) {
   // for CI but was already put as Done"): `ci`, so the Overview keeps it under "Waiting on CI".
   if (!shells) return { shells, agents };
   const reply = lastReply(lines, box - 1);
+  // A PR in the merge queue NOW is merging, even when the reply counts the queue's own checks (MERGE_NOW, below).
+  if (MERGE_NOW.test(reply)) return { shells, agents, merge: true };
   if (CI_WAIT.test(reply)) return { shells, agents, ci: true };
   // A shell behind a reply that says the PR is going through the merge queue / gate (owner 11-12 22:15: "why is this
   // done" — "its still merging"): `merge`, so the Overview keeps it under "Merging", working, until the merge lands.
@@ -372,6 +374,11 @@ export function backgroundWork(screen) {
   return REVIEW_WAIT.test(reply) ? { shells, agents, review: true } : { shells, agents };
 }
 const REVIEW_WAIT = /\bwait(?:ing)?\s+(?:for|on)\s+(?:the\s+)?(?:(?:round\s+\d+|R\d+|next)\s+)?(?:Codex|Fable)\b|\b(?:Codex|Fable)\s+(?:review|recheck|round|rerun)\b[^.\n]{0,60}?\b(?:still running|is running|running in the background|in progress)\b/i;
+// A PR that is in the merge queue now (owner 12-03 11:18, "why isnt this showing that its in the merge queue": "#2912
+// is back in the merge queue at position 2, with 16 checks passed, 6 still running" read as "waiting on CI"): tested
+// before CI_WAIT. A PR that joins or goes through the queue only after CI ("then it joins the merge queue") is not in
+// it, so CI stays CI; nor is "dropped from the merge queue; its checks are still running".
+const MERGE_NOW = new RegExp(String.raw`\b(?:is|are|'s|now|back|still)\s+(?:now\s+|back\s+|still\s+)?(?:in|inside)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|\b(?:(?:is|are|'s)\s+(?:now\s+)?going\s+through|joined|entered)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|(?<!\b(?:of|from|left)\s+(?:GitHub's\s+|the\s+)?)\bmerge\s+queue\b[^.;\n]{0,60}?\b(?:running|pending|in progress)\b`, "i");
 const MERGE_WAIT = /\b(?:in(?:to)?|through|joins?|joined|entered)\s+(?:GitHub's\s+|the\s+)?(?:merge\s+)?queue\b|\bonce\s+(?:#\d+|it|they|both|the PRs?)\s+(?:merges?|lands?|is merged|are merged)\b|\bmerge queue\b[^.\n]{0,60}?\b(?:now|running|still|in progress|pending)\b|\bwait(?:ing)?\s+(?:for|on)\s+(?:the\s+)?(?:merge|merges)\b|\b(?:both\s+)?merges?\s+once\b|\bmerge (?:job|gate|watch|run)\b[^.\n]{0,60}?\b(?:still running|is running|running|in progress|pending)\b|\bstill merging\b|\bis merging\b/i;
 // A GitHub build (Actions, a workflow run, "the build") counts as CI too (owner 11-14 02:54: a tab waiting on "the
 // helper build … on GitHub" sat under Done).
@@ -533,7 +540,7 @@ export const KEY_NOW = "flockbook.now";   // { [address]: { now, steps, helpers 
 export function nowWait(address) {
   const t = address ? snapShared(KEY_NOW)?.[address]?.now : null;
   if (!t) return null;
-  return CI_WAIT.test(t) ? "ci" : REVIEW_WAIT.test(t) ? "review" : null;
+  return MERGE_NOW.test(t) ? "merge" : CI_WAIT.test(t) ? "ci" : REVIEW_WAIT.test(t) ? "review" : null;
 }
 export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? null : null);
 
