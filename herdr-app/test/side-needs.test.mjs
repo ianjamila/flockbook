@@ -786,6 +786,19 @@ test("tab list: rows have a separator line between them with the bars on, none w
   assert.equal(byId(el, "vsep-tb-t3"), null, "no line with the switch off");
 });
 
+// Catches (owner 12-03): clicking a bar row moved its "12 min": the shown tab had less right padding and a × where the
+// others had a narrower ⌘ hint. Bar rows now keep the same padding and a 20 px end slot either way.
+test("tab list: a bar row's right label stays put when the row becomes the shown tab", () => {
+  fake.agents = [agent("t2", "working"), agent("t3", "working")];
+  fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "working", active: true }, { id: "tb-t3", index: 2, status: "working" }] })];
+  const entry = { kind: "none", fill: null, head: "Working", left: "12 min in", tip: "Working · 12 min in" };
+  fake.shared["flockbook.progress"] = { t2: entry, t3: entry };
+  const el = new TabsView(fakeCx()).render(fakeCx());
+  assert.equal(byId(el, "vtab-tb-t2")._a.pr, byId(el, "vtab-tb-t3")._a.pr, "same right padding shown or not");
+  assert.equal(byId(el, "vclose-tb-t2")._a.size, 20, "the shown tab's × slot");
+  assert.equal(byId(el, "vkey-tb-t3")?._a.w, 20, "the other rows' ⌘ hint sits in a slot as wide as the ×");
+});
+
 // Catches (#19 review): a finished turn that ends in an ask (here a merge) showing the green Finished bar on the tab list
 // while the notch shows amber: needs-you is one amber bar at the last fill in both.
 test("tab list: a done tab that waits on you via an ask is amber at its last fill, not the green Finished bar", () => {
