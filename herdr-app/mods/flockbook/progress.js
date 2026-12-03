@@ -120,6 +120,63 @@ export function planProgress({ ids, done, marks, now, busySince }) {
   return { kind: "plan", fill, head, leftMin, spentMin, tip: leftMin != null ? `${label} · about ${leftMin} min left` : `${label} · ${inText(spentMin)}` };
 }
 
+// ---- Real bars (owner 12-03): a CI wait or the merge queue against its typical time; a pipeline stage before review ----
+export const WAIT_KEEP = 10;          // waits kept per project and kind
+export const WAIT_MIN_SEEN = 3;       // fewer timed waits: the bar glides and says it is learning
+export const WAIT_MIN_MS = 60000;     // a shorter "wait" is a blip, not timed
+export const GAP_MS = 2 * 60000;      // ticks further apart (the Mac asleep, the app closed): an open wait is not timed
+const WAITS = { ci: { head: "CI", noun: "CI wait" }, merging: { head: "Merge queue", noun: "merge" } };
+// The live wait a row leads with (state.js overlays(): the first entry with `wait`, as subStatus picks it): CI or merge.
+export function waitKind(list) {
+  const w = (list ?? []).find((o) => o?.wait);
+  return w && WAITS[w.group] ? w.group : null;
+}
+// The project a wait is timed for: the folder above a worktree, or the machine of a tab on another one.
+export function projectOf(dir, address) {
+  if (dir) return dir.replace(/\/\.(?:claude\/)?worktrees\/.*$/, "");
+  return String(address ?? "").includes("/") ? String(address).split("/")[0] : "local";
+}
+const median = (xs) => { const v = [...xs].sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+// A wait's bar: `seen` the timed waits of its project and kind (ms). Gliding until WAIT_MIN_SEEN are timed; past the
+// typical time it holds at CAP_FILL with minutes so far.
+export function waitProgress({ kind, since, seen, now }) {
+  const w = WAITS[kind] ?? WAITS.ci;
+  const spentMin = spentOf(now, since), n = seen?.length ?? 0;
+  if (n < WAIT_MIN_SEEN) {
+    const note = `Learning the typical ${w.noun} (${n} of ${WAIT_MIN_SEEN} seen)`;
+    return { kind: "wait", fill: null, head: w.head, leftMin: null, spentMin, note, tip: `${w.head} · ${inText(spentMin)} · ${note.toLowerCase()}` };
+  }
+  const usual = median(seen), elapsed = Math.max(0, now - since);
+  const leftMin = leftOf(usual - elapsed), typ = minutesOf(usual);
+  const note = leftMin != null ? `Typical ${w.noun}: ${typ} min` : `Longer than the typical ${typ} min`;
+  return { kind: "wait", fill: Math.min(CAP_FILL, elapsed / usual), head: w.head, leftMin, spentMin, note,
+    tip: leftMin != null ? `${w.head} · about ${leftMin} min left (typical ${typ} min)` : `${w.head} · ${inText(spentMin)}, longer than the typical ${typ} min` };
+}
+// One tab's wait from one tick to the next: `prev` {kind, since, known, key} or null, `kind` this tick's (or null),
+// `watched` whether the last tick was recent, `seenBefore` whether the last ticks saw this tab. `timed`: the ms of a
+// wait that just ended, seen whole; else null.
+export function waitStep({ prev, kind, key, now, watched, seenBefore }) {
+  if (prev && prev.kind === kind) return { wait: watched ? prev : { ...prev, known: false }, timed: null };
+  const ms = prev && prev.known && watched ? now - prev.since : NaN;
+  const timed = ms >= WAIT_MIN_MS && ms <= ROUND_MAX_MS ? ms : null;
+  return { wait: kind ? { kind, since: now, known: watched && seenBefore, key } : null, timed };
+}
+// The pipeline's stage before its first review, from the title's symbols: 🛠 building, 🧪 tests, ⏳ CI, a review.
+const STAGE_WORDS = ["building", "tests", "CI", "review"];
+export function stageOf(list) {
+  let n = 0;
+  for (const o of list ?? []) {
+    const k = o?.group === "review" || o?.group === "reviewwait" ? 4 : o?.group === "ci" ? 3 : o?.word === "tests" ? 2 : o?.word === "building" ? 1 : 0;
+    n = Math.max(n, k);
+  }
+  return n || null;
+}
+export function stageProgress({ stage, since, now }) {
+  const word = STAGE_WORDS[stage - 1], spentMin = spentOf(now, since), of = STAGE_WORDS.length;
+  return { kind: "stage", fill: (stage - 0.5) / of, head: `Stage ${stage} of ${of} · ${word}`, leftMin: null, spentMin,
+    tip: `Pipeline stage ${stage} of ${of}: ${word}${spentMin == null ? "" : ` · ${inText(spentMin)}`}` };
+}
+
 // Of the review record and the plan record (each `{mtime, entry}` or null), the fresh one changed most recently.
 export function pickRecord(review, plan, now) {
   const fresh = [review, plan].filter((r) => r && now - r.mtime <= FRESH_MS);
@@ -168,7 +225,14 @@ export const markFor = (status, look) => (status === "working" && look?.tone ===
 // ---- Reading the records on the tick (everything below talks to the machine; the block above does not) ----
 
 export const KEY_PROGRESS = "flockbook.progress";           // { [address]: Entry }: what each busy tab's bar shows
-export const KEY_PROGRESS_SEEN = "flockbook.progress.seen"; // { [address]: { ledger, since, marks: [{d, at}] } }: what the ticks have seen so far
+export const KEY_PROGRESS_SEEN = "flockbook.progress.seen"; // { [address]: { ledger, since, marks: [{d, at}], working, wait } }: what the ticks have seen so far
+export const KEY_PROGRESS_WAITS = "flockbook.progress.waits"; // { at: last tick, usual: { "kind\tproject": [ms…] } }: timed CI / merge waits
+
+// The title symbols of a tab (state.js overlays()): state.js hands it over when it loads, since progress.js cannot import
+// state.js (state → asks → progress would loop). Until then: none.
+let overlayReader = () => [];
+export function setOverlayReader(fn) { overlayReader = fn; }
+export const readOverlays = (a) => { try { return a ? overlayReader(a) ?? [] : []; } catch { return []; } };
 
 export const progressOf = (address) => (address ? snapShared(KEY_PROGRESS)?.[address] ?? null : null);
 export const progressOn = () => ({ list: setting("progress_bars") !== "off", notch: setting("notch_progress") !== "off" });
@@ -176,7 +240,8 @@ export const progressOn = () => ({ list: setting("progress_bars") !== "off", not
 // One fixed `sh` script for every busy local tab: its text never holds a folder (they are positional arguments, so a
 // path with spaces or non-ASCII letters is safe). Mac (BSD stat) and Linux (GNU stat) both work, as in sessions.js.
 // Tab separated lines per folder: `S dir mtime size` (the review record), `R dir n born` (each round folder; born falls
-// back to its mtime where the file system keeps no birth time), `L dir mtime size path` (each SDD ledger). Times are seconds.
+// back to its mtime where the file system keeps no birth time), `L dir mtime size path` (each SDD ledger), `P dir mtime size`
+// (a pipeline repo's .claude/pipeline.yml). Times are seconds.
 const ROUND_N = "$" + "{p##*/round-}";   // sh's parameter expansion: the round's number, with no basename / sed fork (a literal `${` cannot sit inside the template below)
 export const STAT_SCRIPT = String.raw`LC_ALL=C; export LC_ALL
 t=$(printf '\t')
@@ -185,12 +250,13 @@ if stat -c %Y / >/dev/null 2>&1; then gnu=1; else gnu=; fi
 # that the file system does not keep (0, ?, empty) falls back to its mtime.
 for d in "$@"; do
   if [ -n "$gnu" ]; then
-    stat -c "%W$t%Y$t%s$t%n" "$d/.review/state.json" "$d"/.review/round-* "$d"/.superpowers/sdd/*/progress.md
+    stat -c "%W$t%Y$t%s$t%n" "$d/.review/state.json" "$d"/.review/round-* "$d"/.superpowers/sdd/*/progress.md "$d/.claude/pipeline.yml"
   else
-    stat -f "%B$t%m$t%z$t%N" "$d/.review/state.json" "$d"/.review/round-* "$d"/.superpowers/sdd/*/progress.md
+    stat -f "%B$t%m$t%z$t%N" "$d/.review/state.json" "$d"/.review/round-* "$d"/.superpowers/sdd/*/progress.md "$d/.claude/pipeline.yml"
   fi 2>/dev/null | while IFS="$t" read -r b m z p; do
     case "$p" in
       "$d/.review/state.json") printf 'S\t%s\t%s\t%s\n' "$d" "$m" "$z";;
+      "$d/.claude/pipeline.yml") printf 'P\t%s\t%s\t%s\n' "$d" "$m" "$z";;
       "$d/.review/round-"*)
         [ -d "$p" ] || continue
         case "$b" in ''|*[!0-9]*|0) b=$m;; esac
@@ -201,7 +267,7 @@ for d in "$@"; do
 done 2>/dev/null
 exit 0`;
 
-// The script's output as Map<folder, { state?: {mtime, size}, rounds: [{n, born}], ledgers: [{path, mtime, size}] }>, times in ms.
+// The script's output as Map<folder, { state?: {mtime, size}, rounds: [{n, born}], ledgers: [{path, mtime, size}], pipeline? }>, times in ms.
 // A `round-<x>` folder whose x is not all digits is no round (roundOf takes the largest n; a NaN would print "Round NaN").
 export function parseStat(stdout) {
   const out = new Map();
@@ -210,7 +276,8 @@ export function parseStat(stdout) {
   for (const line of String(stdout ?? "").split("\n")) {
     const f = line.split("\t");
     if (f.length < 4 || !f[1]) continue;
-    if (f[0] === "S") {
+    if (f[0] === "P") at(f[1]).pipeline = true;
+    else if (f[0] === "S") {
       const mtime = ms(f[2]), size = Number(f[3]);
       if (Number.isFinite(mtime) && Number.isFinite(size)) at(f[1]).state = { mtime, size };
     } else if (f[0] === "R") {
@@ -280,28 +347,50 @@ export const keepAddresses = (blocked, asks) => [...new Set([...(blocked ?? []),
 
 const byKey = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
-// One tick: `busy` = [{address, dir}] (dir null for a tab on another machine), `keep` = the blocked addresses (their bar
-// stays as it was). Anything else is dropped. One sh spawn for all the local folders; a changed result is written once.
+// One tick: `busy` = [{address, dir, working, a}] every open tab that is not blocked (dir null for a tab on another machine;
+// `working` false: its turn is over, so it gets a bar only for a live CI / merge wait; `a` its agent, for its title
+// symbols), `keep` = the blocked addresses (their bar stays as it was). Anything else is dropped. One sh spawn for the
+// working tabs' local folders; a changed result is written once.
 export async function progressTick(busy, keep = [], deps = {}) {
-  const d = { exec, readTextFile, shared, setShared, now: Date.now(), ...deps };
+  const d = { exec, readTextFile, shared, setShared, now: Date.now(), overlaysOf: (b) => readOverlays(b.a), ...deps };
   const was = d.shared(KEY_PROGRESS) ?? {}, seenWas = d.shared(KEY_PROGRESS_SEEN) ?? {};
+  const waitsWas = d.shared(KEY_PROGRESS_WAITS) ?? { at: null, usual: {} };
+  const watched = Number.isFinite(waitsWas.at) && d.now - waitsWas.at <= GAP_MS;
+  const usual = { ...(waitsWas.usual ?? {}) };
   const out = {}, seen = {};
   for (const a of keep) { if (was[a]) out[a] = was[a]; if (seenWas[a]) seen[a] = seenWas[a]; }
-  const folders = [...new Set(busy.map((b) => b.dir).filter(Boolean))];
+  const isWorking = (b) => b.working !== false;
+  const folders = [...new Set(busy.filter(isWorking).map((b) => b.dir).filter(Boolean))];
   let stats = new Map();
   if (folders.length) {
     try { stats = parseStat((await d.exec("/bin/sh", ["-c", STAT_SCRIPT, "sh", ...folders], { timeout: 10_000 }))?.stdout); } catch { /* no sh: gliding blocks */ }
   }
   const touched = new Set();
   for (const b of busy) {
-    const s = { ledger: "", since: d.now, ...(seenWas[b.address] ?? {}) };
+    const before = seenWas[b.address];
+    const s = { ledger: "", since: d.now, ...(before ?? {}) };
     s.marks = [...(s.marks ?? [])];
+    const working = isWorking(b);
+    // Minutes so far count from when the tab started working, not from when Flockbook first saw it idle.
+    if (working && before && before.working === false) s.since = d.now;
+    s.working = working;
+    const list = d.overlaysOf(b) ?? [];
+    const kind = waitKind(list);
+    const step = waitStep({ prev: s.wait ?? null, kind, key: `${kind}\t${projectOf(b.dir, b.address)}`, now: d.now, watched, seenBefore: Boolean(before) });
+    if (step.timed != null) usual[s.wait.key] = [...(usual[s.wait.key] ?? []), step.timed].slice(-WAIT_KEEP);
+    s.wait = step.wait;
+    seen[b.address] = s;
+    // A live CI / merge wait is what the tab does now: it wins over the review or plan record.
+    if (kind) { out[b.address] = waitProgress({ kind, since: s.wait.since, seen: usual[s.wait.key], now: d.now }); continue; }
+    if (!working) continue;
     const info = b.dir ? stats.get(b.dir) : null;
     if (info) info.dir = b.dir;
     const review = await reviewRecord(d, touched, info);
     const plan = await planRecord(d, touched, info, s);
     let entry = pickRecord(review, plan, d.now);
-    const chosen = [review, plan].find((r) => r && r.entry === entry);
+    let chosen = [review, plan].find((r) => r && r.entry === entry);
+    const stage = !entry && info?.pipeline ? stageOf(list) : null;
+    if (stage) { entry = stageProgress({ stage, since: s.since, now: d.now }); chosen = { key: "stage" }; }
     if (entry && chosen && entry.fill != null) {
       const k = `${b.address}\t${chosen.key}`;
       const fill = Math.max(entry.fill, maxFill.get(k) ?? 0);
@@ -309,13 +398,14 @@ export async function progressTick(busy, keep = [], deps = {}) {
       if (fill !== entry.fill) entry = { ...entry, fill };
     }
     out[b.address] = entry ?? none(spentOf(d.now, s.since));
-    seen[b.address] = s;
   }
   for (const k of [...cache.keys()]) if (!touched.has(k)) cache.delete(k);
   const live = new Set([...keep, ...busy.map((b) => b.address)]);
   for (const k of [...maxFill.keys()]) if (!live.has(k.split("\t")[0])) maxFill.delete(k);
   if (JSON.stringify(was) !== JSON.stringify(byKey(out))) d.setShared(KEY_PROGRESS, byKey(out));
   if (JSON.stringify(seenWas) !== JSON.stringify(byKey(seen))) d.setShared(KEY_PROGRESS_SEEN, byKey(seen));
+  // Its `at` changes every tick, so it is written each tick, as history.js's record is (no row reads it).
+  d.setShared(KEY_PROGRESS_WAITS, { at: d.now, usual });
 }
 
 // The tick's one call: nothing is read while both switches are off, and what was shown is cleared once.
@@ -324,6 +414,9 @@ export async function progressStep(busy, keep, deps = {}) {
   if (on.list || on.notch) return progressTick(busy, keep, deps);
   const d = { shared, setShared, ...deps };
   for (const key of [KEY_PROGRESS, KEY_PROGRESS_SEEN]) if (Object.keys(d.shared(key) ?? {}).length) d.setShared(key, {});
+  // The timed waits stay (slow to learn); only the tick time goes, so a wait open when the switches went off is not timed.
+  const w = d.shared(KEY_PROGRESS_WAITS);
+  if (w?.at != null) d.setShared(KEY_PROGRESS_WAITS, { ...w, at: null });
   cache.clear();
   maxFill.clear();
 }

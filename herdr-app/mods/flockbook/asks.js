@@ -573,7 +573,7 @@ async function tickOnce() {
   // The plus build's workflow switches (Settings → Workflow).
   const opts = { pipeline: setting("pipeline_asks") === "on", worth: setting("worth_considering") === "on" };
   const handoffs = setting("handoff_marks") === "on";
-  const busy = [], blocked = [];   // for the progress bars: working tabs with their folder, and the tabs waiting on the owner
+  const busy = [], blocked = [];   // for the progress bars: the tabs not blocked, with their folder, and the tabs waiting on the owner
   for (const a of agents()) {
     if (!a.address) continue;
     const remote = a.address.includes("/");
@@ -593,7 +593,8 @@ async function tickOnce() {
       if (handoffs && r.code === 0 && a.status !== "working" && !ask && handoffGiven(r.stdout)) handoff[a.address] = true;
       const n = r.code === 0 ? nowDoing(r.stdout) : null;
       if (n) now[a.address] = n;
-      if (a.status === "working") busy.push({ address: a.address, dir: r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null });
+      // Every tab that is not blocked: a finished turn gets a bar for a live CI / merge wait, and its wait's end is timed.
+      busy.push({ address: a.address, dir: r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null, working: a.status === "working", a });
       // The PR its 🔀 is about: from the hand-off, else a "#N is merged" line; kept while the 🔀 stays (review-pipeline
       // asks on: the 🔀 is that setup's tab-title mark).
       if (!opts.pipeline || !hasMergeMark(a)) continue;
