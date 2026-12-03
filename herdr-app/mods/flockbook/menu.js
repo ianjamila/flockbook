@@ -9,6 +9,8 @@ import { setting } from "./config.js";
 import { moveTargets, suggestOf, suggestTip } from "./automove.js";
 import { SUMMARY_W, SUMMARY_H } from "./summary.js";
 import { aboutSupported } from "./ai.js";
+import { handoffOf } from "./asks.js";
+import { handoffItems } from "./menu-handoff.js";
 
 const ROW_H = 28, PAD = 6, WIDTH = 220;
 
@@ -45,6 +47,8 @@ export function act(item) {
     case "move-to": return run(`flockbook.move-to:${a.address}:${a.space}`);
     // "Keep it in <here>" for a wrong-workspace suggestion (automove.js keepHere, via the bar as move-to is).
     case "keep-here": return run(`flockbook.keep-here:${a.address}:${a.name}`);
+    // A hand-off tab's Copy prompt / Copy full prompt / Clear & re-enter (menu-handoff.js), through the bar as move-to is.
+    case "handoff": return run(`flockbook.${a.cmd}:${a.address}`);
     case "copy": return null;   // handled in the view: the clipboard needs cx
   }
   return null;
@@ -89,11 +93,16 @@ export function tabItems(tab, { agent = null, spaceId = null, list = [] } = {}) 
   const shown = tab.active && !spaceId;   // the bar's shown tab: the screen and split items apply
   const topic = sessionTopic(agent);
   const short = (s) => ([...s].length > 26 ? `${[...s].slice(0, 25).join("")}…` : s);
+  const sg = Boolean(suggestOf(agent?.address));
+  // A tab whose last reply gave a hand-off: its prompt rows next (owner 12-03), with a line between them and the suggestion.
+  const handoff = handoffItems(agent?.address, Boolean(agent && handoffOf(agent.address))).map((x, j) => ({ ...x, sep: sg && j === 0 }));
+  const above = sg || handoff.length > 0;
   return [
     // A wrong-workspace suggestion first (s10).
     ...suggestItems(agent),
-    spaceId && !tab.active ? { label: "Open", act: "open-tab", args: { space: spaceId, tab: tab.id }, sep: Boolean(suggestOf(agent?.address)) } : null,
-    { label: "Rename…", cmd: "tab.rename", args: { id: tab.id }, sep: Boolean(suggestOf(agent?.address)) && !(spaceId && !tab.active) },
+    ...handoff,
+    spaceId && !tab.active ? { label: "Open", act: "open-tab", args: { space: spaceId, tab: tab.id }, sep: above } : null,
+    { label: "Rename…", cmd: "tab.rename", args: { id: tab.id }, sep: above && !(spaceId && !tab.active) },
     // Keep the session's current topic as the name, or hand naming back to the session.
     topic && autoNamed(tab, agent) ? { label: `Keep name “${short(topic)}”`, cmd: "tab.rename", args: { id: tab.id, name: topic } } : null,
     topic && !autoNamed(tab, agent) && tab.name !== topic ? { label: "Name from session again", cmd: "tab.rename", args: { id: tab.id, name: "" } } : null,

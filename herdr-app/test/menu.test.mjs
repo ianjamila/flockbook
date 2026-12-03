@@ -49,3 +49,80 @@ test("a split tab shows its panes; one pane with an agent shows the chat", () =>
   act({ act: "panes" });
   assert.equal(fake.shared["flockbook.screen"], "tab");
 });
+
+// Owner 12-03: a hand-off tab's menu offers Copy prompt / Copy full prompt / Clear & re-enter. Fails if the rows are missing
+// on a hand-off tab, show on any other tab, or offer a second Clear & re-enter while a run is on in that tab.
+test("a hand-off tab's menu leads with Copy prompt, Copy full prompt and Clear & re-enter", async () => {
+  const { reenterRuns, reentering } = await import("../mods/flockbook/state.js");
+  reenterRuns.clear(); reentering.clear();
+  const list = fake.spaces[0].tabs;
+  const labels = () => tabItems(list[0], { agent: fake.agents[0], list }).filter(Boolean).map((i) => i.label);
+  assert.ok(!labels().includes("Copy prompt"), "no hand-off: no rows");
+  fake.shared["flockbook.handoff"] = { t1: true };
+  assert.deepEqual(labels().slice(0, 4), ["Copy prompt", "Copy full prompt", "Clear & re-enter", "Rename…"]);
+  assert.equal(tabItems(list[0], { agent: fake.agents[0], list }).find((i) => i?.label === "Rename…").sep, true, "a line under the rows");
+  reenterRuns.set("t1", { id: 1, state: "running", prompt: "Go." });
+  assert.ok(labels().includes("Copy prompt") && !labels().includes("Clear & re-enter"), "a run is on: no second one");
+  reenterRuns.clear();
+});
+
+// The popup closes at the click, so a row runs a mod command and the top bar (which has a task cx) does the work. Fails if
+// the click does the read in the closing popup (nothing reaches the clipboard) or the bar drops the command.
+test("Copy prompt / Copy full prompt rows copy through the top bar's command", async () => {
+  const { command } = await import("../mods/flockbook/top.js");
+  const { io } = await import("../mods/flockbook/menu-handoff.js");
+  fake.shared["flockbook.handoff"] = { t1: true };
+  const list = fake.spaces[0].tabs;
+  const items = tabItems(list[0], { agent: fake.agents[0], list }).filter(Boolean);
+  fake.props = { view: "menu", items, overlay: "o1" };
+  const m = new MenuView(fakeCx()).render(fakeCx());
+  byId(m, `menu-${items.findIndex((x) => x?.label === "Copy prompt")}`)._h.on_click({}, fakeCx());
+  assert.deepEqual(log.closed, ["o1"]);
+  assert.equal(log.run.at(-1)[0], "flockbook.handoff-copy:t1");
+  const was = { ...io };
+  try {
+    io.reader = async () => ({ prompt: "Continue.", file: "/h/handoffs/x.md", seen: { agent: "claude", path: "/l" }, problem: null });
+    io.fullReader = async (_a, f) => (f === "/h/handoffs/x.md" ? { text: "FULL" } : { text: null, problem: "no" });
+    let copied = null;
+    const cx = Object.assign(fakeCx(), { write_to_clipboard: (s) => { copied = s; } });
+    command("handoff-copy:t1", cx); await Promise.all(cx.tasks);
+    assert.equal(copied, "Continue.");
+    command("handoff-full:t1", cx); await Promise.all(cx.tasks);
+    assert.equal(copied, "FULL");
+    io.reader = async () => ({ prompt: null, file: null, seen: {}, problem: null });
+    copied = null;
+    command("handoff-copy:t1", cx); await Promise.all(cx.tasks);
+    assert.equal(copied, null);
+    assert.match(log.notify.at(-1).title, /No re-entry prompt/);
+  } finally { Object.assign(io, was); }
+});
+
+// Clear & re-enter from the menu types only where the Overview's button would: fails if it calls the helper's reenter for
+// an older helper or a non-Claude tab, or types twice for two clicks.
+test("Clear & re-enter row: refused with a note when not allowed; one run with (address, prompt, seen) when allowed", async () => {
+  const { command } = await import("../mods/flockbook/top.js");
+  const { io } = await import("../mods/flockbook/menu-handoff.js");
+  const { reenterRuns, reentering } = await import("../mods/flockbook/state.js");
+  reenterRuns.clear(); reentering.clear();
+  const was = { ...io };
+  const seen = { agent: "claude", path: "/logs/t1.jsonl" };
+  const calls = [];
+  try {
+    io.reader = async () => ({ prompt: "Continue.", file: null, seen, problem: null });
+    io.reenterer = async (a, text, s) => { calls.push([a, text, s]); return { lines: [{ type: "done", result: "sent", message: "m", keys: "yes" }], error: null }; };
+    const cx = Object.assign(fakeCx(), { write_to_clipboard: () => {} });
+    io.has = async () => false;
+    command("handoff-reenter:t1", cx); await Promise.all(cx.tasks);
+    assert.deepEqual(calls, []);
+    assert.match(log.notify.at(-1).title, /helper here can't re-enter/);
+    io.has = async () => true;
+    io.reader = async () => ({ prompt: "Continue.", file: null, seen: { agent: "codex", path: "/l" }, problem: null });
+    command("handoff-reenter:t1", cx); await Promise.all(cx.tasks);
+    assert.deepEqual(calls, []);
+    assert.match(log.notify.at(-1).title, /isn't a Claude tab/);
+    io.reader = async () => ({ prompt: "Continue.", file: null, seen, problem: null });
+    command("handoff-reenter:t1", cx); command("handoff-reenter:t1", cx); await Promise.all(cx.tasks);
+    assert.deepEqual(calls, [["t1", "Continue.", seen]]);
+    assert.match(log.notify.at(-1).title, /Re-entered/);
+  } finally { Object.assign(io, was); reenterRuns.clear(); reentering.clear(); }
+});

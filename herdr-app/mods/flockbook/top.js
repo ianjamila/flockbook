@@ -5,6 +5,7 @@ import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, layout, window, settings, openOverlay, run, setAgentOrder, nextCommand, shared, setShared, props } from "herdr";
 import { openMenu, tabItems, openMoveMenu } from "./menu.js";
+import { handoffCommand } from "./menu-handoff.js";
 import { spaceAgents, spaceTabs, activeTab, currentAgent, currentTerminal, tabLabel, plainLabel, sessionTitle, subStatus, withAsk, keepOrRename, screenFor, showTab, closeTab, openTerminal, showNeeds, icon, tabAgents, shownScreen,
   SPIN_MS, FADE, sidebarShown, toggleSidebar, loadSidebar, showScreen, showOverview, showSettings, showSessions, watchEdge, noteWindowHeight, applyTermRect, termShown, agentName, tabStatus, tablistShown, toggleTablist, watchGrace, keepTerminal, readTermPlace, KEY_TERM, noteWidth, KEY_WORK_W } from "./state.js";
 import { loadConfig, pollUpdate, updateDot, stepTextSize } from "./config.js";
@@ -57,8 +58,8 @@ export { dropPlace };
 
 const KEY_CMD = "flockbook.command";   // the last key command and when, so two copies don't both act
 
-// Keys bound to "flockbook.<command>" in keys.json.
-export function command(c) {
+// Keys bound to "flockbook.<command>" in keys.json. `cx`: the command loop's task cx, for work that needs one.
+export function command(c, cx = null) {
   const tabs = spaceTabs(), tab = activeTab(), i = tabs.findIndex((x) => x.id === tab?.id);
   if (c === "terminal") return openTerminal(currentTerminal());
   // "term-rect:x,y,w,h[|terminal]": the terminal window to that box, as a drag on its edges leaves it (a test hook,
@@ -77,6 +78,8 @@ export function command(c) {
   // "Keep it in <here>" for a wrong-workspace suggestion: "keep-here:<terminal>:<workspace name>" (menu.js).
   // "Rewrite About line" (hover link, tab menu): queued for the one-copy About tick (ai.js), which the timer below runs soon.
   if (typeof c === "string" && c.startsWith("about-redo:")) return requestRewrite(c.slice("about-redo:".length));
+  // A hand-off tab's menu rows (menu-handoff.js): "handoff-copy|handoff-full|handoff-reenter:<terminal>".
+  if (handoffCommand(c, cx)) return;
   if (typeof c === "string" && c.startsWith("keep-here:")) { const [, address, ...name] = c.split(":"); return keepHere(address, name.join(":")); }
   // ⌘⇧M: the tab menu's "Move to …" rows for the shown tab.
   if (c === "move-menu") return openMoveMenu(tab, tab ? tabAgents(tab.id)[0] ?? null : null);
@@ -109,7 +112,7 @@ export function startTop(cx, owner) {
       const last = shared(KEY_CMD), at = Date.now();
       if (last && last.c === c && at - last.at < 150) continue;
       setShared(KEY_CMD, { c, at });
-      command(c); cx.notify();
+      command(c, cx); cx.notify();
     }
   });
   cx?.spawn?.(async (cx) => { await loadSidebar(); cx.notify(); });
