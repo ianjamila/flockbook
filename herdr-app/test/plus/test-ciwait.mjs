@@ -153,4 +153,43 @@ bg = { shells: 1, agents: 0, review: true };
 agent.title = "🔍✅ Claude-pipeline PR #299 follow-ups";
 eq("title 🔍 + footer review wait: one 🔍", [state.subStatus(tab)?.glyphs, state.subStatus(tab)?.hint], ["🔍✅", "🔍 waiting on a review · ✅ results waiting"]);
 bg = null;
+
+// Owner 12-03 (screenshot "Eaglewatch master sheet redesign · 83m so far", PR #2912 in the merge queue): Herdr says
+// "working" for a turn that ended with a shell still running ("✻ Worked for 20m 36s · done 10:43 AM · 1 shell still
+// running"), so the reply was never read; the Now line was only the reply's heading "Where things stand". The tick reads
+// such a tab's reply as a finished turn's: its merge / CI / review wait is the tab's wait. Real screen, trimmed.
+{
+  const shot = (status) => [
+    "⏺ Both fixes are committed. Checking where #2912 is in the queue.",
+    "",
+    "  Read 1 file, listed 1 directory",
+    "",
+    "⏺ Where things stand:",
+    "",
+    "  - #2912 is back in the merge queue at position 2, with 16 checks passed, 6 still running and 0 failed. A",
+    "    completed queue run took about 2.5 hours last time. I'll be notified when it finishes.",
+    "  - Redesign: rebased onto today's main and quick check green (type check, lint, unit tests).",
+    "",
+    "  Once #2912 merges, I'll remove its worktree and the two helper scripts.",
+    "",
+    status,
+    "",
+    foot(" · 1 shell · ↓ to manage"),
+  ].join("\n");
+  const ENDED = "✻ Worked for 20m 36s · done 10:43 AM · 1 shell still running";
+  const RUNNING = "✶ Onioning… (2m 24s · ↓ 13.8k tokens)";
+  const tst = fakeShared();
+  const screens = { t1: shot(ENDED), t2: shot(RUNNING), t3: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "Waiting for CI on #2912: 6 checks still running.") };
+  const list = ["t1", "t2", "t3"].map((address) => ({ address, status: "working", title: "Eaglewatch master sheet redesign", app: "claude-code", tab: `tab-${address}`, space: "sp" }));
+  const m = await loadMod("asks.js", {
+    herdr: { ...tst, agents: () => list, panes: () => [], home: () => "/Users/you", appHome: () => "/x", readTextFile: async () => null, writeTextFile: async () => null,
+      exec: async () => ({ code: 1, stdout: "", stderr: "" }), hc: async (args) => (args[0] === "read" && screens[args[1]] ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }) },
+    "./config.js": { setting: () => "on" },
+  });
+  await m.asksTick();
+  eq("working tab whose turn ended, reply in the merge queue → merge (not the heading's null)", m.nowWait("t1"), "merge");
+  eq("…a turn still running (spinner) is not read as ended", m.nowWait("t2"), null);
+  eq("…an ended turn waiting on CI → ci", m.nowWait("t3"), "ci");
+  eq("…the Now line stays the reply's heading", tst.data["flockbook.now"]?.t1?.now, "Where things stand");
+}
 process.exit(bad ? 1 : 0);
