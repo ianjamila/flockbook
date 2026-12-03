@@ -370,7 +370,7 @@ private struct GlanceView: View {
                     HStack {
                         Text(title).font(.system(size: 12)).foregroundStyle(.white).lineLimit(1)
                         Spacer(minLength: 8)
-                        Text(p.right).font(.system(size: 11, weight: .semibold)).foregroundStyle(p.toneColor).lineLimit(1)
+                        RightLabel(progress: p)
                     }
                     ProgressTrack(progress: p)
                     Text(p.info).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
@@ -485,6 +485,27 @@ private struct ProgressTrack: View {
         .frame(height: 3)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(progress.right)
+    }
+}
+
+/// A bar row's right label. With columns (a working bar), fixed widths so every row's percentage, dot and time line up
+/// (owner 12-03, as the tab list's 36 / 14 / 78 px at 12 pt, scaled to 11 pt); otherwise the one text.
+private struct RightLabel: View {
+    let progress: NotchProgress
+
+    var body: some View {
+        let font = Font.system(size: 11, weight: .semibold)
+        if let c = progress.cols {
+            HStack(spacing: 0) {
+                Text(c.pct ?? "").frame(width: 33, alignment: .trailing)
+                Text(c.pct != nil && c.time != nil ? "·" : "").frame(width: 13, alignment: .center)
+                Text(c.time ?? "").frame(width: 72, alignment: .leading)
+            }
+            .font(font).foregroundStyle(progress.toneColor).lineLimit(1)
+            .accessibilityElement(children: .ignore).accessibilityLabel(progress.right)
+        } else {
+            Text(progress.right).font(font).foregroundStyle(progress.toneColor).lineLimit(1)
+        }
     }
 }
 

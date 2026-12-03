@@ -116,7 +116,7 @@ function offState(mem, settings, now) {
   return { v: 1, at: int(now), generation: mem.generation, settings, counts: { working: 0, needs: 0, ready: 0 }, notes: [], glance: null, results: {}, noteTerminals: [], problem: null };
 }
 
-// A glance row's bar (progress.js barLook, the tab list's look; field `{tone, fill, right, info}`): present only when gather
+// A glance row's bar (progress.js barLook, the tab list's look; field `{tone, fill, right, cols?, info}`): present only when gather
 // found one, so a row with the switch off, or a working tab no tick has filled yet, is today's JSON.
 const withBar = (r) => (r.progress ? { progress: r.progress } : {});
 
@@ -392,8 +392,9 @@ function gatherBody(st, deps, now, all, need, fin) {
   const on = deps.progressOn?.().notch === true;
   const bar = (a, status) => {
     if (!on) return {};
-    const { tone, fill, right, info } = barLook({ on, status, entry: deps.progressOf(a.address), need: status === "blocked" ? deps.needReason(a) : null, step: deps.nowOf(a.address)?.now ?? null }) ?? {};
-    return tone ? { progress: { tone, fill, right, info } } : {};
+    const { tone, fill, right, cols, info } = barLook({ on, status, entry: deps.progressOf(a.address), need: status === "blocked" ? deps.needReason(a) : null, step: deps.nowOf(a.address)?.now ?? null }) ?? {};
+    // `cols` (a working bar's percentage / time, owner 12-03): the notch lines them up as the tab list does.
+    return tone ? { progress: { tone, fill, right, ...(cols ? { cols } : {}), info } } : {};
   };
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
   const base = (a) => ({ address: a.address, title: sessionTitle(a) ?? "", where: a.space_name ?? "" });
