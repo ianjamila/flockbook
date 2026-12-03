@@ -449,6 +449,22 @@ test("a live wait wins over the review record; a finished tab's CI wait gets a b
   assert.equal(v.execs.length, 0, "no stat for tabs that are not working");
 });
 
+// Catches: a finished turn whose own shell still runs (not a CI / merge watch: a test re-run, a measurement) left with no
+// entry, so Herdr's "working" row fell back to the bare spinner with no bar (owner 12-03, #2957 and #2338 tabs); a
+// leftover shell (behind a hand-off or an ask: state.js `live` false) or an idle tab getting a bar.
+test("a finished turn with a live background shell glides; leftovers and idle tabs get no bar", async () => {
+  const w = waitWorld();
+  const shell = (live) => ({ glyph: "⚙", group: "background", word: "1 shell running", live });
+  await w.tick([{ address: "t1", dir: DIR, working: true }], [], T0);
+  w.ov.t1 = [shell(true)]; w.ov.t2 = [shell(false)];
+  await w.tick([{ address: "t1", dir: DIR, working: false }, { address: "t2", dir: DIR, working: false }, { address: "t3", dir: DIR, working: false }], [], T0 + 7 * MIN);
+  const e = w.store[KEY_PROGRESS].t1;
+  assert.deepEqual([e.kind, e.fill, e.spentMin], ["none", null, 7], "gliding, minutes since the turn began");
+  assert.equal(barLook({ on: true, status: "working", entry: e, need: null, step: null, sub: "⚙ 1 shell running" }).right, "7m so far");
+  assert.equal(w.store[KEY_PROGRESS].t2, undefined, "a leftover shell is no work");
+  assert.equal(w.store[KEY_PROGRESS].t3, undefined, "an idle tab has no bar");
+});
+
 // Catches: an idle tab's minutes counted into "so far" when it starts working again.
 test("minutes so far start when the tab starts working", async () => {
   const w = waitWorld();

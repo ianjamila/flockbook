@@ -508,7 +508,13 @@ export async function progressTick(busy, keep = [], deps = {}) {
     if (stageSymbols(list).build) s.build = true; else delete s.build;
     // A live CI / merge wait is what the tab does now: it wins over the review or plan record.
     if (kind) { out[b.address] = waitProgress({ kind, since: s.wait.since, seen: usual[s.wait.key], now: d.now }); continue; }
-    if (!working) continue;
+    // A finished turn whose own shell or agent still runs (state.js overlays: the ⚙ entry, `live`; not a leftover behind a
+    // hand-off or an ask) is still work: it glides with minutes since the turn began, as a working tab with no record does
+    // (owner 12-03: the #2957 / #2338 tabs, a test re-run and a measurement, showed the bare spinner and no bar).
+    if (!working) {
+      if (list.some((o) => o?.group === "background" && o.live)) out[b.address] = none(spentOf(d.now, s.since));
+      continue;
+    }
     if (!entry && st.stage) { entry = stageProgress({ run: st.stage, list, since: s.since, now: d.now }); chosen = { key: `stage\t${st.stage.start}` }; }
     if (entry && chosen && entry.fill != null) {
       const k = `${b.address}\t${chosen.key}`;
