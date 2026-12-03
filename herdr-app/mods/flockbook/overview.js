@@ -40,7 +40,7 @@ export function ago(ms, now = Date.now()) {
 // A card's time, said with what it times: "working 13m", "waiting 5m", "done 2h ago", "idle 1d";
 // "" when unknown.
 export function since(tab, now = Date.now()) {
-  const st = tab.status;
+  const st = tabNow(tab);
   const d = ago(st === "working" ? tab.working_since ?? tab.changed_at : tab.changed_at, now);
   if (!d) return "";
   if (st === "working") return d === "now" ? "just started" : `working ${d}`;
@@ -308,7 +308,7 @@ export class OverviewView {
       .bg(t.raised).border(1).border_color(t.border).hover((s) => s.bg(t.hover))
       .on_click(() => openTab(space.id, tab))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openMenu(tabItems(tab, { agent: a ?? null, spaceId: space.id, list: (space.tabs ?? []).filter((x) => !x.settled) })); })
-      .child(h_flex().size(20).flex_none().items_center().justify_center().child(statusMark(tab.status, t)))
+      .child(h_flex().size(20).flex_none().items_center().justify_center().child(statusMark(tabNow(tab), t)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(14).font_semibold().text_color(t.foreground).child(ss ? plainLabel(tab) : tabLabel(tab)))
@@ -333,7 +333,7 @@ export class OverviewView {
         .when(Boolean(about), (el) => el.child(div().id(`ov-about-${tab.id}`).w_full().truncate().text_size(12).text_color(t.foreground)
           .child(`About: ${about}`)))
         .when(Boolean(nw), (el) => el.child(div().id(`ov-now-${tab.id}`).w_full().truncate().text_size(12).text_color(t.foreground).opacity(0.85)
-          .child(`${tab.status === "working" || nw.helpers.length ? "Now" : "Last"}: ${nw.now}`)))
+          .child(`${tabNow(tab) === "working" || nw.helpers.length ? "Now" : "Last"}: ${nw.now}`)))
         // A Clear & re-enter run's result, while its record shows (the Finished screen shows the same).
         .when(Boolean(runNote), (el) => el.child(div().id(`ov-run-${tab.id}`).w_full().truncate().text_size(12).text_color(runNote.bad ? t.blocked : t.foreground)
           .tooltip(runNote.note).child(runNote.note))));

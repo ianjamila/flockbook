@@ -9,7 +9,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, HoverCard } from "gpui-base";
 import { run } from "herdr";
-import { tabLabel, tabAgents, needReason } from "./state.js";
+import { tabLabel, tabAgents, needReason, tabNow } from "./state.js";
 import { nowOf, askOf, askLine, elicitOf } from "./asks.js";
 import { aboutEntry, isStale, rewriting, accountName, accountFor, agoText, coolOf, coolCovers, pauseWords, aboutSupported } from "./ai.js";
 import { act } from "./menu.js";
@@ -80,7 +80,7 @@ export function hoverBody(tab, t, { title = null, extra = [], always = false, on
   const section = (k, head, body, color = t.muted) => v_flex().id(id(`s-${k}`)).gap(3)
     .child(div().text_size(11.5).font_semibold().text_color(color).child(head))
     .children((Array.isArray(body) ? body : [body]).map((x, i) => text(`${k}-${i}`, Array.isArray(body) ? `• ${x}` : x)));
-  const label = tab.status === "working" || nw?.helpers.length ? "Now" : "Last";
+  const label = tabNow(tab) === "working" || nw?.helpers.length ? "Now" : "Last";
   const stale = isStale(e, a ? sessionTopic(a) ?? a.title ?? "" : "");
   const fresh = e?.text ? `${e.wroteAt ? `Written ${agoText(e.wroteAt, now)}` : "Written earlier"}${e.account ? ` · ${accountName(e.account)}` : ""}${stale ? " · may be out of date" : ""}` : null;
   const stop = (_e, cx) => cx.stop_propagation();

@@ -419,7 +419,8 @@ export function turnEnded(screen) {
   }
   for (let i = box - 2; i >= 0 && i >= box - 30; i--) {
     const l = lines[i];
-    if (/^⏺/.test(l)) return false;
+    // A prompt sent after the turn ended ("❯ go on"): the next turn starts before its spinner is drawn (PR #23 re-review).
+    if (/^⏺/.test(l) || /^[❯>] \S/.test(l)) return false;
     if (/^[✻✳✶✢✽·*]\s+\S/.test(l)) return /^[✻*]\s+\S+\s+for\s+\d+[hms]\b/.test(l) && !l.includes("…");
   }
   return false;

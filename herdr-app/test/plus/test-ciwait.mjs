@@ -217,6 +217,8 @@ bg = null;
     "╭" + "─".repeat(40) + "╮", "│ ✻ Bug report drafted: Model reset a shared stack │", "│ │ - What happened: Claude ran a reset by hand  │", "│ 1 to review · 2 to send · 0 to dismiss │", "╰" + "─".repeat(40) + "╯", "", "",
     foot(" · 8 shells · 1 feedback draft · ↓ to manage")].join("\n");
   eq("…a note and a panel between the finished line and the box: still ended", [m.turnEnded(lic), m.turnEnded(lic.replace("✻ Worked for 1h 39m 24s · done 12:03 PM · 8 shells still running", "✶ Onioning… (2m 24s · ↓ 13.8k tokens)"))], [true, false]);
+  // PR #23 re-review: a prompt sent after the turn ended starts the next turn before its spinner is drawn.
+  eq("…a prompt sent after the finished line: not ended", m.turnEnded(lic.replace("Context past 200K", "❯ go on with PR 5\nContext past 200K")), false);
   eq("…the Now line stays the reply's heading", tst.data["flockbook.now"]?.t1?.now, "Where things stand");
 }
 process.exit(bad ? 1 : 0);

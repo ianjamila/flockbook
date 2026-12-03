@@ -18,7 +18,7 @@ import { h_flex } from "gpui-base";
 import * as sidecar from "./sidecar.js";
 import { setting, setSetting } from "./config.js";
 import { snapShared, withSnapshot } from "./parked.js";
-import { subStatus, tabAgents, workKind } from "./state.js";
+import { subStatus, tabAgents, workKind, tabNow } from "./state.js";
 import { askOf } from "./asks.js";
 import { allTabs } from "./overview.js";
 import { claudeMachine, localWindows } from "./where.js";
@@ -52,7 +52,7 @@ export function classify(items, now, { windows = false, wsl = null, seen = {}, s
   const out = { ...EMPTY, seen: {} };
   for (const { space, tab } of items) {
     if (!isLocal(space, { windows, wsl })) continue;
-    if (tab.status !== "working" && waits(tab)) {
+    if (tabNow(tab) !== "working" && waits(tab)) {
       const first = seen[tab.id] ?? now;
       out.seen[tab.id] = first;
       const since = Number.isFinite(tab.changed_at) && tab.changed_at > 0 ? tab.changed_at : first;

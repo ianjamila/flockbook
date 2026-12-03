@@ -268,6 +268,9 @@ eq("hand-off + agent and shells still running → Done, Hand-off given", O.group
 AGENTS.h.status = "working";
 ENDED.h = true;
 BG.h = { shells: 8, agents: 1 };
+// PR #23 re-review: the card's time read "working 1h39m" there (raw status); it times the finished turn.
+const since = new Function("tabNow", cut(ov, "export function ago", "// Every tab that is not put away").replaceAll("export ", "") + "; return since;")(S.tabNow);
+eq("…its card time is the finished turn's, not \"working\"", since(tab("h", "working", { changed_at: 1000, working_since: 1000 }), 1000 + 99 * 60000), "done 1h ago");
 eq("Herdr working, turn ended, hand-off → Done, Hand-off given, no spinner", [O.statusOf(tab("h", "working")), O.groups([tab("h", "working")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), S.workKind(tab("h", "working"))], ["done", [["Done", ["Hand-off given"]]], null]);
 delete HO.h;
 eq("Herdr working, turn ended, no hand-off, shells + agent → working, background", [O.statusOf(tab("h", "working")), S.workKind(tab("h", "working"))], ["working", "other"]);
