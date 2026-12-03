@@ -775,6 +775,17 @@ test("tab list: a working row shows its bar and no spinner; switch off keeps the
   assert.ok(spinners(byId(el, "vtab-tb-t2")), "spinner kept with the switch off");
 });
 
+// Owner 12-03 (the widget's look): a hairline between the tab list's rows while the bars are on; off = today's rows.
+test("tab list: rows have a separator line between them with the bars on, none with them off", () => {
+  fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "working" }, { id: "tb-t3", index: 2, status: "idle" }] })];
+  let el = new TabsView(fakeCx()).render(fakeCx());
+  assert.equal(byId(el, "vsep-tb-t2"), null, "no line above the first row");
+  assert.ok(byId(el, "vsep-tb-t3"), "a line between the rows");
+  fake.shared["flockbook.config"] = { file: { progress_bars: "off" } };
+  el = new TabsView(fakeCx()).render(fakeCx());
+  assert.equal(byId(el, "vsep-tb-t3"), null, "no line with the switch off");
+});
+
 // Catches (#19 review): a finished turn that ends in an ask (here a merge) showing the green Finished bar on the tab list
 // while the notch shows amber: needs-you is one amber bar at the last fill in both.
 test("tab list: a done tab that waits on you via an ask is amber at its last fill, not the green Finished bar", () => {

@@ -185,7 +185,9 @@ function list(t, view) {
   const stop = (_e, cx) => cx.stop_propagation();
   const bars = progressOn().list;
 
-  const row = (tab, space = null) => {
+  // `sep`: a hairline above the row (not the first of its list or workspace), while the bars are on (owner 12-03, the
+  // task-progress-widget's look); off = today's rows.
+  const row = (tab, space = null, sep = false) => {
     const on = !space && tab.active;
     // Needs you / Finished: the listed agent of the tab; a click shows it in the screen's middle (state.js requestPick).
     const pickAt = listed ? tabAgents(tab.id).find((x) => listed.has(x.address))?.address ?? null : null;
@@ -230,6 +232,7 @@ function list(t, view) {
         if (shown) return;
         openMenu(tabItems(tab, { agent: a, ...(space ? { spaceId: space.id } : {}), list: own }));
       })
+      .when(bars && sep, (el) => el.child(div().id(`vsep-${tab.id}`).absolute().left(4).right(4).top(-1.5).h(1).bg(t.border)))
       .when(Boolean(line), (el) => el.child(div().id("vdrop-line").absolute().left(4).right(4).h(3).rounded(2).bg(t.accent)
         .when(line.after, (l) => l.bottom(-2)).when(!line.after, (l) => l.top(-2))));
     // Today's children; with a bar they form the row's first line, the bar and its info line follow.
@@ -290,7 +293,7 @@ function list(t, view) {
     .child(tabs.length
       ? v_flex().id("tabs-scroll").when(Boolean(view.scroll), (el) => el.track_scroll(view.scroll)).flex_1().min_h(0).px(6).pb(8).gap(2).overflow_y_scroll()
         .when(Boolean(dragging), (el) => el.cursor_grabbing())
-        .children(all ? rows.map((r, i) => (r.kind === "space" ? spaceHead(r, i) : row(r.tab, r.space))) : tabs.map((x) => row(x)))
+        .children(all ? rows.map((r, i) => (r.kind === "space" ? spaceHead(r, i) : row(r.tab, r.space, i > 0 && rows[i - 1].kind !== "space"))) : tabs.map((x, i) => row(x, null, i > 0)))
       : div().px(14).py(6).text_size(12.5).text_color(t.muted).child(keep ? kindEmptyText(mode) : all ? "No tabs open" : "No tabs in this space"));
 }
 
