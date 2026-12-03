@@ -30,7 +30,9 @@ eq("in the merge queue with its checks running: merge, not CI", backgroundWork(i
 eq("waiting on CI, then it joins the merge queue: CI", backgroundWork(`⏺ Waiting on CI, then it joins the merge queue.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
 eq("CI first, then through the merge queue: CI", backgroundWork(`⏺ Waiting for CI on #3; then it goes through the merge queue.\n\n${foot(" · 1 shell")}`)?.ci, true);
 eq("dropped from the merge queue, its checks running again: CI", backgroundWork(`⏺ #3 was dropped from the merge queue; its checks are still running on the new head.\n\n${foot(" · 1 shell")}`)?.ci, true);
-eq("going through the merge queue, checks pending: merge", backgroundWork(`⏺ #3 is going through the merge queue; 4 checks pending.\n\n${foot(" · 1 shell")}`)?.merge, true);
+eq("sent to GitHub's merge queue, which re-tests it: merge", backgroundWork(`⏺ I've sent #2925 to GitHub's merge queue, which re-tests it on top of the latest main and then merges it.\n\n${foot(" · 1 shell")}`)?.merge, true);
+eq("to be added to the merge queue once CI passes: CI", backgroundWork(`⏺ It'll be added to the merge queue once CI passes; waiting for CI.\n\n${foot(" · 1 shell")}`)?.ci, true);
+eq("going through the merge queue, checks pending: merge",backgroundWork(`⏺ #3 is going through the merge queue; 4 checks pending.\n\n${foot(" · 1 shell")}`)?.merge, true);
 
 // state.js
 const tab = { id: "tb1", status: "done" };

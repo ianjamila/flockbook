@@ -321,17 +321,19 @@ export function overlays(a) {
   }
   // A WORKING tab whose Now line waits on a Codex job or CI, with no ⏳ / 🔍 in its title (the pipeline's own Codex call
   // sets none): that wait, live (s29, owner 11-14: #2049 "Waiting for the round 10 Codex job" sat under ✅).
-  const nw = a?.status === "working" && !out.some((o) => o.glyph === "⏳" || o.glyph === "🔍") ? nowWait(a.address) : null;
-  if (nw === "review") out.unshift({ glyph: "🔍", group: "reviewwait", word: "waiting on a review", tip: "it waits on a Codex review job", wait: true });
-  if (nw === "ci") out.unshift({ glyph: "⏳", group: "ci", word: "waiting on CI", tip: "it waits on CI", wait: true });
   // …or watches its PR in the merge queue (owner 12-03 11:18): "Merging", live (the merge-queue bar), as a finished
-  // turn's merge watch reads; a title 🔀 "merging" becomes that live wait. Not once GitHub says the PR merged / closed.
-  if (nw === "merge") {
+  // turn's merge watch reads, even under a title ⏳ (the pipeline's wait mark while the queue runs: "⏳ Eaglewatch PR
+  // #2925 merge", live 12-03 11:36); a title 🔀 "merging" becomes that live wait. Not once GitHub says it merged / closed.
+  const nwAny = a?.status === "working" ? nowWait(a.address) : null;
+  if (nwAny === "merge") {
     const m = out.find((o) => o.group === "merging");
     const p = prOf(a?.address);
-    if (m) m.wait = true;
-    else if (p?.state !== "MERGED" && p?.state !== "CLOSED") out.unshift({ glyph: "🔀", group: "merging", word: "merging", tip: "it watches its PR go through the merge queue", wait: true });
+    if (m) { m.wait = true; drop("⏳"); }
+    else if (p?.state !== "MERGED" && p?.state !== "CLOSED") { drop("⏳"); out.unshift({ glyph: "🔀", group: "merging", word: "merging", tip: "it watches its PR go through the merge queue", wait: true }); }
   }
+  const nw = nwAny !== "merge" && !out.some((o) => o.glyph === "⏳" || o.glyph === "🔍") ? nwAny : null;
+  if (nw === "review") out.unshift({ glyph: "🔍", group: "reviewwait", word: "waiting on a review", tip: "it waits on a Codex review job", wait: true });
+  if (nw === "ci") out.unshift({ glyph: "⏳", group: "ci", word: "waiting on CI", tip: "it waits on CI", wait: true });
   // Its shells alone, read as that CI / review watch, are that watch: no "⚙ 1 shell running" next to it (s29).
   if (b && (b.agents || !(b.ci || b.review))) out.push({ glyph: "⚙", group: "background", word: bgWords(b), tip: `its turn ended, but ${bgWords(b)} in the background`, agents: b.agents ?? 0, live: (b.agents ?? 0) > 0 || ((b.shells ?? 0) > 0 && !leftoverShells(a, b)) });
   // Finished with a hand-off (asks.js handoffGiven), nothing running behind it: the Overview's "Hand-off given".
