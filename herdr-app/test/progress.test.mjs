@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
-  KEY_PROGRESS, KEY_PROGRESS_SEEN, KEY_PROGRESS_WAITS, STAT_SCRIPT, waitKind, waitProgress, projectOf, stageOf, stageProgress, readOverlays, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses } from "../mods/flockbook/progress.js";
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, KEY_PROGRESS_WAITS, STAT_SCRIPT, waitKind, waitProgress, projectOf, stageOf, stageProgress, typicalRange, stageStep, readOverlays, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses } from "../mods/flockbook/progress.js";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -301,10 +301,13 @@ test("no record shows minutes so far and the step", () => {
 });
 
 // Owner 12-03 picked right label option 2: "62% · 4m left"; no known end: "15m so far"; the info line has no time.
-test("right label: percent and time left, else minutes so far, else percent", () => {
+// Owner 12-03 ("theres really no percentage for this?"): a filled bar with no known end hid its percentage.
+test("right label: percent and time left, else percent and minutes so far, else percent", () => {
   const look = (e) => barLook({ on: true, status: "working", entry: { kind: "x", head: "H", tip: null, ...e }, need: null, step: null }).right;
   assert.equal(look({ fill: 0.62, leftMin: 4, spentMin: 6 }), "62% · 4m left");
-  assert.equal(look({ fill: 0.12, leftMin: null, spentMin: 18 }), "18m so far");
+  assert.equal(look({ fill: 0.13, leftMin: null, spentMin: 40 }), "13% · 40m so far");
+  assert.equal(look({ fill: null, leftMin: null, spentMin: 40 }), "40m so far");
+  assert.equal(look(waitProgress({ kind: "ci", since: 0, seen: [8 * MIN, 10 * MIN, 12 * MIN], now: 50 * MIN })), "95% · 50m so far");
   assert.equal(look({ fill: 0.62, leftMin: null, spentMin: null }), "62%");
   assert.equal(look({ fill: null, leftMin: null, spentMin: null }), "");
 });
@@ -441,19 +444,20 @@ test("stage bar: pipeline repos only, before any record, never backwards", () =>
   assert.equal(stageOf([building, tests]), 2);
   assert.equal(stageOf([fable]), 4);
   assert.equal(stageOf([{ glyph: "📐", group: "agents", word: "planning" }]), null);
-  const e = stageProgress({ stage: 1, since: 0, now: 18 * MIN });
-  assert.deepEqual([e.fill, e.head, e.leftMin, e.spentMin], [0.125, "Stage 1 of 4 · building", null, 18]);
-  assert.equal(barLook({ on: true, status: "working", entry: e, need: null, step: null }).right, "18m so far");
+  const e = stageProgress({ run: { m: 1, span: null }, list: [building], since: 0, now: 18 * MIN });
+  assert.deepEqual([e.fill, e.head, e.word, e.leftMin, e.spentMin], [0.125, "Stage 1 of 4", "building", null, 18]);
+  assert.equal(barLook({ on: true, status: "working", entry: e, need: null, step: null }).right, "13% · 18m so far");
 });
+// Catches (Rev 3): a fix build after tests read "Stage 1 of 4" over the stage-2 fill; it now holds the milestone.
 test("stage bar in the tick", async () => {
   const P = `P\t${DIR}\t${sec(T0)}\t5\n`;
   const w = waitWorld({ stat: P });
   w.ov.t1 = [tests];
   await w.tick([{ address: "t1", dir: DIR }], [], T0);
-  assert.equal(w.store[KEY_PROGRESS].t1.head, "Stage 2 of 4 · tests");
+  assert.equal(barLook({ on: true, status: "working", entry: w.store[KEY_PROGRESS].t1, need: null, step: null }).info, "Stage 2 of 4 · tests");
   w.ov.t1 = [building];
   await w.tick([{ address: "t1", dir: DIR }], [], T0 + 15000);
-  assert.deepEqual([w.store[KEY_PROGRESS].t1.head, w.store[KEY_PROGRESS].t1.fill], ["Stage 1 of 4 · building", 0.375]);
+  assert.deepEqual([w.store[KEY_PROGRESS].t1.head, w.store[KEY_PROGRESS].t1.word, w.store[KEY_PROGRESS].t1.fill], ["Stage 2 of 4", null, 0.375]);
   const v = waitWorld({ stat: "" });
   v.ov.t1 = [tests];
   await v.tick([{ address: "t1", dir: DIR }], [], T0);
@@ -463,6 +467,172 @@ test("stage bar in the tick", async () => {
   r.deps.overlaysOf = () => [tests];
   await r.tick([{ address: "t1", dir: DIR }]);
   assert.equal(r.store[KEY_PROGRESS].t1.kind, "pipeline", "the review record wins");
+});
+
+// ---- Stage estimates (owner 12-03 pick, plan stage-estimates Rev 3): percentage + learned first-build time ----
+// Catches: a countdown from builds that disagree ([10, 10, 30] is a spread, not "about 15 min").
+test("typicalRange: nearest-rank spread, steady only when three agree within 2×", () => {
+  assert.deepEqual(typicalRange([10, 10, 30]), { n: 3, median: 10, lo: 10, hi: 30, steady: false });
+  assert.deepEqual(typicalRange([30, 20, 25]), { n: 3, median: 25, lo: 20, hi: 30, steady: true });
+  assert.equal(typicalRange([3, 3, 4, 4, 5, 5, 5, 6, 30, 40].map((m) => m * MIN)).steady, true);
+});
+
+// Threads one tab's ticks through stageStep as the tick does: each { at, list, working?, recordOrWait?, pipeline?, dir? }.
+// gapOk = the tab's last tick ≤ 2 min before. Returns each tick's { stage, sample, entry }.
+function runStage(steps, seen = []) {
+  let prev = null, lastBuild = false, lastAt = null;
+  return steps.map((t) => {
+    const st = stageStep({ prev, list: t.list, dir: "dir" in t ? t.dir : "/w/p", now: t.at, gapOk: lastAt != null && t.at - lastAt <= 2 * MIN,
+      lastBuild, working: t.working ?? true, recordOrWait: t.recordOrWait ?? false, pipeline: "pipeline" in t ? t.pipeline : true, seen });
+    prev = st.stage; lastBuild = t.list.some((o) => o.word === "building"); lastAt = t.at;
+    return { ...st, entry: st.stage ? stageProgress({ run: st.stage, list: t.list, since: steps[0].at, now: t.at }) : null };
+  });
+}
+const every = (from, to, list) => Array.from({ length: Math.floor((to - from) / 15000) + 1 }, (_, i) => ({ at: from + i * 15000, list }));
+const samples = (r) => r.map((x) => x.sample).filter((x) => x != null);
+const last = (r) => r[r.length - 1];
+
+// Catches: build times learnt from a span whose start Flockbook never saw (first look mid-build, a turn resumed with 🛠 up).
+test("stage run: a clean first build is one sample; first sight mid-build and a resumed turn are not timed", () => {
+  assert.deepEqual(samples(runStage([{ at: 0, list: [] }, ...every(15000, 10 * MIN, [building]), { at: 10 * MIN + 15000, list: [tests] }])), [10 * MIN]);
+  const mid = runStage([...every(0, 10 * MIN, [building]), { at: 10 * MIN + 15000, list: [tests] }]);
+  assert.deepEqual(samples(mid), []);
+  assert.deepEqual([mid[5].entry.leftMin, mid[5].entry.note], [null, "learning build time (0 of 3)"]);
+  const resumed = runStage([{ at: 0, list: [building], working: false }, ...every(15000, 5 * MIN, [building]), { at: 5 * MIN + 15000, list: [tests] }], [20 * MIN, 20 * MIN, 20 * MIN]);
+  assert.deepEqual([samples(resumed), resumed[3].entry.leftMin, resumed[3].entry.note], [[], null, "builds 20–20m"]);
+});
+
+// Catches: a countdown / sample from a build overlapping tests, across a sleep, or from a fix build after tests (Rev 3:
+// only the run's first build is timed; the mixed set is steady, so a fix build counted down would show a wrong time).
+test("stage run: overlap, a gap and a fix build are neither timed nor counted down", () => {
+  const overlap = runStage([{ at: 0, list: [] }, ...every(15000, 3 * MIN, [building]), { at: 3 * MIN + 15000, list: [building, tests] }, ...every(3.5 * MIN, 6 * MIN, [building]), { at: 6 * MIN + 15000, list: [tests] }]);
+  assert.deepEqual(samples(overlap), []);
+  const gap = runStage([{ at: 0, list: [] }, ...every(15000, 3 * MIN, [building]), ...every(20 * MIN, 25 * MIN, [building]), { at: 25 * MIN + 15000, list: [tests] }], [20 * MIN, 20 * MIN, 20 * MIN]);
+  assert.deepEqual([samples(gap), gap[gap.length - 2].entry.leftMin], [[], null]);
+  const mixed = [3, 3, 4, 4, 5, 5, 5, 6, 30, 40].map((m) => m * MIN);
+  const fix = runStage([{ at: 0, list: [] }, ...every(15000, 4 * MIN, [building]), ...every(4 * MIN + 15000, 6 * MIN, [tests]), ...every(6 * MIN + 15000, 9 * MIN, [building]), { at: 9 * MIN + 15000, list: [tests] }], mixed);
+  assert.deepEqual(samples(fix), [4 * MIN], "the first build only");
+  assert.deepEqual([fix[16].entry.leftMin, fix[16].entry.note, fix[16].entry.fill], [1, "usual build 5m", 0.1875], "the first build counts down");
+  const fixing = fix.slice(26, -1).map((x) => [x.entry.head, x.entry.word, x.entry.leftMin, x.entry.note]);
+  assert.ok(fixing.length > 5 && fixing.every((v) => JSON.stringify(v) === JSON.stringify(["Stage 2 of 4", null, null, null])), JSON.stringify(fixing[0]));
+});
+
+// Catches: a countdown that ignores how much builds vary, "1m left" past the usual time, or no word on why there is no time.
+test("stage run: steady builds count down, then say longer; a spread shows the range; few say learning", () => {
+  const steady = runStage([{ at: 0, list: [] }, ...every(15000, 30 * MIN + 15000, [building])], [20 * MIN, 25 * MIN, 30 * MIN]);
+  const at10 = steady[41].entry;   // 10 min into the build
+  assert.deepEqual([at10.fill, at10.leftMin, at10.note, at10.head, at10.word], [0.1, 15, "usual build 25m", "Stage 1 of 4", "building"]);
+  assert.equal(barLook({ on: true, status: "working", entry: at10, need: null, step: null }).right, "10% · 15m left");
+  const over = last(steady).entry;
+  assert.deepEqual([over.fill, over.leftMin, over.note], [0.2375, null, "longer than the usual 25m"]);
+  assert.equal(barLook({ on: true, status: "working", entry: over, need: null, step: null }).right, "24% · 30m so far");
+  const spread = last(runStage([{ at: 0, list: [] }, ...every(15000, 5 * MIN, [building])], [10 * MIN, 10 * MIN, 30 * MIN])).entry;
+  assert.deepEqual([spread.fill, spread.leftMin, spread.note], [0.125, null, "builds 10–30m"]);
+  assert.equal(last(runStage([{ at: 0, list: [] }, { at: 15000, list: [building] }], [12 * MIN])).entry.note, "learning build time (1 of 3)");
+});
+
+// Catches: the stage bar vanishing between agents, "Stage 4" held after the review dot went, a plan review starting a
+// run, and a run that outlives its turn, its record or its folder.
+test("stage run: milestone held between agents; stage 4 only while a review dot shows; when a run starts and ends", () => {
+  const r = runStage([{ at: 0, list: [tests] }, { at: 15000, list: [] }, { at: 30000, list: [fable] }, { at: 45000, list: [] }, { at: 31 * MIN, list: [] }]);
+  assert.deepEqual(r.slice(1, 4).map((x) => [x.entry.head, x.entry.word, x.entry.note]), [["Stage 2 of 4", null, null], ["Stage 4 of 4", "review", null], ["Stage 2 of 4", null, null]]);
+  assert.equal(last(r).stage, null, "30 min with no stage symbol ends the run");
+  assert.equal(runStage([{ at: 0, list: [fable] }])[0].stage, null, "a review dot alone starts no run");
+  assert.equal(runStage([{ at: 0, list: [building] }, { at: 15000, list: [building], recordOrWait: true }])[1].stage, null, "a record or wait ends it");
+  assert.equal(runStage([{ at: 0, list: [building] }, { at: 15000, list: [building], working: false }])[1].stage, null, "the turn's end ends it");
+  const hold = runStage([{ at: 0, list: [tests] }, { at: 15000, list: [tests], dir: null, pipeline: null }, { at: 30000, list: [tests], pipeline: null }, { at: 45000, list: [tests], dir: "/w/q" }]);
+  assert.deepEqual(hold.map((x) => x.stage?.start ?? null), [0, 0, 0, null], "a missed read holds the run; another folder ends it");
+  assert.equal(runStage([{ at: 0, list: [tests] }, { at: 15000, list: [tests], pipeline: false }])[1].stage, null, "no pipeline repo ends it");
+});
+
+// Catches: "🛠 building · Stage 1 of 4 · building" (the head repeating the row's background line); the notch has no such line.
+test("stage head: its word only where the row does not already say it", () => {
+  const e = stageProgress({ run: { m: 1, span: null }, list: [building], since: 0, now: 5 * MIN });
+  assert.equal(barLook({ on: true, status: "working", entry: e, need: null, step: "Editing", sub: "🛠 building" }).info, "🛠 building · Stage 1 of 4 · Editing");
+  assert.equal(barLook({ on: true, status: "working", entry: e, need: null, step: "Editing" }).info, "Stage 1 of 4 · building · Editing");
+});
+
+// The tick: per tab, per project, through blocks and turns. `P` lines mark both worktrees as pipeline repos.
+const WT2 = `${PROJ}/.worktrees/y`;
+const stageWorld = (usual = {}) => {
+  const w = waitWorld({ stat: `P\t${WT}\t${sec(T0)}\t5\nP\t${WT2}\t${sec(T0)}\t5\n` });
+  w.store[KEY_PROGRESS_WAITS] = { at: null, usual };
+  w.walk = async (from, to, busy, keep = []) => { for (let at = from; at <= to; at += 15000) await w.tick(busy, keep, at); };
+  return w;
+};
+const builds = (w) => usualOf(w, "build");
+const T1 = { address: "t1", dir: WT, working: true }, T2 = { address: "t2", dir: WT2, working: true };
+
+// Catches: two worktrees of one project sharing one tab's span or fill; a span timed twice.
+test("first builds in the tick: two worktrees of one project count down on their own and add one sample each", async () => {
+  const w = stageWorld({ [`build\t${PROJ}`]: [20 * MIN, 20 * MIN, 20 * MIN] });
+  await w.tick([T1, T2], [], T0);
+  w.ov.t1 = [building];
+  await w.walk(T0 + 15000, T0 + 2 * MIN - 15000, [T1, T2]);
+  w.ov.t2 = [building];
+  await w.walk(T0 + 2 * MIN, T0 + 5 * MIN, [T1, T2]);
+  const p = w.store[KEY_PROGRESS];
+  assert.deepEqual([p.t1.leftMin, p.t2.leftMin, p.t1.note, p.t2.note], [15, 17, "usual build 20m", "usual build 20m"]);
+  assert.ok(p.t1.fill > p.t2.fill);
+  w.ov.t1 = [tests];
+  await w.walk(T0 + 5 * MIN + 15000, T0 + 5.5 * MIN, [T1, T2]);
+  w.ov.t2 = [tests];
+  await w.walk(T0 + 5.5 * MIN + 15000, T0 + 6 * MIN, [T1, T2]);
+  assert.deepEqual(builds(w), [20 * MIN, 20 * MIN, 20 * MIN, 5 * MIN, 3.75 * MIN]);
+});
+
+// Catches (Rev 3 item 2): a block mid-build losing the run or its fill, or the blocked minutes counted into the build.
+test("first builds in the tick: a block keeps the run and its fill but voids the open build", async () => {
+  const w = stageWorld({ [`build\t${PROJ}`]: [20 * MIN, 20 * MIN, 20 * MIN] });
+  await w.tick([T1], [], T0);
+  w.ov.t1 = [building];
+  await w.walk(T0 + 15000, T0 + 4 * MIN, [T1]);
+  const before = w.store[KEY_PROGRESS].t1;
+  assert.equal(before.leftMin, 16);
+  await w.walk(T0 + 4 * MIN + 15000, T0 + 24 * MIN, [], ["t1"]);
+  assert.deepEqual(w.store[KEY_PROGRESS].t1, before, "blocked: the bar stays as it was");
+  await w.tick([T1], [], T0 + 24 * MIN + 15000);
+  const back = w.store[KEY_PROGRESS].t1;
+  assert.deepEqual([back.head, back.leftMin, back.note, w.store[KEY_PROGRESS_SEEN].t1.stage.start], ["Stage 1 of 4", null, "builds 20–20m", T0 + 15000]);
+  assert.ok(back.fill >= before.fill);
+  w.ov.t1 = [tests];
+  await w.tick([T1], [], T0 + 24 * MIN + 30000);
+  assert.deepEqual(builds(w), [20 * MIN, 20 * MIN, 20 * MIN], "the blocked build is not timed");
+});
+
+// Catches: a second turn's run inheriting the first run's held fill; a remote tab timed; old state; a CI wait counted as a build.
+test("first builds in the tick: a new turn is a new run; remote tabs, old state and CI waits add no build time", async () => {
+  const w = stageWorld();
+  w.ov.t1 = [tests];
+  await w.tick([T1], [], T0);
+  assert.equal(w.store[KEY_PROGRESS].t1.fill, 0.375);
+  await w.tick([{ ...T1, working: false }], [], T0 + 15000);
+  w.ov.t1 = [building];
+  await w.tick([T1], [], T0 + 30000);
+  assert.deepEqual([w.store[KEY_PROGRESS].t1.head, w.store[KEY_PROGRESS].t1.fill], ["Stage 1 of 4", 0.125]);
+  const remote = stageWorld();
+  remote.ov["pc-wsl/t3"] = [];
+  const R = { address: "pc-wsl/t3", dir: null, working: true };
+  await remote.tick([R], [], T0);
+  remote.ov["pc-wsl/t3"] = [building];
+  await remote.walk(T0 + 15000, T0 + 5 * MIN, [R]);
+  remote.ov["pc-wsl/t3"] = [tests];
+  await remote.tick([R], [], T0 + 5 * MIN + 15000);
+  assert.deepEqual([usualOf(remote, "build", "pc-wsl"), remote.store[KEY_PROGRESS]["pc-wsl/t3"].kind], [[], "none"]);
+  const old = stageWorld();
+  old.store[KEY_PROGRESS_SEEN] = { t1: { ledger: "", since: T0 - MIN, marks: [], working: true, wait: null } };
+  old.store[KEY_PROGRESS_WAITS].at = T0 - 15000;
+  old.ov.t1 = [building];
+  await old.tick([T1], [], T0);
+  assert.equal(old.store[KEY_PROGRESS].t1.note, "learning build time (0 of 3)");
+  const c = stageWorld();
+  c.ov.t1 = [{ glyph: "⏳", group: "ci", word: "waiting on CI" }];   // a working tab's title ⏳: stage 3, no live wait
+  await c.walk(T0, T0 + MIN, [T1]);
+  c.ov.t1 = [ci];
+  await c.walk(T0 + MIN + 15000, T0 + 6 * MIN, [{ ...T1, working: false }]);
+  c.ov.t1 = [];
+  await c.tick([{ ...T1, working: false }], [], T0 + 6 * MIN + 15000);
+  assert.deepEqual([usualOf(c, "ci").length, builds(c)], [1, []]);
 });
 
 // Catches: the tick never seeing the title symbols (state.js must hand its overlays() to progress.js; an import loop forbids
