@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
-  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses } from "../mods/flockbook/progress.js";
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, KEY_PROGRESS_WAITS, STAT_SCRIPT, waitKind, waitProgress, projectOf, stageOf, stageProgress, readOverlays, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses } from "../mods/flockbook/progress.js";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -141,6 +141,8 @@ test("stat script reads a folder with spaces", () => {
     fs.mkdirSync(path.join(dir, ".superpowers", "sdd", "p"), { recursive: true });
     fs.writeFileSync(path.join(dir, REV, "state.json"), "{}");
     fs.writeFileSync(path.join(dir, ".superpowers", "sdd", "p", "progress.md"), "# SDD ledger\n");
+    fs.mkdirSync(path.join(dir, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".claude", "pipeline.yml"), "x: 1\n");
     const out = execFileSync("/bin/sh", ["-c", STAT_SCRIPT, "sh", dir], { encoding: "utf8" });
     const info = parseStat(out).get(dir);
     assert.ok(info, "folder present");
@@ -150,6 +152,8 @@ test("stat script reads a folder with spaces", () => {
     assert.ok(info.rounds[0].born > 0);
     assert.equal(info.ledgers.length, 1);
     assert.equal(info.ledgers[0].path, path.join(dir, ".superpowers", "sdd", "p", "progress.md"));
+    assert.equal(info.pipeline, true, "a pipeline repo's folder");
+    assert.equal(parseStat(execFileSync("/bin/sh", ["-c", STAT_SCRIPT, "sh", root], { encoding: "utf8" })).get(root)?.pipeline, undefined);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -203,7 +207,7 @@ test("seen steps reset when the ledger changes plan", async () => {
   // another plan's ledger in the same worktree: marks start again
   w.files[L2] = ledgerText("docs/superpowers/plans/x.md", 1);
   await at(T0 + 800000, L2, T0 + 790000, 50);
-  assert.deepEqual(w.store[KEY_PROGRESS_SEEN].t1, { ledger: L2, since: T0, marks: [{ d: 1, at: T0 + 800000 }] });
+  assert.deepEqual(w.store[KEY_PROGRESS_SEEN].t1, { ledger: L2, since: T0, marks: [{ d: 1, at: T0 + 800000 }], working: true, wait: null });
 });
 
 // Catches: the amber (needs-you) bar dropping to 0 or vanishing while blocked; a finished tab's bar lingering.
@@ -326,4 +330,146 @@ test("working with a fill shows percent and time left on the right, head and a s
   assert.ok(look.info.startsWith("Round 2 of 3 · xxx"));
   assert.ok(look.info.length < 80 && look.info.endsWith("…"));
   assert.equal(barLook({ on: true, status: "working", entry: pipe, need: null, step: null }).info, "Round 2 of 3");
+});
+
+// ---- Real bars: CI wait, merge queue, stage before review (owner 12-03) ----
+const ci = { glyph: "⏳", group: "ci", word: "waiting on CI", wait: true };
+const merging = { glyph: "🔀", group: "merging", word: "merging", wait: true };
+const building = { glyph: "🛠", group: "agents", word: "building" };
+const tests = { glyph: "🧪", group: "agents", word: "tests" };
+const fable = { glyph: "🟣", group: "review", word: "Fable review" };
+
+// Catches: a bar for a wait the row does not lead with (a review wait first), or for a ⏳ that is no live wait.
+test("waitKind: the row's leading live wait, CI or merge only", () => {
+  assert.equal(waitKind([ci]), "ci");
+  assert.equal(waitKind([merging, ci]), "merging");
+  assert.equal(waitKind([{ glyph: "🔍", group: "reviewwait", wait: true }, ci]), null);
+  assert.equal(waitKind([{ ...ci, wait: undefined }]), null);
+  assert.equal(waitKind([]), null);
+  assert.equal(projectOf("/u/eaglewatch/.worktrees/foundation", "t1"), "/u/eaglewatch");
+  assert.equal(projectOf("/u/cp/.claude/worktrees/x/sub", "t1"), "/u/cp");
+  assert.equal(projectOf(null, "pc-wsl/t3"), "pc-wsl");
+});
+
+// Catches: a made-up time before Flockbook has seen any wait, and "1m left" forever past the typical time.
+test("wait bar: learns, then fills against the typical wait, then says so far", () => {
+  const seen = [8 * MIN, 10 * MIN, 12 * MIN];
+  const learning = waitProgress({ kind: "ci", since: 0, seen: [9 * MIN], now: 5 * MIN });
+  assert.deepEqual([learning.fill, learning.head, learning.spentMin, learning.note], [null, "CI", 5, "Learning the typical CI wait (1 of 3 seen)"]);
+  const mid = waitProgress({ kind: "ci", since: 0, seen, now: 6 * MIN });
+  assert.ok(Math.abs(mid.fill - 0.6) < 1e-9);
+  assert.deepEqual([mid.leftMin, mid.note], [4, "Typical CI wait: 10 min"]);
+  assert.equal(barLook({ on: true, status: "working", entry: mid, need: null, step: "Waiting for CI", sub: "⏳ waiting on CI" }).info, "⏳ waiting on CI · CI · Typical CI wait: 10 min");
+  assert.equal(barLook({ on: true, status: "working", entry: mid, need: null, step: null }).right, "60% · 4m left");
+  const over = waitProgress({ kind: "merging", since: 0, seen, now: 14 * MIN });
+  assert.deepEqual([over.fill, over.head, over.leftMin, over.spentMin, over.note], [0.95, "Merge queue", null, 14, "Longer than the typical 10 min"]);
+});
+
+// A world whose tabs carry overlay lists: `ov` = { [address]: [overlay…] }.
+const PROJ = "/w/p", WT = `${PROJ}/.worktrees/x`;
+function waitWorld(init = {}) {
+  const w = world(init);
+  w.ov = {};
+  w.deps.overlaysOf = (b) => w.ov[b.address] ?? [];
+  return w;
+}
+const usualOf = (w, kind = "ci", project = PROJ) => w.store[KEY_PROGRESS_WAITS]?.usual?.[`${kind}\t${project}`] ?? [];
+
+// Catches: CI times never learnt, or learnt from waits whose start or end Flockbook did not see.
+test("a CI wait seen from start to end is timed per project; unseen starts, gaps, closed tabs and blips are not", async () => {
+  const w = waitWorld();
+  const tab = (working = false) => [{ address: "t1", dir: WT, working }];
+  // Ticks every 15 s from `from` up to `to` (the app's own pace).
+  const walk = async (from, to, items = tab()) => { for (let at = from; at <= to; at += 15000) await w.tick(items, [], at); };
+  await w.tick(tab(), [], T0);                           // no wait yet
+  w.ov.t1 = [ci];
+  await walk(T0 + 15000, T0 + 9 * MIN);                  // starts at +15 s
+  w.ov.t1 = [];
+  await w.tick(tab(true), [], T0 + 15000 + 9 * MIN);     // ends after 9 min: back to work
+  assert.deepEqual(usualOf(w), [9 * MIN]);
+  // A blip under 1 min is no CI wait.
+  w.ov.t1 = [ci]; await walk(T0 + 10 * MIN, T0 + 10 * MIN + 15000);
+  w.ov.t1 = []; await w.tick(tab(), [], T0 + 10 * MIN + 30000);
+  // A gap (the Mac asleep) during the wait: not timed.
+  w.ov.t1 = [ci]; await walk(T0 + 11 * MIN, T0 + 12 * MIN);
+  await walk(T0 + 40 * MIN, T0 + 45 * MIN);
+  w.ov.t1 = []; await w.tick(tab(), [], T0 + 45 * MIN + 15000);
+  // The tab closed during the wait: not timed.
+  w.ov.t1 = [ci]; await walk(T0 + 46 * MIN, T0 + 50 * MIN);
+  await w.tick([], [], T0 + 50 * MIN + 15000);
+  w.ov.t1 = []; await w.tick(tab(), [], T0 + 50 * MIN + 30000);
+  assert.deepEqual(usualOf(w), [9 * MIN]);
+  // A wait already running at the first look: shown, not timed.
+  const v = waitWorld();
+  v.ov.t2 = [merging];
+  await v.tick([{ address: "t2", dir: null, working: false }], [], T0);
+  assert.equal(v.store[KEY_PROGRESS]["t2"].head, "Merge queue");
+  v.ov.t2 = [];
+  await v.tick([{ address: "t2", dir: null, working: false }], [], T0 + 5 * MIN);
+  assert.deepEqual(usualOf(v, "merging", "pc-wsl"), []);
+  assert.equal(v.store[KEY_PROGRESS]["t2"], undefined, "a finished tab with no wait has no entry");
+});
+
+// Catches: the review round's bar hiding what the tab does now; a finished turn's CI watch showing no bar; idle tabs' folders
+// read every tick.
+test("a live wait wins over the review record; a finished tab's CI wait gets a bar; idle tabs read no files", async () => {
+  const w = reviewWorld();
+  w.ov = { t1: [ci] };
+  w.deps.overlaysOf = (b) => w.ov[b.address] ?? [];
+  await w.tick([{ address: "t1", dir: DIR }]);
+  assert.deepEqual([w.store[KEY_PROGRESS].t1.kind, w.store[KEY_PROGRESS].t1.head], ["wait", "CI"]);
+  const v = waitWorld();
+  v.ov.t2 = [ci];
+  await v.tick([{ address: "t2", dir: WT, working: false }, { address: "t3", dir: "/w/q", working: false }], [], T0);
+  assert.equal(v.store[KEY_PROGRESS].t2.head, "CI");
+  assert.equal(v.store[KEY_PROGRESS].t3, undefined);
+  assert.equal(v.execs.length, 0, "no stat for tabs that are not working");
+});
+
+// Catches: an idle tab's minutes counted into "so far" when it starts working again.
+test("minutes so far start when the tab starts working", async () => {
+  const w = waitWorld();
+  await w.tick([{ address: "t1", dir: null, working: false }], [], T0);
+  await w.tick([{ address: "t1", dir: null, working: true }], [], T0 + 2 * H);
+  await w.tick([{ address: "t1", dir: null, working: true }], [], T0 + 2 * H + 3 * MIN);
+  assert.equal(w.store[KEY_PROGRESS].t1.spentMin, 3);
+});
+
+// Catches: a stage bar in a repo with no pipeline, a stage that hides the review record, a bar that runs backwards.
+test("stage bar: pipeline repos only, before any record, never backwards", () => {
+  assert.equal(stageOf([building]), 1);
+  assert.equal(stageOf([building, tests]), 2);
+  assert.equal(stageOf([fable]), 4);
+  assert.equal(stageOf([{ glyph: "📐", group: "agents", word: "planning" }]), null);
+  const e = stageProgress({ stage: 1, since: 0, now: 18 * MIN });
+  assert.deepEqual([e.fill, e.head, e.leftMin, e.spentMin], [0.125, "Stage 1 of 4 · building", null, 18]);
+  assert.equal(barLook({ on: true, status: "working", entry: e, need: null, step: null }).right, "18m so far");
+});
+test("stage bar in the tick", async () => {
+  const P = `P\t${DIR}\t${sec(T0)}\t5\n`;
+  const w = waitWorld({ stat: P });
+  w.ov.t1 = [tests];
+  await w.tick([{ address: "t1", dir: DIR }], [], T0);
+  assert.equal(w.store[KEY_PROGRESS].t1.head, "Stage 2 of 4 · tests");
+  w.ov.t1 = [building];
+  await w.tick([{ address: "t1", dir: DIR }], [], T0 + 15000);
+  assert.deepEqual([w.store[KEY_PROGRESS].t1.head, w.store[KEY_PROGRESS].t1.fill], ["Stage 1 of 4 · building", 0.375]);
+  const v = waitWorld({ stat: "" });
+  v.ov.t1 = [tests];
+  await v.tick([{ address: "t1", dir: DIR }], [], T0);
+  assert.equal(v.store[KEY_PROGRESS].t1.kind, "none", "no pipeline repo: gliding");
+  const r = reviewWorld();
+  r.stat += P;
+  r.deps.overlaysOf = () => [tests];
+  await r.tick([{ address: "t1", dir: DIR }]);
+  assert.equal(r.store[KEY_PROGRESS].t1.kind, "pipeline", "the review record wins");
+});
+
+// Catches: the tick never seeing the title symbols (state.js must hand its overlays() to progress.js; an import loop forbids
+// progress.js importing it).
+test("state.js hands its overlays reader to the bars", async () => {
+  const { overlays } = await import("../mods/flockbook/state.js");
+  const a = { address: "t9", status: "working", title: "🛠 build" };
+  assert.deepEqual(readOverlays(a), overlays(a));
+  assert.equal(readOverlays(a)[0].word, "building");
 });

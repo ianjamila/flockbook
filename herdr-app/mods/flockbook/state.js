@@ -5,6 +5,11 @@ import { agents, spaces } from "./parked.js";
 import { loadConfig, updateSeen, setting, setSetting, setSettings } from "./config.js";
 import { gripFrame, geom, fitTerm, fitRoom, overlayPx, termAt } from "./termresize.js";
 import { askOf, prOf, bgOf, bgWords, askMark, handoffOf, nowWait } from "./asks.js";
+import { setOverlayReader } from "./progress.js";
+
+// The progress bars' tick reads a tab's live CI / merge wait and pipeline stage from its title symbols (overlays() below;
+// progress.js cannot import this file: state → asks → progress would loop).
+setOverlayReader(overlays);
 
 export const KEY_AGENT = "flockbook.agent";
 // The screen in the stack, as this mod last selected it (layout() is the file, not the live tree).
