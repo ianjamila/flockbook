@@ -4,7 +4,7 @@ import { focused, shared, setShared, run, openOverlay, closeOverlay, appHome, re
 import { agents, spaces } from "./parked.js";
 import { loadConfig, updateSeen, setting, setSetting, setSettings } from "./config.js";
 import { gripFrame, geom, fitTerm, fitRoom, overlayPx, termAt } from "./termresize.js";
-import { askOf, prOf, bgOf, bgWords, askMark, handoffOf, nowWait } from "./asks.js";
+import { askOf, prOf, bgOf, bgWords, askMark, handoffOf, nowWait, endedOf } from "./asks.js";
 import { setOverlayReader } from "./progress.js";
 
 // The progress bars' tick reads a tab's live CI / merge wait and pipeline stage from its title symbols (overlays() below;
@@ -264,15 +264,27 @@ export const SUB_GROUPS = [
   ["agents", "Agents at work"],
   ["background", "Running in the background"],
 ];
+// An agent's / tab's status as its turn stands (owner 12-03, "why is this still being shown as loading when theres already
+// a handoff"): Herdr says "working" for a turn that ended with a shell still running ("✻ Worked for 1h 39m · done 12:03 PM
+// · 8 shells still running"); asks.js reads that line (endedOf), and here it is the finished turn it is, its shells and
+// agents the background work behind it.
+export const statusNow = (a) => (a?.status === "working" && endedOf(a.address) ? "done" : a?.status);
+export function tabNow(tab) {
+  if (tab?.status !== "working") return tab?.status;
+  // Done only when an agent's turn is known to have ended and no other agent's turn still runs.
+  const ags = tabAgents(tab.id);
+  return ags.some((x) => x.status === "working" && endedOf(x.address)) && !ags.some((x) => x.status === "working" && !endedOf(x.address)) ? "done" : tab.status;
+}
 // The symbols in front of an agent's title: [{ glyph, group, word, tip }], [] for none.
 export function overlays(a) {
   const out = [];
+  const st = statusNow(a);
   // What its reply ends asking for (asks.js) comes first, so a round or merge ask shows even with no symbol in
   // the title (11-12: an extra-round ask showed nowhere outside the terminal). `ask`: from the reply, not the title.
   const m = askMark(askOf(a?.address));
   if (m) out.push({ glyph: m.glyph, group: m.group, word: m.word, tip: m.tip, ask: true });
   // The turn ended but a background shell or agent still runs (asks.js reads it off the screen).
-  const b = a && a.status !== "working" && a.status !== "blocked" ? bgOf(a.address) : null;
+  const b = a && st !== "working" && st !== "blocked" ? bgOf(a.address) : null;
   for (const ch of (a?.title ?? "").replace(AGENT_MARK, "")) {
     if (ch === "️" || ch === "‍" || ch === " ") continue;   // 🛠️ carries a variation selector
     const o = OVERLAY[ch];
@@ -293,12 +305,12 @@ export function overlays(a) {
     }
     // #2 (11-28): a ⏳ the title hook left behind after its watch exited (nothing runs behind the finished turn) is
     // a leftover mark, not a CI wait: it showed "Waiting on CI" forever. It counts only while a shell or agent runs.
-    if (ch === "⏳" && a.status !== "working" && a.status !== "blocked" && !b?.shells && !b?.agents) continue;
+    if (ch === "⏳" && st !== "working" && st !== "blocked" && !b?.shells && !b?.agents) continue;
     // ⏳ / 🔍 / a review dot on a finished turn: the tab-title hook keeps them only while a CI / merge watch, a Codex
     // run or a review agent goes on (it re-checks them at every turn end), so they are live work, ahead of a leftover
     // ✅ or answered 🔀 (owner 11-14 20:00: "⏳✅ … PR #2049" sat in Done while its browser tests ran; its footer and
     // reply did not say CI).
-    const live = (ch === "⏳" || o[0] === "review") && a.status !== "working" && a.status !== "blocked";
+    const live = (ch === "⏳" || o[0] === "review") && st !== "working" && st !== "blocked";
     out.push({ glyph: ch, group: o[0], word: o[1], tip: o[2], ...(live ? { wait: true } : {}) });
   }
   // The footer's CI / review wait below names the same wait as the title's ⏳ / 🔍: one symbol in the hint (s29).
@@ -324,7 +336,7 @@ export function overlays(a) {
   // …or watches its PR in the merge queue (owner 12-03 11:18): "Merging", live (the merge-queue bar), as a finished
   // turn's merge watch reads, even under a title ⏳ (the pipeline's wait mark while the queue runs: "⏳ Eaglewatch PR
   // #2925 merge", live 12-03 11:36); a title 🔀 "merging" becomes that live wait. Not once GitHub says it merged / closed.
-  const nwAny = a?.status === "working" ? nowWait(a.address) : null;
+  const nwAny = st === "working" ? nowWait(a.address) : null;
   if (nwAny === "merge") {
     const m = out.find((o) => o.group === "merging");
     const p = prOf(a?.address);
@@ -335,9 +347,11 @@ export function overlays(a) {
   if (nw === "review") out.unshift({ glyph: "🔍", group: "reviewwait", word: "waiting on a review", tip: "it waits on a Codex review job", wait: true });
   if (nw === "ci") out.unshift({ glyph: "⏳", group: "ci", word: "waiting on CI", tip: "it waits on CI", wait: true });
   // Its shells alone, read as that CI / review watch, are that watch: no "⚙ 1 shell running" next to it (s29).
-  if (b && (b.agents || !(b.ci || b.review))) out.push({ glyph: "⚙", group: "background", word: bgWords(b), tip: `its turn ended, but ${bgWords(b)} in the background`, agents: b.agents ?? 0, live: (b.agents ?? 0) > 0 || ((b.shells ?? 0) > 0 && !leftoverShells(a, b)) });
+  if (b && (b.agents || !(b.ci || b.review))) out.push({ glyph: "⚙", group: "background", word: bgWords(b), tip: `its turn ended, but ${bgWords(b)} in the background`, agents: b.agents ?? 0, live: !handoffOf(a?.address) && ((b.agents ?? 0) > 0 || ((b.shells ?? 0) > 0 && !leftoverShells(a, b))) });
   // Finished with a hand-off (asks.js handoffGiven), nothing running behind it: the Overview's "Hand-off given".
-  if (a && a.status !== "working" && a.status !== "blocked" && !b?.agents && !out.some((o) => o.wait) && handoffOf(a.address)) out.push({ glyph: "🤝", group: "handoff", word: "hand-off given", tip: "it finished and gave a hand-off: start a fresh session with its re-entry prompt (or /clear there and paste it)" });
+  // An agent still running behind it is a leftover too, as its shells are (owner 12-03, the licence tab: an implementer
+  // "waiting on 8 shells" under the hand-off; was "Merging", 11-15 s36).
+  if (a && st !== "working" && st !== "blocked" && !out.some((o) => o.wait) && handoffOf(a.address)) out.push({ glyph: "🤝", group: "handoff", word: "hand-off given", tip: "it finished and gave a hand-off: start a fresh session with its re-entry prompt (or /clear there and paste it)" });
   return out;
 }
 // Whether the shells behind a finished turn are leftovers, not work (overlays): the turn was handed to the owner, or
@@ -352,8 +366,9 @@ function leftoverShells(a, b) {
 // review ("review": 🔍 or a review dot) or another shell / agent still running ("other"); null = no work. A blocked
 // tab waits on the owner, which is not work here (each caller decides what blocked means for it). `sub`: subStatus.
 export function workKind(tab, sub = subStatus) {
-  if (tab.status === "working") return "turn";
-  if (tab.status === "blocked") return null;
+  const s = tabNow(tab);
+  if (s === "working") return "turn";
+  if (s === "blocked") return null;
   const ss = sub(tab);
   if (!ss?.background) return null;
   return ss.key === "ci" ? "ci" : ss.key === "review" || ss.key === "reviewwait" ? "review" : "other";
@@ -362,7 +377,7 @@ export function workKind(tab, sub = subStatus) {
 export const tabStatus = (tab) => {
   // Blocked only past the grace (needReason): a permission check auto mode settles shows as working.
   if (tab.status === "blocked") return tabAgents(tab.id).some((a) => reallyBlocked(a)) ? "blocked" : "working";
-  return workKind(tab) ? "working" : tab.status;
+  return workKind(tab) ? "working" : tabNow(tab);
 };
 // A tab's sub-status: { key, title, glyphs, hint, tip } from its first agent's symbols, or null.
 // hint is short ("🛠 building · ✅ results waiting"); tip says it in words.
@@ -374,7 +389,7 @@ export function subStatus(tab) {
   // Owner 11-14 s29 ("Live work wins"): ✅ means results wait for the owner only on a tab with nothing running (its
   // turn over, no live wait, no background agent). On a working tab it is a hint word: the tab sits under what it does
   // now (In review, Agents at work …), or with no other symbol, under its status with no sub-group.
-  const busy = tab.status === "working" || tabAgents(tab.id)[0]?.status === "working" || list.some((o) => o.wait || (o.group === "background" && o.live));
+  const busy = tabNow(tab) === "working" || statusNow(tabAgents(tab.id)[0]) === "working" || list.some((o) => o.wait || (o.group === "background" && o.live));
   const has = (k) => list.some((o) => o.group === k) && !(busy && k === "results");
   const [key, title] = (live && SUB_GROUPS.find(([k]) => k === live.group)) ?? SUB_GROUPS.find(([k]) => has(k))
     ?? (busy && list.every((o) => o.group === "results") ? [null, ""] : [list[0].group, ""]);

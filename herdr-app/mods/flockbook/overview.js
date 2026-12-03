@@ -5,7 +5,7 @@ import { withHover } from "./hover.js";
 import { theme, shared, setShared, home, notify } from "herdr";
 import { spaces, agents, withSnapshot } from "./parked.js";
 import { spaceTitle } from "./machines.js";
-import { tabLabel, plainLabel, subStatus, workKind, SUB_GROUPS, tabAgents, agentName, openTab, showNeeds, showSessions, needing, icon, FADE, watchEdge, noteWindowHeight, reenterRuns, shownScreen } from "./state.js";
+import { tabLabel, plainLabel, subStatus, workKind, tabNow, SUB_GROUPS, tabAgents, agentName, openTab, showNeeds, showSessions, needing, icon, FADE, watchEdge, noteWindowHeight, reenterRuns, shownScreen } from "./state.js";
 import * as sidecar from "./sidecar.js";
 import { begin, reenter, release, canReenterRead, dropStale, isRunning, HelperCan } from "./reenter-run.js";
 import { openMenu, tabItems, suggestBadge } from "./menu.js";
@@ -73,7 +73,7 @@ const inPipeline = (tab, sub) => {
 };
 // A finished turn with a shell or agent still running behind it counts as working (state.js workKind). Blocked stays
 // blocked here (Needs you lists it); the tab mark (tabStatus) also shows a blocked tab inside its grace as working.
-export const statusOf = (tab, sub = subStatus) => (tab.status !== "blocked" && workKind(tab, sub) ? "working" : tab.status);
+export const statusOf = (tab, sub = subStatus) => (tab.status !== "blocked" && workKind(tab, sub) ? "working" : tabNow(tab));
 // Done: finished and not yet looked at, or (owner 11-29, #981 sat in Resting) finished with a hand-off, seen or not.
 const isDone = (tab, sub) => { const s = statusOf(tab, sub); return s === "done" || (s !== "working" && sub(tab)?.key === "handoff"); };
 const STATUS_GROUPS = [

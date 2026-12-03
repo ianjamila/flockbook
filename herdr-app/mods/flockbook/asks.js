@@ -18,6 +18,7 @@ import * as sidecar from "./sidecar.js";
 
 export const KEY_ASKS = "flockbook.asks";       // { [address]: { kind: "round" | "merge" | "migration" | "reply" | "question", pr?, round?, words?, text? } }
 export const KEY_BG = "flockbook.background";  // { [address]: { shells, agents } }: work still running after the turn ended
+export const KEY_ENDED = "flockbook.ended";     // { [address]: true }: Herdr says "working" but the turn ended (turnEnded)
 export const KEY_HANDOFF = "flockbook.handoff"; // { [address]: true }: a finished turn whose last reply gave a hand-off (re-entry prompt)
 export const KEY_PRS = "flockbook.prs";         // { [address]: { pr, repo, state?: "OPEN" | "MERGED" | "CLOSED", checked? } }
 const KEY_AT = "flockbook.asks.at";
@@ -406,20 +407,30 @@ function lastReply(lines, top) {
 }
 // Whether the session's turn ended while it waits on CI (a shell runs and its last reply says so).
 export const ciWaiting = (screen) => Boolean(backgroundWork(screen)?.ci);
+// Whether Claude Code's turn is over: the line above the input box is a finished one ("✻ Worked for 20m 36s · done
+// 10:43 AM · 8 shells still running"), not the spinner ("✶ Onioning… (2m 24s …)"). Notes and a boxed panel may sit
+// between them (owner 12-03, the licence tab: "Context past 200K: …" and a "Bug report drafted" box): the first status
+// line (column 0) above the box decides; none before the reply's last ⏺ line (or within 30 lines) = not ended.
+export function turnEnded(screen) {
+  const lines = String(screen ?? "").split(/\r?\n/);
+  let box = -1;
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+  }
+  for (let i = box - 2; i >= 0 && i >= box - 30; i--) {
+    const l = lines[i];
+    if (/^⏺/.test(l)) return false;
+    if (/^[✻✳✶✢✽·*]\s+\S/.test(l)) return /^[✻*]\s+\S+\s+for\s+\d+[hms]\b/.test(l) && !l.includes("…");
+  }
+  return false;
+}
 // The wait ("merge" / "ci" / "review") of a turn that ENDED although Herdr says "working": Herdr counts a turn whose
 // shell still runs ("✻ Worked for 20m 36s · done 10:43 AM · 1 shell still running", the line right above the input
 // box) as working, so its reply goes unread and the Now line is only the reply's first line (owner 12-03, PR #2912 in
 // the merge queue read "83m so far" under "Where things stand"). Read it as backgroundWork reads a finished turn. null
 // while the spinner runs ("✶ Onioning… (2m 24s …)") or the line is not there.
 export function endedWait(screen) {
-  const lines = String(screen ?? "").split(/\r?\n/);
-  let box = -1;
-  for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
-  }
-  let i = box - 2;
-  while (i >= 0 && !lines[i].trim()) i--;
-  if (i < 0 || !/^\s*✻\s+\S+\s+for\s+\d+[hms]\b/.test(lines[i])) return null;
+  if (!turnEnded(screen)) return null;
   const b = backgroundWork(screen);
   return b?.merge ? "merge" : b?.ci ? "ci" : b?.review ? "review" : null;
 }
@@ -439,6 +450,7 @@ export function footerFolder(screen, homeDir) {
   return m[1].startsWith("~") ? (homeDir ? homeDir + m[1].slice(1) : null) : m[1];
 }
 export const handoffOf = (address) => Boolean(address && snapShared(KEY_HANDOFF)?.[address]);
+export const endedOf = (address) => Boolean(address && snapShared(KEY_ENDED)?.[address]);
 export const bgOf = (address) => (address ? snapShared(KEY_BG)?.[address] ?? null : null);
 // "1 shell running · 2 agents running"
 export const bgWords = (b) => [b?.shells ? `${b.shells} ${b.shells === 1 ? "shell" : "shells"} running` : null, b?.agents ? `${b.agents} ${b.agents === 1 ? "agent" : "agents"} running` : null].filter(Boolean).join(" · ");
@@ -600,7 +612,7 @@ async function tickOnce() {
   const out = {};
   // Every agent, on this Mac and on other machines (owner 11-14: a PC tab's address has its machine in front,
   // "pc-wsl/t3", and `hc read` reaches it through Herdr); a question card already covers a blocked agent.
-  const prsWas = shared(KEY_PRS) ?? {}, prs = {}, bg = {}, elicit = {}, now = {}, handoff = {};
+  const prsWas = shared(KEY_PRS) ?? {}, prs = {}, bg = {}, elicit = {}, now = {}, handoff = {}, ended = {};
   // The plus build's workflow switches (Settings → Workflow).
   const opts = { pipeline: setting("pipeline_asks") === "on", worth: setting("worth_considering") === "on" };
   const handoffs = setting("handoff_marks") === "on";
@@ -619,14 +631,19 @@ async function tickOnce() {
       if (r.code === 0) await captureElicit(a.address, r.stdout);
       const ask = r.code === 0 ? pendingAsk(r.stdout, opts) : null;
       if (ask) out[a.address] = ask;
-      const b = r.code === 0 && a.status !== "working" ? backgroundWork(r.stdout) : null;
+      // Herdr says "working" for a turn that ended with a shell still running (owner 12-03): it is read as the finished
+      // turn it is (its background work, its hand-off), and state.js shows it so (endedOf).
+      const over = r.code === 0 && a.status === "working" && turnEnded(r.stdout);
+      if (over) ended[a.address] = true;
+      const fin = a.status !== "working" || over;
+      const b = r.code === 0 && fin ? backgroundWork(r.stdout) : null;
       if (b) bg[a.address] = b;
-      if (handoffs && r.code === 0 && a.status !== "working" && !ask && handoffGiven(r.stdout)) handoff[a.address] = true;
+      if (handoffs && r.code === 0 && fin && !ask && handoffGiven(r.stdout)) handoff[a.address] = true;
       const n = r.code === 0 ? nowDoing(r.stdout) : null;
       const ew = n && a.status === "working" ? endedWait(r.stdout) : null;
       if (n) now[a.address] = ew ? { ...n, wait: ew } : n;
       // Every tab that is not blocked: a finished turn gets a bar for a live CI / merge wait, and its wait's end is timed.
-      busy.push({ address: a.address, dir: r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null, working: a.status === "working", a });
+      busy.push({ address: a.address, dir: r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null, working: a.status === "working" && !over, a });
       // The PR its 🔀 is about: from the hand-off, else a "#N is merged" line; kept while the 🔀 stays (review-pipeline
       // asks on: the 🔀 is that setup's tab-title mark).
       if (!opts.pipeline || !hasMergeMark(a)) continue;
@@ -660,6 +677,7 @@ async function tickOnce() {
   if (JSON.stringify(prsWas) !== JSON.stringify(prs)) setShared(KEY_PRS, prs);
   if (JSON.stringify(shared(KEY_BG) ?? {}) !== JSON.stringify(bg)) setShared(KEY_BG, bg);
   if (JSON.stringify(shared(KEY_HANDOFF) ?? {}) !== JSON.stringify(handoff)) setShared(KEY_HANDOFF, handoff);
+  if (JSON.stringify(shared(KEY_ENDED) ?? {}) !== JSON.stringify(ended)) setShared(KEY_ENDED, ended);
 }
 
 // "OPEN", "MERGED" or "CLOSED" from gh, or null (no gh, no network, no repo to ask). In the repo it names, else in

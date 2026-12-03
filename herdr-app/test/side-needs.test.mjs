@@ -65,14 +65,16 @@ test("needs: nothing waits, All clear", () => {
 });
 
 // Finished (owner 11-27): the Overview's "Hand-off given" tabs, on their own screen.
-test("finished: only hand-off-given tabs — never a working, blocked, asking or background-agent one", async () => {
+// Owner 12-03 ("why is this still being shown as loading when theres already a handoff"): an agent left running behind a
+// hand-off is a leftover, as its shells are, so t6 is finished too (it was not, 11-15 s36).
+test("finished: only hand-off-given tabs — never a working, blocked or asking one; a leftover agent behind it is no work", async () => {
   const { finished } = await import("../mods/flockbook/state.js");
   const { listMode } = await import("../mods/flockbook/tabs.js");
   fake.agents = [agent("t1", "blocked"), agent("t2", "working"), agent("t4", "done"), agent("t5", "done"), agent("t6", "done"), agent("t7", "idle")];
   fake.shared["flockbook.handoff"] = { t1: true, t2: true, t4: true, t5: true, t6: true };
   fake.shared["flockbook.asks"] = { t5: { kind: "merge", pr: 5 } };
   fake.shared["flockbook.background"] = { t6: { shells: 0, agents: 1 } };
-  assert.deepEqual(finished().map((a) => a.address), ["t4"]);
+  assert.deepEqual(finished().map((a) => a.address), ["t4", "t6"]);
   assert.equal(listMode("finished"), "finished", "Finished lists only its own tabs (from every workspace)");
 });
 

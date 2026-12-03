@@ -12,18 +12,18 @@ const stateCode = cut(st, "const AGENT_MARK", "// The topic alone")
   + "\n" + cut(st, "export function tabLabel", "// The screen for a tab")
   + "\n" + cut(st, "export function agentName", "const programName");
 const ASKS = {};
-const PRS = {}, BG = {}, HO = {}, NOWW = {};
+const PRS = {}, BG = {}, HO = {}, NOWW = {}, ENDED = {};
 const bgWords = (b) => [b?.shells ? `${b.shells} ${b.shells === 1 ? "shell" : "shells"} running` : null, b?.agents ? `${b.agents} ${b.agents === 1 ? "agent" : "agents"} running` : null].filter(Boolean).join(" · ");
 const asksSrc = fs.readFileSync(MOD + "asks.js", "utf8");
 const askMark = new Function(cut(asksSrc, "export function askMark", "export function askDetail").replaceAll("export ", "") + "; return askMark;")();
-const S = new Function("AGENTS", "askMark", "askOf", "prOf", "bgOf", "bgWords", "handoffOf", "nowWait", stateCode.replaceAll("export ", "")
+const S = new Function("AGENTS", "askMark", "askOf", "prOf", "bgOf", "bgWords", "handoffOf", "nowWait", "endedOf", stateCode.replaceAll("export ", "")
   + "; function tabAgents(id) { return AGENTS[id] ? [{ ...AGENTS[id], address: id }] : []; }"
-  + "; return { overlays, subStatus, plainLabel, tabLabel, withAsk, SUB_GROUPS, workKind };")(AGENTS, askMark, (addr) => ASKS[addr] ?? null, (addr) => PRS[addr] ?? null, (addr) => BG[addr] ?? null, bgWords, (addr) => Boolean(HO[addr]), (addr) => NOWW[addr] ?? null);
+  + "; return { overlays, subStatus, plainLabel, tabLabel, withAsk, SUB_GROUPS, workKind, tabNow };")(AGENTS, askMark, (addr) => ASKS[addr] ?? null, (addr) => PRS[addr] ?? null, (addr) => BG[addr] ?? null, bgWords, (addr) => Boolean(HO[addr]), (addr) => NOWW[addr] ?? null, (addr) => Boolean(ENDED[addr]));
 const ovCode = cut(ov, "// Grouped by status", "export class OverviewView");
 // machines.js spaceTitle ("api on pc-wsl"), as the Overview names a workspace by it (owner 11-14).
 const spaceTitle = new Function(/^export const spaceTitle = .*$/m.exec(fs.readFileSync(MOD + "machines.js", "utf8"))[0].replace("export ", "") + "; return spaceTitle;")();
-const O = new Function("subStatus", "SUB_GROUPS", "workKind", "tabAgents", "askOf", "spaceTitle", ovCode.replaceAll("export ", "") + "; return { groups, subGroups, waitingOn, waitingLabel, statusOf };")(
-  S.subStatus, S.SUB_GROUPS, S.workKind, (id) => (AGENTS[id] ? [{ ...AGENTS[id], address: id }] : []), (addr) => ASKS[addr] ?? null, spaceTitle);
+const O = new Function("subStatus", "SUB_GROUPS", "workKind", "tabAgents", "askOf", "spaceTitle", "tabNow", ovCode.replaceAll("export ", "") + "; return { groups, subGroups, waitingOn, waitingLabel, statusOf };")(
+  S.subStatus, S.SUB_GROUPS, S.workKind, (id) => (AGENTS[id] ? [{ ...AGENTS[id], address: id }] : []), (addr) => ASKS[addr] ?? null, spaceTitle, S.tabNow);
 
 let bad = 0;
 const eq = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", name, ok ? "" : `→ ${JSON.stringify(got)} want ${JSON.stringify(want)}`); };
@@ -260,7 +260,20 @@ AGENTS.h.status = "working";
 eq("working agent: no hand-off group", S.subStatus(tab("h", "working"))?.key, "merging");
 AGENTS.h.status = "done";
 BG.h = { shells: 2, agents: 1 };
-eq("still running behind the turn: no hand-off group", O.groups([tab("h", "done")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), [["CI / Final Review / Merging", ["Merging"]]]);
+// Owner 12-03 ("why is this still being shown as loading when theres already a handoff"): an agent left running behind a
+// hand-off is a leftover too, as its shells are (the owner clears the tab); was "Merging" (11-15 s36).
+eq("hand-off + agent and shells still running → Done, Hand-off given", O.groups([tab("h", "done")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), [["Done", ["Hand-off given"]]]);
+// …and Herdr says "working" for that turn ("✻ Worked for 1h 39m · done 12:03 PM · 8 shells still running", asks.js
+// endedOf): it is the finished turn it is, not a running one.
+AGENTS.h.status = "working";
+ENDED.h = true;
+BG.h = { shells: 8, agents: 1 };
+eq("Herdr working, turn ended, hand-off → Done, Hand-off given, no spinner", [O.statusOf(tab("h", "working")), O.groups([tab("h", "working")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), S.workKind(tab("h", "working"))], ["done", [["Done", ["Hand-off given"]]], null]);
+delete HO.h;
+eq("Herdr working, turn ended, no hand-off, shells + agent → working, background", [O.statusOf(tab("h", "working")), S.workKind(tab("h", "working"))], ["working", "other"]);
+delete ENDED.h;
+eq("Herdr working, turn not ended → the turn runs", S.workKind(tab("h", "working")), "turn");
+HO.h = true; AGENTS.h.status = "done";
 BG.h = { shells: 1, agents: 0 };
 eq("hand-off + leftover shell → Done, Hand-off given", O.groups([tab("h", "done")].map((t) => ({ space: { id: "s", name: "S" }, tab: t })), "status").map((x) => [x.title, x.subs.map((y) => y.title)]), [["Done", ["Hand-off given"]]]);
 delete BG.h; delete HO.h;

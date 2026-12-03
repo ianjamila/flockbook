@@ -105,7 +105,7 @@ const agent = { address: "t24", tab: "tb1", status: "done", title: "✅ Claude-p
 let bg = { shells: 1, agents: 0, ci: true };
 const state = await loadMod("state.js", {
   herdr: { ...st, agents: () => [agent], panes: () => [], spaces: () => [], focused: () => null, appHome: () => "/x" },
-  "./asks.js": { askOf: () => null, prOf: () => null, bgOf: () => bg, bgWords: asks.bgWords, askMark: () => null, handoffOf: () => true, nowWait: () => null },
+  "./asks.js": { askOf: () => null, prOf: () => null, bgOf: () => bg, bgWords: asks.bgWords, askMark: () => null, handoffOf: () => true, nowWait: () => null, endedOf: () => false },
 });
 const ss = state.subStatus(tab);
 eq("CI wait: sub-group", ss?.key, "ci");
@@ -193,8 +193,8 @@ bg = null;
   const ENDED = "✻ Worked for 20m 36s · done 10:43 AM · 1 shell still running";
   const RUNNING = "✶ Onioning… (2m 24s · ↓ 13.8k tokens)";
   const tst = fakeShared();
-  const screens = { t1: shot(ENDED), t2: shot(RUNNING), t3: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "Waiting for CI on #2912: 6 checks still running."), t4: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "#2913 hasn't merged yet. It is first in line.") };
-  const list = ["t1", "t2", "t3", "t4"].map((address) => ({ address, status: "working", title: "Eaglewatch master sheet redesign", app: "claude-code", tab: `tab-${address}`, space: "sp" }));
+  const screens = { t1: shot(ENDED), t2: shot(RUNNING), t3: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "Waiting for CI on #2912: 6 checks still running."), t4: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "#2913 hasn't merged yet. It is first in line."), t5: shot(ENDED).replace(/Once #2912 merges[^\n]*/, "Full prompt: ~/claude-notes/handoffs/eaglewatch-licence-top3-2559.md — read it first.") };
+  const list = ["t1", "t2", "t3", "t4", "t5"].map((address) => ({ address, status: "working", title: "Eaglewatch master sheet redesign", app: "claude-code", tab: `tab-${address}`, space: "sp" }));
   const m = await loadMod("asks.js", {
     herdr: { ...tst, agents: () => list, panes: () => [], home: () => "/Users/you", appHome: () => "/x", readTextFile: async () => null, writeTextFile: async () => null,
       exec: async () => ({ code: 1, stdout: "", stderr: "" }), hc: async (args) => (args[0] === "read" && screens[args[1]] ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }) },
@@ -205,6 +205,18 @@ bg = null;
   eq("…a turn still running (spinner) is not read as ended", m.nowWait("t2"), null);
   eq("…an ended turn waiting on CI → ci", m.nowWait("t3"), "ci");
   eq("…an ended turn whose PR hasn't merged yet → merge", m.nowWait("t4"), "merge");
+  // Owner 12-03 (licence tab, "8 shells still running" under a hand-off, shown as loading): the ended turn is marked, and its
+  // hand-off and background work are read as a finished turn's.
+  eq("…ended turns are marked; a running one is not", ["t1", "t2", "t5"].map((t) => Boolean(tst.data["flockbook.ended"]?.[t])), [true, false, true]);
+  eq("…an ended turn's hand-off is read", Boolean(tst.data["flockbook.handoff"]?.t5), true);
+  eq("…its background shell is read", tst.data["flockbook.background"]?.t5?.shells, 1);
+  // The licence tab's real screen (12-03): a hook's note and a "Bug report drafted" box between the finished line and the
+  // input box hid the turn's end (the first turnEnded looked only at the last lines).
+  const lic = ["⏺ Full prompt: ~/claude-notes/handoffs/eaglewatch-licence-top3-2559.md — read it first.", "",
+    "✻ Worked for 1h 39m 24s · done 12:03 PM · 8 shells still running", "Context past 200K: plan a hand-off at the next checkpoint      [-]", "",
+    "╭" + "─".repeat(40) + "╮", "│ ✻ Bug report drafted: Model reset a shared stack │", "│ │ - What happened: Claude ran a reset by hand  │", "│ 1 to review · 2 to send · 0 to dismiss │", "╰" + "─".repeat(40) + "╯", "", "",
+    foot(" · 8 shells · 1 feedback draft · ↓ to manage")].join("\n");
+  eq("…a note and a panel between the finished line and the box: still ended", [m.turnEnded(lic), m.turnEnded(lic.replace("✻ Worked for 1h 39m 24s · done 12:03 PM · 8 shells still running", "✶ Onioning… (2m 24s · ↓ 13.8k tokens)"))], [true, false]);
   eq("…the Now line stays the reply's heading", tst.data["flockbook.now"]?.t1?.now, "Where things stand");
 }
 process.exit(bad ? 1 : 0);
