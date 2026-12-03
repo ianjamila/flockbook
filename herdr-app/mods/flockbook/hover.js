@@ -82,7 +82,7 @@ export function hoverBody(tab, t, { title = null, extra = [], always = false, on
     .children((Array.isArray(body) ? body : [body]).map((x, i) => text(`${k}-${i}`, Array.isArray(body) ? `• ${x}` : x)));
   const label = tabNow(tab) === "working" || nw?.helpers.length ? "Now" : "Last";
   const stale = isStale(e, a ? sessionTopic(a) ?? a.title ?? "" : "");
-  const fresh = e?.text ? `${e.wroteAt ? `Written ${agoText(e.wroteAt, now)}` : "Written earlier"}${e.account ? ` · ${accountName(e.account)}` : ""}${stale ? " · may be out of date" : ""}` : null;
+  const fresh = e?.text ? `${e.wroteAt ? `Written ${agoText(e.wroteAt, now)}` : "Written earlier"}${e.account ? ` · ${accountName(e.account)}` : ""}${e.from ? ` · on ${e.from}` : ""}${stale ? " · may be out of date" : ""}` : null;
   const stop = (_e, cx) => cx.stop_propagation();
   const link = (k, s, on) => div().id(id(k)).text_size(12).text_color(t.accent).hover((x) => x.opacity(0.8)).on_mouse_down("left", stop)
     .on_click((_e, cx) => { cx.stop_propagation?.(); on(); }).child(s);

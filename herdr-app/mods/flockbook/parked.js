@@ -116,6 +116,10 @@ export function snapShared(key) {
   if (!m.has(key)) m.set(key, shared(key));
   return m.get(key);
 }
+// #11: the About and Now lines another machine's Flockbook wrote for its own tabs (ai.js awayTick keeps them):
+// { [address here, e.g. "mac/t9f"]: { about: entry | null, now: entry | null, machine } }. A bare address has none.
+export const KEY_AWAY = "flockbook.about.away";
+export const awayOf = (address) => (address && String(address).includes("/") ? snapShared(KEY_AWAY)?.[address] ?? null : null);
 
 // Herdr's agents with the parked ones, in space, tab, pane order.
 export function agents() {

@@ -16,7 +16,7 @@ const screen = (acct, body = "⏺ Working on the style guide.") => `${body}\n\n$
 // One world per case: its own store, tabs, screens and exec.
 // accounts: the "accounts" setting (the default: WORK with its own config folder, and HOME without one).
 const TWO = [{ mark: "WORK", name: "Work account", config_dir: WORK_DIR }, { mark: "HOME", name: "Personal account" }];
-async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms = [], screens = {}, store = {}, onExec = null, onRead = null, settings = {}, accounts = TWO } = {}) {
+async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms = [], screens = {}, store = {}, onExec = null, onRead = null, settings = {}, accounts = TWO, extra = {}, realWhere = false } = {}) {
   const st = fakeShared(store), calls = [], argvs = [];
   const herdr = {
     ...st, home: () => "/Users/you", appHome: () => "/Users/you/.config/herdr-app",
@@ -28,11 +28,12 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
       calls.push(acct); argvs.push([cmd, args]);
       return onExec ? onExec(acct, st, ai) : { code: 0, stdout: "Line: Shoppers read the cart offline (#1838).\nMore: In review." };
     },
+    ...extra,
   };
   // The real config.js and accounts.js: the accounts come from the "accounts" setting like in the mod.
   const file = { about_cap: "none", ...settings, ...(accounts ? { accounts } : {}) };
-  const { acc, cfg, set } = await realAccounts(herdr, file);
-  const ai = await loadMod("ai.js", { herdr, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title } });
+  const { acc, cfg, set, where } = await realAccounts(herdr, file);
+  const ai = await loadMod("ai.js", { herdr, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title }, ...(realWhere ? { "./where.js": where } : {}) });
   return { ai, st, calls, argvs, herdr, setSetting: set };
 }
 
@@ -127,6 +128,37 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
   eq("unsupported: rewrite request dropped", w.st.data["flockbook.about.redo"] ?? {}, {});
   eq("unsupported: reason shown", /this Mac/.test(w.st.data["flockbook.about"]?.["box/t7"]?.error ?? ""), true);
   eq("aboutSupported", [w.ai.aboutSupported("t1"), w.ai.aboutSupported("box/t7"), w.ai.aboutSupported("t9"), w.ai.aboutSupported(null)], [true, false, false, false]);
+}
+
+// #11. The PC's card for a tab on the Mac had no ⓘ: the Mac's own About/Now lines are read from its shared state.
+{
+  const mac = JSON.stringify({ "flockbook.about": { t9f: { text: "Gives clearer follow-up choices.", more: "M.", wroteAt: now - 60_000, wroteTitle: "Remote", account: "WORK", triedAt: now } },
+    "flockbook.now": { t9f: { now: "Running the tests", steps: ["Read the plan"], helpers: [] } } });
+  const reads = [];
+  let macText = mac;
+  const w = await world({ realWhere: true, tabs: [{ address: "mac/t9f", title: "Remote" }, { address: "box/t2", title: "No Flockbook" }],
+    screens: { "mac/t9f": screen("WORK"), "box/t2": screen("WORK") },
+    extra: { machines: () => [{ name: "mac", layout: "ready" }, { name: "box", layout: "ready" }],
+      readTextFile: async (p, o) => { reads.push(`${o?.on}:${p}`); if (o?.on !== "mac") return null; if (macText == null) throw new Error("ssh down"); return macText; } },
+    // A Rewrite once asked for the Mac tab here left an error-only line of this computer's own: it must not hide the Mac's.
+    store: { "flockbook.homes": { mac: { home: "/Users/me", at: now }, box: { home: "/home/u", at: now } }, "flockbook.about": { "mac/t9f": { triedAt: now, error: "x" } } } });
+  await w.ai.aboutTick({ soon: true });
+  eq("away: no model call for tabs on other machines", w.calls, []);
+  eq("away: one file read per machine", reads, ["mac:/Users/me/.config/herdr-app/shared.json", "box:/home/u/.config/herdr-app/shared.json"]);
+  eq("away: About line the Mac wrote", [w.ai.aboutOf("mac/t9f"), w.ai.aboutMore("mac/t9f"), w.ai.aboutEntry("mac/t9f")?.from], ["Gives clearer follow-up choices.", "M.", "mac"]);
+  eq("away: Now line the Mac wrote", w.st.data["flockbook.about.away"]?.["mac/t9f"]?.now, { now: "Running the tests", steps: ["Read the plan"], helpers: [] });
+  eq("away: none from a machine without Flockbook", w.ai.aboutOf("box/t2"), null);
+  // The next tick: the Mac can't be read → its last lines stay; the machine without Flockbook isn't asked again yet.
+  now += 61_000; macText = null; reads.length = 0;
+  await w.ai.aboutTick({ soon: true });
+  eq("away: failed read keeps the last line", w.ai.aboutOf("mac/t9f"), "Gives clearer follow-up choices.");
+  eq("away: a miss is not re-read within 10 min", reads, ["mac:/Users/me/.config/herdr-app/shared.json"]);
+  // The Mac's line is gone there (the tab finished long ago and its line was dropped) → gone here too.
+  now += 61_000; macText = JSON.stringify({ "flockbook.about": {} });
+  await w.ai.aboutTick({ soon: true });
+  eq("away: a line removed there leaves", w.ai.aboutOf("mac/t9f"), null);
+  eq("pickAway: unreadable text → null", w.ai.pickAway("mac", "{oops", ["mac/t9f"]), null);
+  eq("pickAway: keyed by the address here", w.ai.pickAway("mac", mac, ["mac/t9f"])?.["mac/t9f"]?.about?.text, "Gives clearer follow-up choices.");
 }
 
 // 4. A second Rewrite asked while the first runs is kept and served next.
