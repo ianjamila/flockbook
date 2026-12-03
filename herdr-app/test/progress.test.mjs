@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
-  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, markFor, keepAddresses } from "../mods/flockbook/progress.js";
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, STAT_SCRIPT, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses } from "../mods/flockbook/progress.js";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -280,6 +280,21 @@ test("no record shows minutes and the step", () => {
   const entry = { kind: "none", fill: null, head: "Working", left: "12 min in", tip: "Working · 12 min in" };
   const look = barLook({ on: true, status: "working", entry, need: null, step: "Running the tests" });
   assert.deepEqual([look.tone, look.fill, look.right, look.info], ["working", null, "12 min", "Working · Running the tests"]);
+});
+
+// Owner 12-03: the Flockbook dark theme's working/blocked/done are greys, so theme-coloured bars came out grey.
+test("bar colours are Claude orange / amber / green in any theme", () => {
+  assert.deepEqual(["working", "blocked", "done"].map((t) => barColor(t, true)), ["#d97757", "#ff9f0a", "#30d158"]);
+  assert.deepEqual(["working", "blocked", "done"].map((t) => barColor(t, false)), ["#c15f3c", "#ff9500", "#34c759"]);
+});
+
+// Owner 12-03 (compact rows, A): the row's second line (background work) leads the info line instead.
+test("the background-work line leads the info line", () => {
+  const sub = "🟣 Fable review";
+  assert.equal(barLook({ on: true, status: "working", entry: pipe, need: null, step: null, sub }).info, "🟣 Fable review · Round 2 of 3 · 9 min left");
+  assert.equal(barLook({ on: true, status: "blocked", entry: pipe, need: "question", step: null, sub }).info, "🟣 Fable review · Waiting for your answer");
+  assert.equal(barLook({ on: true, status: "done", entry: pipe, need: null, step: null, sub }).info, "🟣 Fable review · Finished");
+  assert.equal(barLook({ on: true, status: "working", entry: { kind: "none", fill: null, head: "Working", left: "12 min in" }, need: null, step: null, sub }).info, "🟣 Fable review · Working");
 });
 
 test("working with a fill shows percent, head, time left and a shortened step", () => {

@@ -132,21 +132,27 @@ const fitStep = (s) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); 
 const joinInfo = (...parts) => parts.filter(Boolean).join(" · ");
 // needReason cannot tell a permission prompt from a question, so only an answer-shaped need says "answer".
 const ANSWER_NEEDS = new Set(["question", "reply"]);
-export function barLook({ on, status, entry, need, step }) {
+// `sub`: the row's background-work line (rowParts().sub, e.g. "🟣 Fable review"); it leads the info line, so a bar row
+// is two lines plus the bar (owner 12-03, compact rows A).
+export function barLook({ on, status, entry, need, step, sub = null }) {
   if (!on) return null;
-  if (status === "done") return { tone: "done", fill: 1, right: "done", info: "Finished", tip: null };
+  if (status === "done") return { tone: "done", fill: 1, right: "done", info: joinInfo(sub, "Finished"), tip: null };
   if (status === "blocked") {
     const info = ANSWER_NEEDS.has(need) ? "Waiting for your answer" : "Waiting for you";
-    return { tone: "blocked", fill: entry?.fill ?? 0, right: "needs you", info, tip: null };
+    return { tone: "blocked", fill: entry?.fill ?? 0, right: "needs you", info: joinInfo(sub, info), tip: null };
   }
   if (status !== "working" || !entry) return null;
   const tip = entry.tip ?? null;
   if (entry.fill == null) {
     const minutes = String(entry.left ?? "").replace(/\s+(in|left)$/, "");
-    return { tone: "working", fill: null, right: minutes, info: joinInfo(entry.head ?? "Working", fitStep(step)), tip };
+    return { tone: "working", fill: null, right: minutes, info: joinInfo(sub, entry.head ?? "Working", fitStep(step)), tip };
   }
-  return { tone: "working", fill: entry.fill, right: `${Math.round(entry.fill * 100)}%`, info: joinInfo(entry.head, entry.left, fitStep(step)), tip };
+  return { tone: "working", fill: entry.fill, right: `${Math.round(entry.fill * 100)}%`, info: joinInfo(sub, entry.head, entry.left, fitStep(step)), tip };
 }
+// A bar's colour by tone, not the theme's (owner 12-03: the Flockbook dark theme's working/blocked/done are greys):
+// Claude orange working (usage.js's Claude shades), amber needs-you and green done (the Flockbook Mac themes').
+const BAR_COLOURS = { dark: { working: "#d97757", blocked: "#ff9f0a", done: "#30d158" }, light: { working: "#c15f3c", blocked: "#ff9500", done: "#34c759" } };
+export const barColor = (tone, dark) => BAR_COLOURS[dark ? "dark" : "light"][tone] ?? BAR_COLOURS[dark ? "dark" : "light"].working;
 // The status slot of a row: a working row with a bar leaves it empty (the program icon's dance is its sign), else the usual mark.
 export const markFor = (status, look) => (status === "working" && look?.tone === "working" ? "blank" : "status");
 // </pure>
