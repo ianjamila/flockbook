@@ -11,6 +11,7 @@ import { setting } from "./config.js";
 export const CAP_FILL = 0.95;        // the bar never reads full until the work is done
 export const FRESH_MS = 6 * 3600000; // a record counts only if it changed within 6 h
 export const MAX_GAP_MS = 30 * 60000; // a longer gap between seen plan steps (sleep, a break) is left out
+export const ROUND_MAX_MS = 3 * 3600000; // a review round open longer waited on someone (overnight): its time is left out (owner 12-03)
 
 // Whole minutes, at least 1.
 export const minutesText = (ms) => `${Math.max(1, Math.round(ms / 60000))} min`;
@@ -44,10 +45,16 @@ export function pipelineProgress({ state, roundDirs, now }) {
   const head = cap == null || past ? `Round ${k}` : `Round ${k} of ${cap}`;
   const born = new Map((roundDirs ?? []).filter((d) => Number.isFinite(d.born)).map((d) => [d.n, d.born]));
   const lengths = [];
-  for (let i = 1; i < k; i++) if (born.has(i) && born.has(i + 1)) lengths.push(born.get(i + 1) - born.get(i));
+  for (let i = 1; i < k; i++) {
+    const l = born.has(i) && born.has(i + 1) ? born.get(i + 1) - born.get(i) : NaN;
+    if (l > 0 && l <= ROUND_MAX_MS) lengths.push(l);
+  }
   const label = `Review ${head.charAt(0).toLowerCase()}${head.slice(1)}`;
   let left, tip;
-  if (born.has(k) && lengths.length) {
+  if (born.has(k) && now - born.get(k) > ROUND_MAX_MS) {
+    left = "";
+    tip = label;
+  } else if (born.has(k) && lengths.length) {
     const avg = lengths.reduce((a, b) => a + b, 0) / lengths.length;
     const text = minutesText(avg - (now - born.get(k)));
     left = `${text} left`;
