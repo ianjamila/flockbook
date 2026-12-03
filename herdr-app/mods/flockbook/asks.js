@@ -379,7 +379,7 @@ const REVIEW_WAIT = /\bwait(?:ing)?\s+(?:for|on)\s+(?:the\s+)?(?:(?:round\s+\d+|
 // before CI_WAIT. A PR that joins or goes through the queue only after CI ("then it joins the merge queue") is not in
 // it, so CI stays CI; nor is "dropped from the merge queue; its checks are still running". Sent there already ("I've sent
 // #2925 to GitHub's merge queue", live 12-03 11:36) is in it; to be added later ("it'll be added … once CI passes") is not.
-const MERGE_NOW = new RegExp(String.raw`\b(?:is|are|'s|now|back|still)\s+(?:now\s+|back\s+|still\s+)?(?:in|inside)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|\b(?:(?:is|are|'s)\s+(?:now\s+)?going\s+through|joined|entered)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|(?<!\b(?:be|get|gets|will|'ll|once|after|when|until|before|is|are)\s+)\b(?:sent|added|put|pushed|moved)\b[^.;\n]{0,30}?\b(?:to|into|in|on)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|(?<!\b(?:of|from|left)\s+(?:GitHub's\s+|the\s+)?)\bmerge\s+queue\b[^.;\n]{0,60}?\b(?:running|pending|in progress)\b`, "i");
+const MERGE_NOW = new RegExp(String.raw`(?<!\b(?:once|when|if|after|until|before)\s+(?:#\d+|it|they|the\s+PRs?)\s*)\b(?:is|are|'s|now|back|still)\s+(?:(?:now|back|still|currently|already|also)\s+)?(?:in|inside)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|\b(?:(?:is|are|'s)\s+(?:now\s+)?going\s+through|joined|entered)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|(?<!\b(?:be|get|gets|will|'ll|once|after|when|until|before|is|are)\s+)\b(?:sent|added|put|pushed|moved)\b[^.;\n]{0,30}?\b(?:to|into|in|on)\s+(?:GitHub's\s+|the\s+)?merge\s+queue\b|(?<!\b(?:of|from|left|enters?|entering|joins?|joining|into|through|before|once|if|until|when|after)\s+(?:GitHub's\s+|the\s+)?)(?<!\b(?:once|when|if|after|until|before)\s+(?:#\d+|it|they|the\s+PRs?)\s*(?:'s|is|are)\s+(?:in|inside)\s+(?:GitHub's\s+|the\s+)?)\bmerge\s+queue\b[^.;\n]{0,60}?\b(?:running|pending|in progress)\b`, "i");
 // "#2913 hasn't merged yet" (live 12-03 11:36, a tab whose PR sat in the queue) waits on the merge too.
 const MERGE_WAIT = /\b(?:in(?:to)?|through|joins?|joined|entered)\s+(?:GitHub's\s+|the\s+)?(?:merge\s+)?queue\b|\bonce\s+(?:#\d+|it|they|both|the PRs?)\s+(?:merges?|lands?|is merged|are merged)\b|\bha(?:s|ve)(?:n't|\s+not)\s+merged\s+yet\b|\bmerge queue\b[^.\n]{0,60}?\b(?:now|running|still|in progress|pending)\b|\bwait(?:ing)?\s+(?:for|on)\s+(?:the\s+)?(?:merge|merges)\b|\b(?:both\s+)?merges?\s+once\b|\bmerge (?:job|gate|watch|run)\b[^.\n]{0,60}?\b(?:still running|is running|running|in progress|pending)\b|\bstill merging\b|\bis merging\b/i;
 // A GitHub build (Actions, a workflow run, "the build") counts as CI too (owner 11-14 02:54: a tab waiting on "the
@@ -562,8 +562,9 @@ export function nowWait(address) {
   if (e?.wait) return e.wait;
   const t = e?.now;
   if (!t) return null;
-  // The order backgroundWork reads a reply in: a PR in the queue now, CI, then a merge still to land, then a review.
-  return MERGE_NOW.test(t) ? "merge" : CI_WAIT.test(t) ? "ci" : MERGE_WAIT.test(t) ? "merge" : REVIEW_WAIT.test(t) ? "review" : null;
+  // backgroundWork's order, less MERGE_WAIT (PR #23 review): a live step's "in the queue", "is merging" or "merges once"
+  // is code work as often as a merge watch; an ended turn's reply reads it (endedWait, above).
+  return MERGE_NOW.test(t) ? "merge" : CI_WAIT.test(t) ? "ci" : REVIEW_WAIT.test(t) ? "review" : null;
 }
 export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? null : null);
 

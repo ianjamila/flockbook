@@ -285,15 +285,29 @@ export function barLook({ on, status, entry, need, step, sub = null }) {
 // of percentages and min left to be uniform"): { pct: "27%" | null, time: "13m so far" | "55m left" | null }.
 export function rightCols(entry) {
   const pct = entry.fill == null ? null : `${Math.round(entry.fill * 100)}%`;
-  const time = pct && entry.leftMin != null ? `${entry.leftMin}m left` : entry.spentMin != null ? `${entry.spentMin}m so far` : null;
+  const time = pct && entry.leftMin != null ? `${mins(entry.leftMin)} left` : entry.spentMin != null ? `${mins(entry.spentMin)} so far` : null;
   return { pct, time };
+}
+// Minutes as the label says them: "40m"; from 1,000 min whole hours ("24h"), so a day-long tab fits its column (PR #23).
+const mins = (m) => (m >= 1000 ? `${Math.floor(m / 60)}h` : `${m}m`);
+// The tab list's label columns for the rows it shows (PR #23 review: fixed 36 + 14 + 78 px left a name ~27 px in a 250 px
+// list): { pct, dot, time } px, the same on every row so they line up, each as wide as the widest label in it (12 pt
+// semibold: about 6.2 px a character, digits 7), never wider than the fixed widths were. 0 = nothing shown there.
+export function colWidths(list) {
+  const cols = list.filter(Boolean);
+  const longest = Math.max(0, ...cols.map((c) => String(c.time ?? "").length));
+  return {
+    pct: cols.some((c) => c.pct) ? 32 : 0,
+    dot: cols.some((c) => c.pct && c.time) ? 12 : 0,
+    time: longest ? Math.min(78, Math.ceil(longest * 6.2) + 2) : 0,
+  };
 }
 // The right label (owner 12-03, option 2; the percentage leads on every filled bar, owner 12-03 stage-estimates pick):
 // "62% · 4m left"; no known end "13% · 40m so far"; gliding "40m so far"; else the percent alone ("" with nothing).
 export function rightLabel(entry) {
   const pct = entry.fill == null ? null : `${Math.round(entry.fill * 100)}%`;
-  if (pct && entry.leftMin != null) return `${pct} · ${entry.leftMin}m left`;
-  return joinInfo(pct, entry.spentMin != null ? `${entry.spentMin}m so far` : null);
+  const c = rightCols(entry);
+  return pct && entry.leftMin != null ? `${pct} · ${c.time}` : joinInfo(pct, c.time);
 }
 // A bar's colour by tone, not the theme's (owner 12-03: the Flockbook dark theme's working/blocked/done are greys):
 // Claude orange working (usage.js's Claude shades), amber needs-you and green done (the Flockbook Mac themes').

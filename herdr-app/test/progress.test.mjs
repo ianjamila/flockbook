@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
-  KEY_PROGRESS, KEY_PROGRESS_SEEN, KEY_PROGRESS_WAITS, STAT_SCRIPT, waitKind, waitProgress, projectOf, stageOf, stageProgress, typicalRange, stageStep, readOverlays, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses } from "../mods/flockbook/progress.js";
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, KEY_PROGRESS_WAITS, STAT_SCRIPT, waitKind, waitProgress, projectOf, stageOf, stageProgress, typicalRange, stageStep, readOverlays, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses, colWidths } from "../mods/flockbook/progress.js";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -310,6 +310,26 @@ test("right label: percent and time left, else percent and minutes so far, else 
   assert.equal(look(waitProgress({ kind: "ci", since: 0, seen: [8 * MIN, 10 * MIN, 12 * MIN], now: 50 * MIN })), "95% · 50m so far");
   assert.equal(look({ fill: 0.62, leftMin: null, spentMin: null }), "62%");
   assert.equal(look({ fill: null, leftMin: null, spentMin: null }), "");
+});
+
+// PR #23 review: a tab busy for a day read "1440m so far", wider than its column (it spilt over the row's × slot).
+test("1,000 minutes or more read in hours, so the time fits its column", () => {
+  const look = (e) => barLook({ on: true, status: "working", entry: { kind: "x", head: "H", tip: null, ...e }, need: null, step: null });
+  assert.deepEqual([look({ fill: null, leftMin: null, spentMin: 1440 }).right, look({ fill: null, leftMin: null, spentMin: 1440 }).cols.time], ["24h so far", "24h so far"]);
+  assert.equal(look({ fill: 0.5, leftMin: 1200, spentMin: 1200 }).right, "50% · 20h left");
+  assert.equal(look({ fill: null, leftMin: null, spentMin: 999 }).right, "999m so far");
+});
+
+// PR #23 review: fixed 36 + 14 + 78 px columns left a working tab's name ~27 px in a list at its default 250 px. The
+// columns are as wide as the longest label shown (still the same on every row, so they line up), at most today's.
+test("label columns fit the longest percentage and time shown", () => {
+  const w = colWidths([{ pct: "62%", time: "4m left" }, { pct: "7%", time: "40m so far" }, null]);
+  assert.ok(w.pct === 32 && w.dot === 12, JSON.stringify(w));
+  assert.ok(w.time >= 60 && w.time <= 66, `"40m so far" needs ~56 px: ${w.time}`);
+  assert.ok(colWidths([{ pct: "62%", time: "4m left" }]).time < 56);
+  assert.deepEqual(colWidths([{ pct: null, time: "40m so far" }]).pct, 0);
+  assert.equal(colWidths([{ pct: null, time: "999m so far" }]).time <= 78, true);
+  assert.deepEqual(colWidths([]), { pct: 0, dot: 0, time: 0 });
 });
 
 // Owner 12-03: the Flockbook dark theme's working/blocked/done are greys, so theme-coloured bars came out grey.

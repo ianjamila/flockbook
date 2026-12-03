@@ -15,7 +15,7 @@ import { spaceTitle } from "./machines.js";
 import { openMenu, tabItems, suggestBadge } from "./menu.js";
 import { watchGrace, spaceTabs, shownScreen, openTab, tabAgents, tabLabel, sessionTitle, subStatus, tabStatus, needReason, keepOrRename, showTab, closeTab, icon, toggleTablist, answerInTerminal, noteWidth, KEY_LIST_W, needing, finished, requestPick, shownOn } from "./state.js";
 import { elicitOf, nowOf, TICK_MS } from "./asks.js";
-import { barLook, barColor, markFor, progressOf, progressOn } from "./progress.js";
+import { barLook, barColor, markFor, progressOf, progressOn, colWidths } from "./progress.js";
 import { withHover } from "./hover.js";
 import { statusMark, BAR_H } from "./top.js";
 import { dragger, dropPlace } from "./drag.js";
@@ -184,6 +184,23 @@ function list(t, view) {
   const lineOn = dragging && dropPlace(tabs, dragging) >= 0 ? dragging.target : null;
   const stop = (_e, cx) => cx.stop_propagation();
   const bars = progressOn().list;
+  // A tab's agent, status, row parts and bar look: once per tab per redraw (the label columns read every shown row's).
+  const looks = new Map();
+  const lookOf = (tab) => {
+    if (looks.has(tab.id)) return looks.get(tab.id);
+    const a = tabAgents(tab.id)[0] ?? null;
+    const need = needReason(a), status = tabStatus(tab);
+    const parts = rowParts({ label: tabLabel(tab), ss: subStatus(tab), title: sessionTitle(a), need, index: all ? null : tab.index });   // ⌘1–⌘9 only in a workspace's own list
+    // The progress bar (progress.js): null with the switch off, so the row is today's.
+    // A tab with a need is amber whatever its own status (a finished turn that ends in an ask); the mark and dance keep `status`.
+    // Its info line starts with the row's background-work line (parts.sub), which then leaves the name (owner 12-03).
+    const look = a ? barLook({ on: bars, status: need ? "blocked" : status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null, sub: parts.sub }) : null;
+    const v = { a, need, status, parts, look };
+    looks.set(tab.id, v);
+    return v;
+  };
+  // The working labels' columns, as wide as the widest shown (PR #23 review: fixed widths squeezed names in a narrow list).
+  const cw = bars ? colWidths((all ? (rows ?? []).filter((r) => r.kind !== "space").map((r) => r.tab) : tabs).map((x) => lookOf(x).look?.cols)) : null;
 
   // `sep`: a hairline above the row (not the first of its list or workspace), while the bars are on (owner 12-03, the
   // task-progress-widget's look); off = today's rows.
@@ -195,13 +212,7 @@ function list(t, view) {
     const own = space ? (space.tabs ?? []).filter((x) => !x.settled) : tabs;   // the tab's own workspace, for the menu
     const open = () => (space ? openTab(space.id, tab) : showTab(tab));
     const show = () => (pickAt ? requestPick(mode, pickAt) : open());
-    const a = tabAgents(tab.id)[0] ?? null;
-    const need = needReason(a), status = tabStatus(tab);
-    const parts = rowParts({ label: tabLabel(tab), ss: subStatus(tab), title: sessionTitle(a), need, index: space ? null : tab.index });
-    // The progress bar (progress.js): null with the switch off, so the row is today's.
-    // A tab with a need is amber whatever its own status (a finished turn that ends in an ask); the mark and dance keep `status`.
-    // Its info line starts with the row's background-work line (parts.sub), which then leaves the name (owner 12-03).
-    const look = a ? barLook({ on: bars, status: need ? "blocked" : status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null, sub: parts.sub }) : null;
+    const { a, need, status, parts, look } = lookOf(tab);
     const tone = look ? barColor(look.tone, settings()?.dark !== false) : null;
     // The list is 250 px until measured; minus the scroll area's, the row's and the list border's side room.
     const trackW = look ? Math.max(40, (shared(KEY_LIST_W) ?? 250) - 1 - 12 - 8 - 4) : 0;
@@ -255,9 +266,9 @@ function list(t, view) {
       // A working bar's label is two fixed columns (percentage right-aligned, then the time), so every row lines up (owner 12-03).
       .when(Boolean(look?.right) && !look?.cols, (el) => el.child(div().id(`vright-${tab.id}`).flex_none().text_size(12).font_weight(600).text_color(tone).child(look.right)))
       .when(Boolean(look?.right) && Boolean(look?.cols), (el) => el.child(div().id(`vright-${tab.id}`).flex_none().flex().items_center().text_size(12).font_weight(600).text_color(tone)
-        .child(div().id(`vpct-${tab.id}`).w(36).flex_none().flex().justify_end().child(look.cols.pct ?? ""))
-        .child(div().id(`vdot-${tab.id}`).w(14).flex_none().flex().justify_center().child(look.cols.pct && look.cols.time ? "·" : ""))
-        .child(div().id(`vtime-${tab.id}`).w(78).flex_none().child(look.cols.time ?? ""))))
+        .when(cw.pct > 0, (el) => el.child(div().id(`vpct-${tab.id}`).w(cw.pct).flex_none().flex().justify_end().child(look.cols.pct ?? "")))
+        .when(cw.dot > 0, (el) => el.child(div().id(`vdot-${tab.id}`).w(cw.dot).flex_none().flex().justify_center().child(look.cols.pct && look.cols.time ? "·" : "")))
+        .when(cw.time > 0, (el) => el.child(div().id(`vtime-${tab.id}`).w(cw.time).flex_none().child(look.cols.time ?? "")))))
       // ⌘1–⌘9 select tabs 1–9 (keys.json): a faint hint; the shown tab has its × there instead.
       .when(Boolean(parts.key) && !on && !look, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(parts.key)))
       // A bar row keeps the ×'s room (20 px, same padding) when not shown, so its right label does not move on a click (owner 12-03).

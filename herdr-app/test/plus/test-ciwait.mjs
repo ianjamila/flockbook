@@ -82,7 +82,21 @@ st.setShared("flockbook.now", {
   t7: { now: "#2913 hasn't merged yet.", steps: [], helpers: [] },
   t8: { now: "Once CI passes it'll be added to the merge queue.", steps: [], helpers: [] },
 });
-eq("nowWait: sent to the merge queue / not merged yet → merge; added later → not", ["t6", "t7", "t8"].map(asks.nowWait), ["merge", "merge", null]);
+// PR #23 review: a WORKING tab's Now line is its live step, so only a PR in the queue now counts (MERGE_NOW); the loose
+// MERGE_WAIT words ("in the queue", "is merging", "hasn't merged yet") are read from an ended turn's reply (endedWait).
+eq("nowWait: sent to the merge queue → merge; not merged yet (a live step) / added later → not", ["t6", "t7", "t8"].map(asks.nowWait), ["merge", null, null]);
+st.setShared("flockbook.now", {
+  q1: { now: "Adding retry to the jobs in the queue", steps: [], helpers: [] },
+  q2: { now: "Refactor so the helper is merging the two arrays", steps: [], helpers: [] },
+  q3: { now: "this merges once the tests pass", steps: [], helpers: [] },
+  q4: { now: "#2912 is currently in the merge queue at position 2.", steps: [], helpers: [] },
+});
+eq("nowWait: code work that says queue / merging is not a merge wait", ["q1", "q2", "q3"].map(asks.nowWait), [null, null, null]);
+eq("nowWait: currently in the merge queue → merge", asks.nowWait("q4"), "merge");
+// …and a CI wait whose reply says what happens before / once it reaches the queue stays CI.
+eq("CI wait before it enters the queue stays CI", backgroundWork(`⏺ Waiting for CI on #5; before it enters the merge queue, 3 checks are pending.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
+eq("currently in the merge queue, CI checks running → merge", backgroundWork(`⏺ #5 is currently in the merge queue; CI checks still running.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, merge: true });
+eq("once it's in the merge queue (later), CI running now → CI", backgroundWork(`⏺ CI is still running on #5. Once it's in the merge queue, checks pending there are its own.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
 eq("CI wins over review when both", backgroundWork(`⏺ Waiting for CI on #3; the Codex review is still running too.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
 
 // state.js: a ✅ tab (results) whose turn ended waiting on CI sits under "Waiting on CI" and counts as working.
@@ -179,8 +193,8 @@ bg = null;
   const ENDED = "✻ Worked for 20m 36s · done 10:43 AM · 1 shell still running";
   const RUNNING = "✶ Onioning… (2m 24s · ↓ 13.8k tokens)";
   const tst = fakeShared();
-  const screens = { t1: shot(ENDED), t2: shot(RUNNING), t3: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "Waiting for CI on #2912: 6 checks still running.") };
-  const list = ["t1", "t2", "t3"].map((address) => ({ address, status: "working", title: "Eaglewatch master sheet redesign", app: "claude-code", tab: `tab-${address}`, space: "sp" }));
+  const screens = { t1: shot(ENDED), t2: shot(RUNNING), t3: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "Waiting for CI on #2912: 6 checks still running."), t4: shot(ENDED).replace(/#2912 is back in the merge queue[^\n]*/, "#2913 hasn't merged yet. It is first in line.") };
+  const list = ["t1", "t2", "t3", "t4"].map((address) => ({ address, status: "working", title: "Eaglewatch master sheet redesign", app: "claude-code", tab: `tab-${address}`, space: "sp" }));
   const m = await loadMod("asks.js", {
     herdr: { ...tst, agents: () => list, panes: () => [], home: () => "/Users/you", appHome: () => "/x", readTextFile: async () => null, writeTextFile: async () => null,
       exec: async () => ({ code: 1, stdout: "", stderr: "" }), hc: async (args) => (args[0] === "read" && screens[args[1]] ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }) },
@@ -190,6 +204,7 @@ bg = null;
   eq("working tab whose turn ended, reply in the merge queue → merge (not the heading's null)", m.nowWait("t1"), "merge");
   eq("…a turn still running (spinner) is not read as ended", m.nowWait("t2"), null);
   eq("…an ended turn waiting on CI → ci", m.nowWait("t3"), "ci");
+  eq("…an ended turn whose PR hasn't merged yet → merge", m.nowWait("t4"), "merge");
   eq("…the Now line stays the reply's heading", tst.data["flockbook.now"]?.t1?.now, "Where things stand");
 }
 process.exit(bad ? 1 : 0);

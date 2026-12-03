@@ -811,9 +811,10 @@ test("tab list: working bar labels line up in fixed percentage and time columns"
   };
   const el = new TabsView(fakeCx()).render(fakeCx());
   const cols = (t) => ["vpct", "vdot", "vtime"].map((k) => [textOf(byId(el, `${k}-tb-${t}`)), byId(el, `${k}-tb-${t}`)._a.w]);
-  assert.deepEqual(cols("t2"), [["27%", 36], ["·", 14], ["13m so far", 78]]);
-  assert.deepEqual(cols("t3"), [["95%", 36], ["·", 14], ["6m left", 78]]);
-  assert.deepEqual(cols("t4"), [["", 36], ["", 14], ["12m so far", 78]], "a gliding row keeps the columns, time in its place");
+  // PR #23 review: the columns are as wide as the widest label shown (here "13m so far"), the same on every row.
+  assert.deepEqual(cols("t2"), [["27%", 32], ["·", 12], ["13m so far", 64]]);
+  assert.deepEqual(cols("t3"), [["95%", 32], ["·", 12], ["6m left", 64]]);
+  assert.deepEqual(cols("t4"), [["", 32], ["", 12], ["12m so far", 64]], "a gliding row keeps the columns, time in its place");
 });
 
 // Catches (#19 review): a finished turn that ends in an ask (here a merge) showing the green Finished bar on the tab list
