@@ -579,8 +579,9 @@ export function nowWait(address) {
   // is code work as often as a merge watch; an ended turn's reply reads it (endedWait, above).
   return MERGE_NOW.test(t) ? "merge" : CI_WAIT.test(t) ? "ci" : REVIEW_WAIT.test(t) ? "review" : null;
 }
-// A tab on another machine this computer has no Now line for: the one that machine's Flockbook wrote (#11).
-export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? awayOf(address)?.now ?? null : null);
+// A tab on another machine this computer has no Now line for: the one that machine's Flockbook wrote (#11), unless
+// About lines are off here (ai.js aboutTick then stops reading them).
+export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? (setting("about_line") === "off" ? null : awayOf(address)?.now) ?? null : null);
 
 // The PR a tab's 🔀 is about, and what GitHub said of it: { pr, repo, state? } or null.
 export const prOf = (address) => (address ? shared(KEY_PRS)?.[address] ?? null : null);

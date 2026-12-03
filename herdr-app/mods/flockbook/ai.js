@@ -367,12 +367,13 @@ export async function screenOf(address, lines) {
   try { const r = await hc(["read", address, "--lines", String(lines)]); return r.code === 0 ? r.stdout : null; } catch { return null; }
 }
 
-// A tab on another machine with no About line of this computer's own: the one that machine's Flockbook wrote (#11).
+// A tab on another machine with no About line of this computer's own: the one that machine's Flockbook wrote (#11),
+// unless About lines are off here (the tick then stops reading them, so they would go stale).
 export function aboutEntry(address) {
   if (!address) return null;
   const own = snapShared(KEY_ABOUT)?.[address] ?? null;
   if (own?.text) return own;
-  const away = awayOf(address)?.about;
+  const away = setting("about_line") === "off" ? null : awayOf(address)?.about;
   return away?.text ? away : own;
 }
 export const aboutOf = (address) => aboutEntry(address)?.text ?? null;
@@ -426,13 +427,19 @@ export function pickAway(machine, text, addresses) {
 }
 // </away-pure>
 
-// A machine whose file could not be read (no Flockbook there, e.g. a WSL box): not asked again for this long.
+// A machine whose file is missing or unreadable (no Flockbook there, e.g. a WSL box; a cut-off read): not asked again
+// for AWAY_MISS_MS. A read that fails (it threw or took over AWAY_READ_MS) is tried next tick. A machine's last lines
+// stay through failed reads (no flicker) for AWAY_KEEP_MS after its last good read, then leave.
 const AWAY_MISS_MS = 10 * 60_000;
-const awayMiss = new Map();
-// Reads the lines for the live tabs on other machines (one file read per connected machine) into KEY_AWAY. A read
-// that fails keeps that machine's last lines (no flicker); tabs gone from `live` leave. Tabs Flockbook runs Claude for
-// from here (onThisComputer: the PC's WSL tabs) are this computer's own.
-async function awayTick(live, now = Date.now()) {
+const AWAY_READ_MS = 15_000;
+const AWAY_KEEP_MS = 30 * 60_000;
+const awayMiss = new Map(), awayGood = new Map();
+const TIMED_OUT = Symbol("timed out");
+const within = (p, ms) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(() => r(TIMED_OUT), ms); })]).finally(() => clearTimeout(t)); };
+// Reads the lines for the live tabs on other machines (one file read per connected machine) into KEY_AWAY; tabs gone
+// from `live` leave. `mine`: the tick still holds its lock (checked before each read and before the write). Tabs
+// onThisComputer (the PC's WSL tabs) are left out: no Flockbook runs in that WSL box to have written lines.
+async function awayTick(live, mine, now = Date.now()) {
   const byMachine = new Map();
   for (const addr of live) {
     const m = machineOf(addr);
@@ -443,17 +450,19 @@ async function awayTick(live, now = Date.now()) {
   const old = shared(KEY_AWAY) ?? {}, next = {};
   for (const [m, list] of byMachine) {
     let got = null;
-    if (!(now - (awayMiss.get(m) ?? -Infinity) < AWAY_MISS_MS)) {
+    if (mine() && !(now - (awayMiss.get(m) ?? -Infinity) < AWAY_MISS_MS)) {
       const h = await machineHome(m);
       let text;
-      if (h) { try { text = await readTextFile(awayFile(h), { on: m }); } catch { text = undefined; } }
-      got = text ? pickAway(m, text, list) : null;
-      // No such file (null): no Flockbook there, asked again later. A read that failed (it threw): asked next tick.
-      if (got) awayMiss.delete(m); else if (text === null) awayMiss.set(m, now);
+      if (h) { try { text = await within(readTextFile(awayFile(h), { on: m }), AWAY_READ_MS); } catch { text = undefined; } }
+      if (text === TIMED_OUT) text = undefined;
+      got = typeof text === "string" && text ? pickAway(m, text, list) : null;
+      if (got) { awayMiss.delete(m); awayGood.set(m, now); } else if (text !== undefined) awayMiss.set(m, now);
     }
-    for (const addr of list) { const e = got ? got[addr] : old[addr]; if (e) next[addr] = e; }
+    if (!awayGood.has(m)) awayGood.set(m, now);   // after a reload: the clock starts now
+    const keep = !got && now - awayGood.get(m) < AWAY_KEEP_MS;
+    for (const addr of list) { const e = got ? got[addr] : keep ? old[addr] : null; if (e) next[addr] = e; }
   }
-  if (JSON.stringify(next) !== JSON.stringify(old)) setShared(KEY_AWAY, next);
+  if (mine() && JSON.stringify(next) !== JSON.stringify(old)) setShared(KEY_AWAY, next);
 }
 
 // How long the tab has sat idle or done (0 while working or waiting, or when unknown).
@@ -553,6 +562,6 @@ export async function aboutTick({ soon = false } = {}) {
       if (s) sendAccount(a.address, s);
     }
     // Tabs on other machines: the lines their own Flockbook wrote (#11; a file read each, no model call).
-    if (mine()) await awayTick(live);
+    if (mine()) await awayTick(live, mine);
   } finally { if (shared(KEY_BUSY)?.token === token) setShared(KEY_BUSY, null); }
 }

@@ -157,6 +157,20 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
   now += 61_000; macText = JSON.stringify({ "flockbook.about": {} });
   await w.ai.aboutTick({ soon: true });
   eq("away: a line removed there leaves", w.ai.aboutOf("mac/t9f"), null);
+  // Review fixes: a cut-off (unparsable) file backs off like a missing one; the last lines go 30 min after the last good
+  // read; About lines off here hides them (the tick stops reading).
+  macText = mac; now += 61_000; await w.ai.aboutTick({ soon: true });
+  macText = "{cut off"; now += 61_000; reads.length = 0; await w.ai.aboutTick({ soon: true });
+  now += 61_000; await w.ai.aboutTick({ soon: true });
+  eq("away: an unparsable file is not re-read next tick", reads, ["mac:/Users/me/.config/herdr-app/shared.json"]);
+  eq("away: lines kept within 30 min of the last good read", w.ai.aboutOf("mac/t9f"), "Gives clearer follow-up choices.");
+  macText = null; now += 31 * 60_000; await w.ai.aboutTick({ soon: true });
+  macText = undefined; now += 61_000; await w.ai.aboutTick({ soon: true });
+  eq("away: lines leave 30 min after the last good read", w.ai.aboutOf("mac/t9f"), null);
+  macText = mac; now += 11 * 60_000; await w.ai.aboutTick({ soon: true });
+  eq("away: back after the miss wait", w.ai.aboutOf("mac/t9f"), "Gives clearer follow-up choices.");
+  w.setSetting("about_line", "off");
+  eq("away: About lines off here → none shown", w.ai.aboutOf("mac/t9f"), null);
   eq("pickAway: unreadable text → null", w.ai.pickAway("mac", "{oops", ["mac/t9f"]), null);
   eq("pickAway: keyed by the address here", w.ai.pickAway("mac", mac, ["mac/t9f"])?.["mac/t9f"]?.about?.text, "Gives clearer follow-up choices.");
 }
