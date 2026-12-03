@@ -204,7 +204,7 @@ function list(t, view) {
     const look = a ? barLook({ on: bars, status: need ? "blocked" : status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null, sub: parts.sub }) : null;
     const tone = look ? barColor(look.tone, settings()?.dark !== false) : null;
     // The list is 250 px until measured; minus the scroll area's, the row's and the list border's side room.
-    const trackW = look ? Math.max(40, (shared(KEY_LIST_W) ?? 250) - 1 - 12 - 8 - (on ? 4 : 8)) : 0;
+    const trackW = look ? Math.max(40, (shared(KEY_LIST_W) ?? 250) - 1 - 12 - 8 - 4) : 0;
     const moved = movedBadge(a?.address);
     // Blocked on an MCP server's input request (s10, as the sidebar's 🔌): one click opens its terminal to answer.
     const mcp = a?.status === "blocked" ? elicitOf(a.address) : null;
@@ -213,7 +213,7 @@ function list(t, view) {
       ? v_flex().flex_1().min_w(0).child(div().truncate().child(parts.text))
         .child(div().truncate().text_size(11.5).font_weight(400).text_color(t.muted).child(parts.sub))
       : div().flex_1().min_w(0).truncate().child(parts.text);
-    const el = (look ? v_flex() : h_flex()).id(`vtab-${tab.id}`).relative().w_full().min_h(look ? 0 : 30).py(look ? 3 : parts.sub ? 4 : 0).flex_none().pl(8).pr(on ? 4 : 8).gap(look ? 2 : 8).rounded(6).text_size(13)
+    const el = (look ? v_flex() : h_flex()).id(`vtab-${tab.id}`).relative().w_full().min_h(look ? 0 : 30).py(look ? 3 : parts.sub ? 4 : 0).flex_none().pl(8).pr(on || look ? 4 : 8).gap(look ? 2 : 8).rounded(6).text_size(13)
       .when(!look, (el) => el.items_center())
       // A shell tab keeps the plain label; an agent's tab gets the hover box (hover.js, s11).
       .when(Boolean(parts.tip) && !a, (el) => el.tooltip(parts.tip))
@@ -254,7 +254,9 @@ function list(t, view) {
       // The bar's right label ("62%", "needs you", "done", "12 min"), in the tone's colour.
       .when(Boolean(look?.right), (el) => el.child(div().id(`vright-${tab.id}`).flex_none().text_size(12).font_weight(600).text_color(tone).child(look.right)))
       // ⌘1–⌘9 select tabs 1–9 (keys.json): a faint hint; the shown tab has its × there instead.
-      .when(Boolean(parts.key) && !on, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(parts.key)))
+      .when(Boolean(parts.key) && !on && !look, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(parts.key)))
+      // A bar row keeps the ×'s room (20 px, same padding) when not shown, so its right label does not move on a click (owner 12-03).
+      .when(Boolean(look) && !on, (el) => el.child(div().id(`vkey-${tab.id}`).w(20).flex_none().flex().justify_center().text_size(11).text_color(t.dim).child(parts.key ?? "")))
       .when(on, (el) => el.child(div().id(`vclose-${tab.id}`).size(20).flex_none().flex().items_center().justify_center().rounded(10)
         .text_size(15).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Close tab")
