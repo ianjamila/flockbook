@@ -406,6 +406,23 @@ function lastReply(lines, top) {
 }
 // Whether the session's turn ended while it waits on CI (a shell runs and its last reply says so).
 export const ciWaiting = (screen) => Boolean(backgroundWork(screen)?.ci);
+// The wait ("merge" / "ci" / "review") of a turn that ENDED although Herdr says "working": Herdr counts a turn whose
+// shell still runs ("✻ Worked for 20m 36s · done 10:43 AM · 1 shell still running", the line right above the input
+// box) as working, so its reply goes unread and the Now line is only the reply's first line (owner 12-03, PR #2912 in
+// the merge queue read "83m so far" under "Where things stand"). Read it as backgroundWork reads a finished turn. null
+// while the spinner runs ("✶ Onioning… (2m 24s …)") or the line is not there.
+export function endedWait(screen) {
+  const lines = String(screen ?? "").split(/\r?\n/);
+  let box = -1;
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+  }
+  let i = box - 2;
+  while (i >= 0 && !lines[i].trim()) i--;
+  if (i < 0 || !/^\s*✻\s+\S+\s+for\s+\d+[hms]\b/.test(lines[i])) return null;
+  const b = backgroundWork(screen);
+  return b?.merge ? "merge" : b?.ci ? "ci" : b?.review ? "review" : null;
+}
 // The session's folder from Claude Code's status line under the box ("you:\~/code/webshop | WORK …"), with
 // "~" as `home`; null when there is none. The terminal's own folder is often home, which names no repo.
 export function footerFolder(screen, homeDir) {
@@ -540,7 +557,10 @@ export const KEY_NOW = "flockbook.now";   // { [address]: { now, steps, helpers 
 // What a WORKING tab's Now line says it waits on: "review" (a Codex / Fable job, e.g. the pipeline's own "Waiting for
 // the round 10 Codex job", which puts no 🔍 in the title), "ci", or null (s29, owner 11-14 "Live work wins").
 export function nowWait(address) {
-  const t = address ? snapShared(KEY_NOW)?.[address]?.now : null;
+  const e = address ? snapShared(KEY_NOW)?.[address] : null;
+  // A turn that ended with a shell still running: its reply's wait (endedWait), not its Now line's.
+  if (e?.wait) return e.wait;
+  const t = e?.now;
   if (!t) return null;
   // The order backgroundWork reads a reply in: a PR in the queue now, CI, then a merge still to land, then a review.
   return MERGE_NOW.test(t) ? "merge" : CI_WAIT.test(t) ? "ci" : MERGE_WAIT.test(t) ? "merge" : REVIEW_WAIT.test(t) ? "review" : null;
@@ -602,7 +622,8 @@ async function tickOnce() {
       if (b) bg[a.address] = b;
       if (handoffs && r.code === 0 && a.status !== "working" && !ask && handoffGiven(r.stdout)) handoff[a.address] = true;
       const n = r.code === 0 ? nowDoing(r.stdout) : null;
-      if (n) now[a.address] = n;
+      const ew = n && a.status === "working" ? endedWait(r.stdout) : null;
+      if (n) now[a.address] = ew ? { ...n, wait: ew } : n;
       // Every tab that is not blocked: a finished turn gets a bar for a live CI / merge wait, and its wait's end is timed.
       busy.push({ address: a.address, dir: r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null, working: a.status === "working", a });
       // The PR its 🔀 is about: from the hand-off, else a "#N is merged" line; kept while the 🔀 stays (review-pipeline
