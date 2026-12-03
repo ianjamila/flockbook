@@ -763,11 +763,11 @@ test("finished screen: ffw_changed_with_no_prompt_shows_the_new_read", async () 
 // Progress bars (#19): a busy agent row gets a bar and no spinner; with the switch off the row is today's (no bar, spinner kept).
 test("tab list: a working row shows its bar and no spinner; switch off keeps the spinner and no bar", () => {
   fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "working" }] })];
-  fake.shared["flockbook.progress"] = { t2: { kind: "pipeline", fill: 0.5, head: "Round 2 of 4", left: "8 min left", tip: "Review round 2 of 4" } };
+  fake.shared["flockbook.progress"] = { t2: { kind: "pipeline", fill: 0.5, head: "Round 2 of 4", leftMin: 8, spentMin: 3, tip: "Review round 2 of 4" } };
   const spinners = (el) => JSON.stringify(el).includes("spinner");
   let el = new TabsView(fakeCx()).render(fakeCx());
   assert.ok(byId(el, "vbar-tb-t2") && byId(el, "vfill-tb-t2"), "bar drawn");
-  assert.match(textOf(byId(el, "vtab-tb-t2")), /50%.*Round 2 of 4 · 8 min left/);
+  assert.match(textOf(byId(el, "vtab-tb-t2")), /50% · 8m left.*Round 2 of 4/);
   assert.ok(!spinners(byId(el, "vtab-tb-t2")), "no spinner on a row with a bar");
   fake.shared["flockbook.config"] = { file: { progress_bars: "off" } };
   el = new TabsView(fakeCx()).render(fakeCx());
@@ -791,7 +791,7 @@ test("tab list: rows have a separator line between them with the bars on, none w
 test("tab list: a bar row's right label stays put when the row becomes the shown tab", () => {
   fake.agents = [agent("t2", "working"), agent("t3", "working")];
   fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "working", active: true }, { id: "tb-t3", index: 2, status: "working" }] })];
-  const entry = { kind: "none", fill: null, head: "Working", left: "12 min in", tip: "Working · 12 min in" };
+  const entry = { kind: "none", fill: null, head: "Working", leftMin: null, spentMin: 12, tip: "Working · 12 min in" };
   fake.shared["flockbook.progress"] = { t2: entry, t3: entry };
   const el = new TabsView(fakeCx()).render(fakeCx());
   assert.equal(byId(el, "vtab-tb-t2")._a.pr, byId(el, "vtab-tb-t3")._a.pr, "same right padding shown or not");
@@ -805,7 +805,7 @@ test("tab list: a done tab that waits on you via an ask is amber at its last fil
   fake.agents = [agent("t2", "done")];
   fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "done" }] })];
   fake.shared["flockbook.asks"] = { t2: { kind: "merge", pr: 5 } };
-  fake.shared["flockbook.progress"] = { t2: { kind: "pipeline", fill: 0.5, head: "Round 2 of 4", left: "8 min left", tip: "Review round 2 of 4" } };
+  fake.shared["flockbook.progress"] = { t2: { kind: "pipeline", fill: 0.5, head: "Round 2 of 4", leftMin: 8, spentMin: 3, tip: "Review round 2 of 4" } };
   const el = new TabsView(fakeCx()).render(fakeCx());
   assert.ok(byId(el, "vfill-tb-t2"), "bar drawn at the entry's fill");
   assert.equal(textOf(byId(el, "vright-tb-t2")), "needs you");

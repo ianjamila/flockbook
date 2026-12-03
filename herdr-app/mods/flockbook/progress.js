@@ -14,10 +14,16 @@ export const MAX_GAP_MS = 30 * 60000; // a longer gap between seen plan steps (s
 export const ROUND_MAX_MS = 3 * 3600000; // a review round open longer waited on someone (overnight): its time is left out (owner 12-03)
 
 // Whole minutes, at least 1.
-export const minutesText = (ms) => `${Math.max(1, Math.round(ms / 60000))} min`;
+export const minutesOf = (ms) => Math.max(1, Math.round(ms / 60000));
+export const minutesText = (ms) => `${minutesOf(ms)} min`;
+// An Entry's times (owner 12-03, right label option 2): `leftMin` the minutes left (null: no known end, or the estimate
+// ran out), `spentMin` the minutes into what it does now (null: unknown). Less than half a minute left is no known end.
+const LEFT_MIN_MS = 30000;
+const leftOf = (ms) => (Number.isFinite(ms) && ms >= LEFT_MIN_MS ? minutesOf(ms) : null);
+const spentOf = (now, since) => (Number.isFinite(since) && Number.isFinite(now) ? minutesOf(now - since) : null);
+const inText = (spentMin) => (spentMin == null ? "" : `${spentMin} min in`);
 
-const none = (left = "") => ({ kind: "none", fill: null, head: "Working", left, tip: left ? `Working · ${left}` : "Working" });
-const minutesIn = (now, since) => (Number.isFinite(since) && Number.isFinite(now) ? `${minutesText(now - since)} in` : "");
+const none = (spentMin = null) => ({ kind: "none", fill: null, head: "Working", leftMin: null, spentMin, tip: spentMin == null ? "Working" : `Working · ${inText(spentMin)}` });
 
 // The review round a tab is in: the entries written so far, or one more while the next round's folder
 // already exists but its entry is not written yet (a round's folder is made when it starts).
@@ -50,20 +56,12 @@ export function pipelineProgress({ state, roundDirs, now }) {
     if (l > 0 && l <= ROUND_MAX_MS) lengths.push(l);
   }
   const label = `Review ${head.charAt(0).toLowerCase()}${head.slice(1)}`;
-  let left, tip;
-  if (born.has(k) && now - born.get(k) > ROUND_MAX_MS) {
-    left = "";
-    tip = label;
-  } else if (born.has(k) && lengths.length) {
-    const avg = lengths.reduce((a, b) => a + b, 0) / lengths.length;
-    const text = minutesText(avg - (now - born.get(k)));
-    left = `${text} left`;
-    tip = `${label} · about ${text} left in this round`;
-  } else {
-    left = born.has(k) ? minutesIn(now, born.get(k)) : "";
-    tip = left ? `${label} · ${left}` : label;
-  }
-  return { kind: "pipeline", fill, head, left, tip };
+  if (!born.has(k) || now - born.get(k) > ROUND_MAX_MS) return { kind: "pipeline", fill, head, leftMin: null, spentMin: null, tip: label };
+  const spentMin = spentOf(now, born.get(k));
+  const avg = lengths.length ? lengths.reduce((a, b) => a + b, 0) / lengths.length : NaN;
+  const leftMin = leftOf(avg - (now - born.get(k)));
+  const tip = leftMin != null ? `${label} · about ${leftMin} min left in this round` : `${label} · ${inText(spentMin)}`;
+  return { kind: "pipeline", fill, head, leftMin, spentMin, tip };
 }
 
 // The plan's tasks: its `### Task N` headings (ids may be letters and digits: E2).
@@ -104,7 +102,7 @@ export function ledgerDone(ledgerText, ids) {
 // A plan-following tab. `marks`: when Flockbook first saw each done count, `{d, at}`; `busySince`: since when the tab works.
 export function planProgress({ ids, done, marks, now, busySince }) {
   const T = ids?.length ?? 0;
-  if (!T) return none(minutesIn(now, busySince));
+  if (!T) return none(spentOf(now, busySince));
   const D = ids.filter((id) => done?.has(id)).length;
   const gaps = [];
   for (let i = 1; i < (marks?.length ?? 0); i++) {
@@ -113,15 +111,13 @@ export function planProgress({ ids, done, marks, now, busySince }) {
   }
   const head = `Task ${Math.min(D + 1, T)} of ${T}`;
   const label = `Plan task ${Math.min(D + 1, T)} of ${T}`;
-  if (!gaps.length) {
-    const left = minutesIn(now, busySince);
-    return { kind: "plan", fill: Math.min(CAP_FILL, D / T), head, left, tip: left ? `${label} · ${left}` : label };
-  }
+  const spentMin = spentOf(now, busySince);
+  if (!gaps.length) return { kind: "plan", fill: Math.min(CAP_FILL, D / T), head, leftMin: null, spentMin, tip: spentMin == null ? label : `${label} · ${inText(spentMin)}` };
   const avg = gaps.reduce((a, b) => a + b, 0) / gaps.length;
   const elapsed = Math.max(0, now - marks[marks.length - 1].at);
   const fill = Math.min(CAP_FILL, (D + Math.min(CAP_FILL, elapsed / avg)) / T);
-  const text = minutesText(avg * (T - D) - elapsed);
-  return { kind: "plan", fill, head, left: `${text} left`, tip: `${label} · about ${text} left` };
+  const leftMin = leftOf(avg * (T - D) - elapsed);
+  return { kind: "plan", fill, head, leftMin, spentMin, tip: leftMin != null ? `${label} · about ${leftMin} min left` : `${label} · ${inText(spentMin)}` };
 }
 
 // Of the review record and the plan record (each `{mtime, entry}` or null), the fresh one changed most recently.
@@ -150,11 +146,16 @@ export function barLook({ on, status, entry, need, step, sub = null }) {
   }
   if (status !== "working" || !entry) return null;
   const tip = entry.tip ?? null;
-  if (entry.fill == null) {
-    const minutes = String(entry.left ?? "").replace(/\s+(in|left)$/, "");
-    return { tone: "working", fill: null, right: minutes, info: joinInfo(sub, entry.head ?? "Working", fitStep(step)), tip };
-  }
-  return { tone: "working", fill: entry.fill, right: `${Math.round(entry.fill * 100)}%`, info: joinInfo(sub, entry.head, entry.left, fitStep(step)), tip };
+  const fill = entry.fill ?? null;
+  // A note of the entry's own (a wait's usual time) stands in for the screen's step line.
+  return { tone: "working", fill, right: rightLabel(entry), info: joinInfo(sub, entry.head ?? "Working", entry.note ?? fitStep(step)), tip };
+}
+// The right label (owner 12-03, option 2): "62% · 4m left"; no known end "15m so far"; else the percent ("" gliding).
+export function rightLabel(entry) {
+  const pct = entry.fill == null ? null : `${Math.round(entry.fill * 100)}%`;
+  if (pct && entry.leftMin != null) return `${pct} · ${entry.leftMin}m left`;
+  if (entry.spentMin != null) return `${entry.spentMin}m so far`;
+  return pct ?? "";
 }
 // A bar's colour by tone, not the theme's (owner 12-03: the Flockbook dark theme's working/blocked/done are greys):
 // Claude orange working (usage.js's Claude shades), amber needs-you and green done (the Flockbook Mac themes').
@@ -307,7 +308,7 @@ export async function progressTick(busy, keep = [], deps = {}) {
       maxFill.set(k, fill);
       if (fill !== entry.fill) entry = { ...entry, fill };
     }
-    out[b.address] = entry ?? planProgress({ ids: [], done: new Set(), marks: [], now: d.now, busySince: s.since });
+    out[b.address] = entry ?? none(spentOf(d.now, s.since));
     seen[b.address] = s;
   }
   for (const k of [...cache.keys()]) if (!touched.has(k)) cache.delete(k);
