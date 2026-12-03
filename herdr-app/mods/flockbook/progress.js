@@ -163,18 +163,90 @@ export function waitStep({ prev, kind, key, now, watched, seenBefore }) {
 }
 // The pipeline's stage before its first review, from the title's symbols: 🛠 building, 🧪 tests, ⏳ CI, a review.
 const STAGE_WORDS = ["building", "tests", "CI", "review"];
+const stageK = (o) => (o?.group === "review" || o?.group === "reviewwait" ? 4 : o?.group === "ci" ? 3 : o?.word === "tests" ? 2 : o?.word === "building" ? 1 : 0);
 export function stageOf(list) {
   let n = 0;
-  for (const o of list ?? []) {
-    const k = o?.group === "review" || o?.group === "reviewwait" ? 4 : o?.group === "ci" ? 3 : o?.word === "tests" ? 2 : o?.word === "building" ? 1 : 0;
-    n = Math.max(n, k);
-  }
+  for (const o of list ?? []) n = Math.max(n, stageK(o));
   return n || null;
 }
-export function stageProgress({ stage, since, now }) {
-  const word = STAGE_WORDS[stage - 1], spentMin = spentOf(now, since), of = STAGE_WORDS.length;
-  return { kind: "stage", fill: (stage - 0.5) / of, head: `Stage ${stage} of ${of} · ${word}`, leftMin: null, spentMin,
-    tip: `Pipeline stage ${stage} of ${of}: ${word}${spentMin == null ? "" : ` · ${inText(spentMin)}`}` };
+// The title's stage symbols: `held` the highest of 1–3 (what a run's milestone takes), `review` a review dot shows,
+// `build` a 🛠 shows, `other` a 🧪 / ⏳ / review dot shows (a build span overlapping them is not timed), `ks` every stage shown.
+function stageSymbols(list) {
+  const ks = new Set((list ?? []).map(stageK).filter(Boolean));
+  return { held: Math.max(0, ...[...ks].filter((k) => k <= 3)), review: ks.has(4), build: ks.has(1), other: [...ks].some((k) => k > 1), ks };
+}
+
+// ---- Stage estimates (owner 12-03, plan stage-estimates Rev 3): a run's milestone, and its first build timed ----
+export const STAGE_QUIET_MS = 30 * 60000; // no stage symbol for this long: the run is over and the row glides again
+export const BUILD_KEY = "build";         // KEY_PROGRESS_WAITS.usual["build\tproject"]: timed first builds (the CI learner keeps "ci\t…")
+// A learned time's spread (`seen` ms, the last WAIT_KEEP kept): nearest-rank quartiles; steady when at least WAIT_MIN_SEEN
+// agree within a factor of two (then a countdown is honest, else the range is shown).
+export function typicalRange(seen) {
+  const v = (seen ?? []).filter(Number.isFinite).sort((a, b) => a - b), n = v.length;
+  if (!n) return { n: 0, median: null, lo: null, hi: null, steady: false };
+  const lo = v[Math.floor((n - 1) / 4)], hi = v[Math.ceil((3 * (n - 1)) / 4)];
+  return { n, median: median(v), lo, hi, steady: n >= WAIT_MIN_SEEN && hi <= 2 * lo };
+}
+// One tab's stage run from one tick to the next (pure; `prev` is never changed). A run = { dir, start, m (milestone 1–3),
+// quiet (when its symbols went, or null), spans (🛠 spans begun), span: { start, open, first, ok, est } | null }.
+// It starts when a working tab in a pipeline repo, with no review / plan record and no live wait, shows 🛠 / 🧪 / ⏳ (a
+// review dot alone does not start one); it ends when the turn ends, a record or wait wins, the folder changes or is no
+// pipeline repo (`pipeline` false; null = not known this tick: dir null or a failed stat, the run holds), or no symbol
+// shows for STAGE_QUIET_MS. Only the run's FIRST 🛠 span, begun at milestone 1, is timed and counted down: `ok` while its
+// start was seen (`gapOk`: this tab's last tick was a busy one within GAP_MS, and it had no 🛠: `lastBuild`), every gap
+// since was short, no 🧪 / ⏳ / review dot showed and no block came between. `sample`: the ms of an ok span whose end
+// was seen in the same run, 1 min – 3 h; else null. `seen` the project's timed builds, snapshotted at span start (`est`).
+export function stageStep({ prev, list, dir, now, gapOk, lastBuild, working, recordOrWait, pipeline, seen }) {
+  const none = { stage: null, sample: null };
+  if (!working || recordOrWait || pipeline === false) return none;
+  if (prev && dir && prev.dir !== dir) return none;
+  const sym = stageSymbols(list);
+  const shows = sym.ks.size > 0;
+  let run;
+  if (prev) run = { ...prev, span: prev.span ? { ...prev.span } : null };
+  else if (pipeline === true && sym.held) run = { dir, start: now, m: 0, quiet: null, spans: 0, span: null };
+  else return none;
+  if (shows) run.quiet = null;
+  else if (run.quiet == null) run.quiet = now;
+  else if (now - run.quiet > STAGE_QUIET_MS) return none;
+  run.m = Math.max(run.m, sym.held);
+  let sample = null;
+  const sp = run.span;
+  if (sym.build && sp?.open) {
+    if (!gapOk || sym.other) sp.ok = false;
+  } else if (sym.build) {
+    const first = run.spans === 0 && run.m === 1;
+    run.span = { start: now, open: true, first, ok: first && gapOk && lastBuild === false, est: first ? typicalRange(seen) : null };
+    run.spans += 1;
+  } else if (sp?.open) {
+    sp.open = false;
+    const ms = now - sp.start;
+    if (sp.ok && gapOk && ms >= WAIT_MIN_MS && ms <= ROUND_MAX_MS) sample = ms;
+  }
+  return { stage: run, sample };
+}
+// A block or a standing ask voids the open span (no sample, no countdown for it); the run and its milestone stay.
+export const holdStage = (run) => (run?.span?.open && run.span.ok ? { ...run, span: { ...run.span, ok: false } } : run);
+// A run's bar. Stage 4 shows only while a review dot does (it is not held); the head's word only while the shown stage's
+// own symbol shows. A counted-down first build fills against the usual build; otherwise the milestone's half step.
+export function stageProgress({ run, list, since, now }) {
+  const sym = stageSymbols(list), of = STAGE_WORDS.length;
+  const stage = sym.review ? 4 : Math.max(1, run.m);
+  const word = sym.ks.has(stage) ? STAGE_WORDS[stage - 1] : null;
+  const spentMin = spentOf(now, since), sp = run.span;
+  let fill = (stage - 0.5) / of, leftMin = null, note = null, tipEnd = inText(spentMin);
+  if (sp?.open && sp.ok && sp.est?.steady && stage === 1) {
+    const elapsed = Math.max(0, now - sp.start), typ = minutesOf(sp.est.median);
+    fill = Math.min(CAP_FILL, elapsed / sp.est.median) / of;
+    leftMin = leftOf(sp.est.median - elapsed);
+    note = leftMin != null ? `usual build ${typ}m` : `longer than the usual ${typ}m`;
+    tipEnd = leftMin != null ? `about ${leftMin} min left (usual build ${typ} min)` : `${inText(spentMin)}, longer than the usual build of ${typ} min`;
+  } else if (sp?.open && sp.first) {
+    const e = sp.est;
+    note = e.n >= WAIT_MIN_SEEN ? `builds ${minutesOf(e.lo)}–${minutesOf(e.hi)}m` : `learning build time (${e.n} of ${WAIT_MIN_SEEN})`;
+  }
+  return { kind: "stage", fill, head: `Stage ${stage} of ${of}`, word, leftMin, spentMin, note,
+    tip: `Pipeline stage ${stage} of ${of}${word ? `: ${word}` : ""}${tipEnd ? ` · ${tipEnd}` : ""}${note && leftMin == null ? ` · ${note}` : ""}` };
 }
 
 // Of the review record and the plan record (each `{mtime, entry}` or null), the fresh one changed most recently.
@@ -204,15 +276,17 @@ export function barLook({ on, status, entry, need, step, sub = null }) {
   if (status !== "working" || !entry) return null;
   const tip = entry.tip ?? null;
   const fill = entry.fill ?? null;
-  // A note of the entry's own (a wait's usual time) stands in for the screen's step line.
-  return { tone: "working", fill, right: rightLabel(entry), info: joinInfo(sub, entry.head ?? "Working", entry.note ?? fitStep(step)), tip };
+  // A stage's word ("building") follows its head only where the row's background line does not already say it (the
+  // notch has none). A note of the entry's own (a wait's usual time) stands in for the screen's step line.
+  const head = entry.word && !String(sub ?? "").toLowerCase().includes(entry.word.toLowerCase()) ? `${entry.head} · ${entry.word}` : entry.head;
+  return { tone: "working", fill, right: rightLabel(entry), info: joinInfo(sub, head ?? "Working", entry.note ?? fitStep(step)), tip };
 }
-// The right label (owner 12-03, option 2): "62% · 4m left"; no known end "15m so far"; else the percent ("" gliding).
+// The right label (owner 12-03, option 2; the percentage leads on every filled bar, owner 12-03 stage-estimates pick):
+// "62% · 4m left"; no known end "13% · 40m so far"; gliding "40m so far"; else the percent alone ("" with nothing).
 export function rightLabel(entry) {
   const pct = entry.fill == null ? null : `${Math.round(entry.fill * 100)}%`;
   if (pct && entry.leftMin != null) return `${pct} · ${entry.leftMin}m left`;
-  if (entry.spentMin != null) return `${entry.spentMin}m so far`;
-  return pct ?? "";
+  return joinInfo(pct, entry.spentMin != null ? `${entry.spentMin}m so far` : null);
 }
 // A bar's colour by tone, not the theme's (owner 12-03: the Flockbook dark theme's working/blocked/done are greys):
 // Claude orange working (usage.js's Claude shades), amber needs-you and green done (the Flockbook Mac themes').
@@ -225,8 +299,8 @@ export const markFor = (status, look) => (status === "working" && look?.tone ===
 // ---- Reading the records on the tick (everything below talks to the machine; the block above does not) ----
 
 export const KEY_PROGRESS = "flockbook.progress";           // { [address]: Entry }: what each busy tab's bar shows
-export const KEY_PROGRESS_SEEN = "flockbook.progress.seen"; // { [address]: { ledger, since, marks: [{d, at}], working, wait } }: what the ticks have seen so far
-export const KEY_PROGRESS_WAITS = "flockbook.progress.waits"; // { at: last tick, usual: { "kind\tproject": [ms…] } }: timed CI / merge waits
+export const KEY_PROGRESS_SEEN = "flockbook.progress.seen"; // { [address]: { ledger, since, marks: [{d, at}], working, wait, stage?, build?, held? } }: what the ticks have seen so far
+export const KEY_PROGRESS_WAITS = "flockbook.progress.waits"; // { at: last tick, usual: { "kind\tproject": [ms…] } }: timed CI / merge waits and first builds
 
 // The title symbols of a tab (state.js overlays()): state.js hands it over when it loads, since progress.js cannot import
 // state.js (state → asks → progress would loop). Until then: none.
@@ -358,18 +432,29 @@ export async function progressTick(busy, keep = [], deps = {}) {
   const watched = Number.isFinite(waitsWas.at) && d.now - waitsWas.at <= GAP_MS;
   const usual = { ...(waitsWas.usual ?? {}) };
   const out = {}, seen = {};
-  for (const a of keep) { if (was[a]) out[a] = was[a]; if (seenWas[a]) seen[a] = seenWas[a]; }
+  // A blocked tab (or one with a standing ask) keeps its bar and record; its open build span is void (`holdStage`), and
+  // `held` tells its next busy tick that the tick before was not one (so no span starts as "seen from its start").
+  for (const a of keep) {
+    if (was[a]) out[a] = was[a];
+    const r = seenWas[a];
+    if (r) seen[a] = r.held && r.stage === holdStage(r.stage) ? r : { ...r, held: true, ...(r.stage ? { stage: holdStage(r.stage) } : {}) };
+  }
   const isWorking = (b) => b.working !== false;
   const folders = [...new Set(busy.filter(isWorking).map((b) => b.dir).filter(Boolean))];
-  let stats = new Map();
+  let stats = new Map(), statOk = false;
   if (folders.length) {
-    try { stats = parseStat((await d.exec("/bin/sh", ["-c", STAT_SCRIPT, "sh", ...folders], { timeout: 10_000 }))?.stdout); } catch { /* no sh: gliding blocks */ }
+    try {
+      const r = await d.exec("/bin/sh", ["-c", STAT_SCRIPT, "sh", ...folders], { timeout: 10_000 });
+      stats = parseStat(r?.stdout);
+      statOk = r?.code === 0;
+    } catch { /* no sh: gliding blocks */ }
   }
   const touched = new Set();
   for (const b of busy) {
     const before = seenWas[b.address];
     const s = { ledger: "", since: d.now, ...(before ?? {}) };
     s.marks = [...(s.marks ?? [])];
+    delete s.held;
     const working = isWorking(b);
     // Minutes so far count from when the tab started working, not from when Flockbook first saw it idle.
     if (working && before && before.working === false) s.since = d.now;
@@ -380,17 +465,30 @@ export async function progressTick(busy, keep = [], deps = {}) {
     if (step.timed != null) usual[s.wait.key] = [...(usual[s.wait.key] ?? []), step.timed].slice(-WAIT_KEEP);
     s.wait = step.wait;
     seen[b.address] = s;
+    // The records are read only for a working tab with no live wait (a finished turn reads no files).
+    let entry = null, chosen = null, info = null;
+    if (!kind && working) {
+      info = b.dir ? stats.get(b.dir) : null;
+      if (info) info.dir = b.dir;
+      const review = await reviewRecord(d, touched, info);
+      const plan = await planRecord(d, touched, info, s);
+      entry = pickRecord(review, plan, d.now);
+      chosen = [review, plan].find((r) => r && r.entry === entry);
+    }
+    // The pipeline stage run: every busy tick moves it (a turn's end, a record or a wait ends it), so a build's end is seen.
+    const runWas = s.stage ?? null;
+    const bkey = `${BUILD_KEY}\t${projectOf(runWas?.dir ?? b.dir, b.address)}`;
+    const pipeline = !working || kind || !b.dir || !statOk ? null : Boolean(info?.pipeline);
+    const st = stageStep({ prev: runWas, list, dir: b.dir, now: d.now, gapOk: watched && Boolean(before) && !before.held,
+      lastBuild: Boolean(before?.build), working, recordOrWait: Boolean(kind || entry), pipeline, seen: usual[bkey] });
+    if (st.sample != null) usual[bkey] = [...(usual[bkey] ?? []), st.sample].slice(-WAIT_KEEP);
+    if (runWas && st.stage?.start !== runWas.start) maxFill.delete(`${b.address}\tstage\t${runWas.start}`);
+    if (st.stage) s.stage = st.stage; else delete s.stage;
+    if (stageSymbols(list).build) s.build = true; else delete s.build;
     // A live CI / merge wait is what the tab does now: it wins over the review or plan record.
     if (kind) { out[b.address] = waitProgress({ kind, since: s.wait.since, seen: usual[s.wait.key], now: d.now }); continue; }
     if (!working) continue;
-    const info = b.dir ? stats.get(b.dir) : null;
-    if (info) info.dir = b.dir;
-    const review = await reviewRecord(d, touched, info);
-    const plan = await planRecord(d, touched, info, s);
-    let entry = pickRecord(review, plan, d.now);
-    let chosen = [review, plan].find((r) => r && r.entry === entry);
-    const stage = !entry && info?.pipeline ? stageOf(list) : null;
-    if (stage) { entry = stageProgress({ stage, since: s.since, now: d.now }); chosen = { key: "stage" }; }
+    if (!entry && st.stage) { entry = stageProgress({ run: st.stage, list, since: s.since, now: d.now }); chosen = { key: `stage\t${st.stage.start}` }; }
     if (entry && chosen && entry.fill != null) {
       const k = `${b.address}\t${chosen.key}`;
       const fill = Math.max(entry.fill, maxFill.get(k) ?? 0);
