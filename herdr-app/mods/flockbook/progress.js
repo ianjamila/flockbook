@@ -279,7 +279,14 @@ export function barLook({ on, status, entry, need, step, sub = null }) {
   // A stage's word ("building") follows its head only where the row's background line does not already say it (the
   // notch has none). A note of the entry's own (a wait's usual time) stands in for the screen's step line.
   const head = entry.word && !String(sub ?? "").toLowerCase().includes(entry.word.toLowerCase()) ? `${entry.head} · ${entry.word}` : entry.head;
-  return { tone: "working", fill, right: rightLabel(entry), info: joinInfo(sub, head ?? "Working", entry.note ?? fitStep(step)), tip };
+  return { tone: "working", fill, right: rightLabel(entry), cols: rightCols(entry), info: joinInfo(sub, head ?? "Working", entry.note ?? fitStep(step)), tip };
+}
+// The right label as two columns, so the tab list lines up every row's percentage and time (owner 12-03 "fix alignment
+// of percentages and min left to be uniform"): { pct: "27%" | null, time: "13m so far" | "55m left" | null }.
+export function rightCols(entry) {
+  const pct = entry.fill == null ? null : `${Math.round(entry.fill * 100)}%`;
+  const time = pct && entry.leftMin != null ? `${entry.leftMin}m left` : entry.spentMin != null ? `${entry.spentMin}m so far` : null;
+  return { pct, time };
 }
 // The right label (owner 12-03, option 2; the percentage leads on every filled bar, owner 12-03 stage-estimates pick):
 // "62% · 4m left"; no known end "13% · 40m so far"; gliding "40m so far"; else the percent alone ("" with nothing).

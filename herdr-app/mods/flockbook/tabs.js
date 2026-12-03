@@ -252,7 +252,12 @@ function list(t, view) {
       .when(Boolean(moved), (el) => el.child(div().id(`vmoved-${tab.id}`).flex_none().flex().items_center().text_color(t.accent)
         .tooltip(badgeTip(moved)).child(svg(icon("moved")).size(12))))
       // The bar's right label ("62%", "needs you", "done", "12 min"), in the tone's colour.
-      .when(Boolean(look?.right), (el) => el.child(div().id(`vright-${tab.id}`).flex_none().text_size(12).font_weight(600).text_color(tone).child(look.right)))
+      // A working bar's label is two fixed columns (percentage right-aligned, then the time), so every row lines up (owner 12-03).
+      .when(Boolean(look?.right) && !look?.cols, (el) => el.child(div().id(`vright-${tab.id}`).flex_none().text_size(12).font_weight(600).text_color(tone).child(look.right)))
+      .when(Boolean(look?.right) && Boolean(look?.cols), (el) => el.child(div().id(`vright-${tab.id}`).flex_none().flex().items_center().text_size(12).font_weight(600).text_color(tone)
+        .child(div().id(`vpct-${tab.id}`).w(36).flex_none().flex().justify_end().child(look.cols.pct ?? ""))
+        .child(div().id(`vdot-${tab.id}`).w(14).flex_none().flex().justify_center().child(look.cols.pct && look.cols.time ? "·" : ""))
+        .child(div().id(`vtime-${tab.id}`).w(78).flex_none().child(look.cols.time ?? ""))))
       // ⌘1–⌘9 select tabs 1–9 (keys.json): a faint hint; the shown tab has its × there instead.
       .when(Boolean(parts.key) && !on && !look, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(parts.key)))
       // A bar row keeps the ×'s room (20 px, same padding) when not shown, so its right label does not move on a click (owner 12-03).
