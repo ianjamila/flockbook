@@ -23,6 +23,11 @@ eq("merge wait without a shell: nothing", backgroundWork(`⏺ PR #3 is in the me
 eq("merged, shell left: no merge wait", backgroundWork(`⏺ #3 is merged and the worktree is removed.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0 });
 eq("a merge ask is not a merge wait", backgroundWork(`⏺ Head abc · items none · repo o/r\n  🔀 Ready to merge #3 — say "merge"\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0 });
 eq("CI wins over merge when both", backgroundWork(`⏺ Waiting for CI on #3; it joins the merge queue after.\n\n${foot(" · 1 shell")}`)?.ci, true);
+// Owner 12-03 11:18 ("why isnt this showing that its in the merge queue"): a PR that IS in the queue now, whose reply
+// also counts the queue's own checks, is merging, not waiting on CI. One that joins the queue only later stays CI.
+const inQueue = `⏺ #2912 is back in the merge queue at position 2, with 16 checks passed, 6 still running and 0 failed. A completed\n  queue run took about 2.5 hours last time. I'll be notified when it finishes. Once #2912 merges, I'll remove its\n  worktree and the two helper scripts.\n\n${foot(" · 1 shell")}`;
+eq("in the merge queue with its checks running: merge, not CI", backgroundWork(inQueue), { shells: 1, agents: 0, merge: true });
+eq("waiting on CI, then it joins the merge queue: CI", backgroundWork(`⏺ Waiting on CI, then it joins the merge queue.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
 
 // state.js
 const tab = { id: "tb1", status: "done" };
