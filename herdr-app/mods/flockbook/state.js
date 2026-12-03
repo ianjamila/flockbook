@@ -324,6 +324,14 @@ export function overlays(a) {
   const nw = a?.status === "working" && !out.some((o) => o.glyph === "⏳" || o.glyph === "🔍") ? nowWait(a.address) : null;
   if (nw === "review") out.unshift({ glyph: "🔍", group: "reviewwait", word: "waiting on a review", tip: "it waits on a Codex review job", wait: true });
   if (nw === "ci") out.unshift({ glyph: "⏳", group: "ci", word: "waiting on CI", tip: "it waits on CI", wait: true });
+  // …or watches its PR in the merge queue (owner 12-03 11:18): "Merging", live (the merge-queue bar), as a finished
+  // turn's merge watch reads; a title 🔀 "merging" becomes that live wait. Not once GitHub says the PR merged / closed.
+  if (nw === "merge") {
+    const m = out.find((o) => o.group === "merging");
+    const p = prOf(a?.address);
+    if (m) m.wait = true;
+    else if (p?.state !== "MERGED" && p?.state !== "CLOSED") out.unshift({ glyph: "🔀", group: "merging", word: "merging", tip: "it watches its PR go through the merge queue", wait: true });
+  }
   // Its shells alone, read as that CI / review watch, are that watch: no "⚙ 1 shell running" next to it (s29).
   if (b && (b.agents || !(b.ci || b.review))) out.push({ glyph: "⚙", group: "background", word: bgWords(b), tip: `its turn ended, but ${bgWords(b)} in the background`, agents: b.agents ?? 0, live: (b.agents ?? 0) > 0 || ((b.shells ?? 0) > 0 && !leftoverShells(a, b)) });
   // Finished with a hand-off (asks.js handoffGiven), nothing running behind it: the Overview's "Hand-off given".

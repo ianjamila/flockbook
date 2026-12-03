@@ -98,6 +98,14 @@ eq("working, Now line waits on a Codex job → Waiting on a review (pipeline sec
 eq("…its hint", S.subStatus(tab("cx", "working"))?.hint, "🔍 waiting on a review · ✅ results waiting");
 NOWW.cx = "ci";
 eq("working, Now line waits on CI → Waiting on CI", S.subStatus(tab("cx", "working"))?.key, "ci");
+// Owner 12-03 11:18 ("why isnt this showing that its in the merge queue"): a working tab watching its PR in the merge
+// queue is merging, with the merge-queue bar's live wait; not once GitHub says the PR merged.
+NOWW.cx = "merge";
+eq("working, Now line in the merge queue → Merging", S.subStatus(tab("cx", "working"))?.key, "merging");
+eq("…a live wait (the merge-queue bar)", S.overlays({ ...AGENTS.cx, address: "cx" }).find((o) => o.group === "merging")?.wait, true);
+PRS.cx = { pr: 2912, repo: "o/r", state: "MERGED" };
+eq("…not once the PR merged", S.overlays({ ...AGENTS.cx, address: "cx" }).some((o) => o.group === "merging"), false);
+delete PRS.cx;
 AGENTS.cx.status = "done"; NOWW.cx = "review";
 eq("a finished turn's old Now line is not live work", S.subStatus(tab("cx", "done"))?.key, "results");
 delete AGENTS.bw; delete AGENTS.cx; delete NOWW.cx;

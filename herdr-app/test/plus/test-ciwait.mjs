@@ -70,6 +70,11 @@ st.setShared("flockbook.now", { t1: { now: "Waiting for the round 10 Codex job",
 eq("nowWait: Codex job → review", asks.nowWait("t1"), "review");
 eq("nowWait: browser tests → ci", asks.nowWait("t2"), "ci");
 eq("nowWait: plain work → null", [asks.nowWait("t3"), asks.nowWait("nope"), asks.nowWait(null)], [null, null, null]);
+// Owner 12-03 11:18: a working tab watching its PR in the merge queue, whose Now line counts the queue's checks, is
+// merging, not waiting on CI; one that joins the queue only after CI stays CI.
+st.setShared("flockbook.now", { t4: { now: "Watching #2912 in the merge queue: 6 checks still running", steps: [], helpers: [] }, t5: { now: "Waiting for CI, then it goes through the merge queue", steps: [], helpers: [] } });
+eq("nowWait: in the merge queue with checks running → merge", asks.nowWait("t4"), "merge");
+eq("nowWait: CI first, the merge queue later → ci", asks.nowWait("t5"), "ci");
 eq("CI wins over review when both", backgroundWork(`⏺ Waiting for CI on #3; the Codex review is still running too.\n\n${foot(" · 1 shell")}`), { shells: 1, agents: 0, ci: true });
 
 // state.js: a ✅ tab (results) whose turn ended waiting on CI sits under "Waiting on CI" and counts as working.
