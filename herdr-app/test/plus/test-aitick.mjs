@@ -130,7 +130,7 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
   await w.ai.aboutTick({ soon: true });
   eq("unsupported: no call", w.calls, []);
   eq("unsupported: rewrite request dropped", w.st.data["flockbook.about.redo"] ?? {}, {});
-  eq("unsupported: reason shown", /this Mac/.test(w.st.data["flockbook.about"]?.["box/t7"]?.error ?? ""), true);
+  eq("unsupported: reason shown", /this computer/.test(w.st.data["flockbook.about"]?.["box/t7"]?.error ?? ""), true);
   eq("aboutSupported", [w.ai.aboutSupported("t1"), w.ai.aboutSupported("box/t7"), w.ai.aboutSupported("t9"), w.ai.aboutSupported(null)], [true, false, false, false]);
 }
 
