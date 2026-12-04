@@ -340,3 +340,47 @@ test("the tab row scrolls sideways with no scrollbar drawn over the pills", () =
   assert.ok("overflow_x_scroll" in row._a, "wheel and trackpad still scroll it");
   assert.ok(!("overflow_x_scrollbar" in row._a), "no bar");
 });
+
+// Catches: every copy of the bar running the shared ticks (the screen sync every 300 ms, the notch's timer every 500 ms): a
+// layout.select per copy, and a notch firing per copy; and a dead owner copy never replaced.
+test("the screen sync runs in one copy; another takes over when the owner stops ticking", () => {
+  const cxA = fakeCx(), cxB = fakeCx();
+  const a = new TopView(cxA), b = new TopView(cxB);
+  const sync = (cx) => cx.timers.find((t) => t.ms === 300).f;
+  const syncs = () => log.run.filter(([n]) => n === "layout.select").length;
+  const T = 5_000_000, real = Date.now;
+  try {
+    Date.now = () => T; sync(cxA)();
+    assert.equal(syncs(), 1, "the owner selected the screen");
+    // The other copy does not even look (the sync reads Herdr's lists): it would otherwise run every 300 ms in every copy.
+    let reads = 0; const lists = fake.spaces;
+    Object.defineProperty(fake, "spaces", { get() { reads++; return lists; }, set() {}, configurable: true });
+    try { sync(cxB)(); } finally { Object.defineProperty(fake, "spaces", { value: lists, writable: true, configurable: true, enumerable: true }); }
+    assert.equal(reads, 0, "a copy that does not hold the claim runs nothing");
+    fake.spaces[0].tabs.forEach((t) => { t.active = t.id === "tb-t2"; });
+    Date.now = () => T + 300; sync(cxA)(); sync(cxB)();
+    assert.equal(syncs(), 2, "the tab changed: still one select, from the owner");
+    // The owner (A) stops (its view is gone); B takes over once the claim has run out, and does not put the screen back.
+    Date.now = () => T + 600; sync(cxB)();
+    assert.equal(syncs(), 2, "within the claim: B waits");
+    Date.now = () => T + 600 + 2000; sync(cxB)();
+    assert.equal(syncs(), 2, "B took over from the last synced screen: nothing to select again");
+    fake.spaces[0].tabs.forEach((t) => { t.active = t.id === "tb-t1"; });
+    Date.now = () => T + 3000; sync(cxB)();
+    assert.equal(syncs(), 3, "and B follows the next tab change");
+  } finally { Date.now = real; }
+  void a; void b;
+});
+
+test("the notch's timer is spawned by the claim's holder only", () => {
+  const cxA = fakeCx(), cxB = fakeCx();
+  new TopView(cxA); new TopView(cxB);
+  const fire = (cx) => { const n = cx.tasks.length; cx.timers.find((t) => t.ms === 500).f(cx); return cx.tasks.length - n; };
+  const real = Date.now;
+  try {
+    Date.now = () => 6_000_000;
+    assert.deepEqual([fire(cxA), fire(cxB)], [1, 0], "A holds it");
+    Date.now = () => 6_000_000 + 3000;   // A stopped; its claim ran out
+    assert.deepEqual([fire(cxB), fire(cxA)], [1, 0], "B took it over");
+  } finally { Date.now = real; }
+});

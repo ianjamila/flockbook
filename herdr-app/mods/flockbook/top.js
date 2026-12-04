@@ -4,7 +4,7 @@
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, layout, window, settings, openOverlay, run, setAgentOrder, nextCommand, shared, setShared, props } from "herdr";
-import { quietGet } from "./quiet.js";   // the About lock: no redraw (owner 12-04 lag)
+import { quietGet, quietSet, quietClaim } from "./quiet.js";   // the About lock, the tick claims: no redraw (owner 12-04 lag)
 import { openMenu, tabItems, openMoveMenu } from "./menu.js";
 import { handoffCommand } from "./menu-handoff.js";
 import { spaceAgents, spaceTabs, activeTab, currentAgent, currentTerminal, tabLabel, plainLabel, sessionTitle, subStatus, withAsk, keepOrRename, screenFor, showTab, closeTab, openTerminal, showNeeds, icon, tabAgents, shownScreen,
@@ -43,6 +43,15 @@ export function statusMark(status, t) {
 }
 
 const SYNC_MS = 300;
+// Two ticks every copy of the bar used to run (the screen sync, the notch's timer and the front tab) change what every
+// copy sees alike, so one copy runs each: the copy whose token holds the claim, renewed by each of its ticks. A claim
+// not renewed for SYNC_CLAIM_MS / NOTCH_CLAIM_MS (that copy is gone: its view closed, a reload) is taken over by the next copy to tick.
+const KEY_SYNC_OWN = "flockbook.top.sync.owner";     // quiet.js: { at, token }
+const KEY_SYNC_SEEN = "flockbook.top.sync.seen";     // quiet.js: the screen the owner last synced, for the copy taking over
+const SYNC_CLAIM_MS = 2000;
+const KEY_NOTCH_OWN = "flockbook.top.notch.owner";   // quiet.js: { at, token }
+const NOTCH_CLAIM_MS = 2000;
+const newToken = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 // Room left of the bar for the macOS window buttons (no title bar), else a plain margin.
 export function lightsRoom() {
@@ -105,7 +114,16 @@ export function command(c, cx = null) {
 // to every copy, the first acts and the others see it in KEY_CMD and skip it.
 export function startTop(cx, owner) {
   owner.seen = undefined;
-  cx?.timer?.every(SYNC_MS, () => syncScreen(owner));
+  owner.token = newToken();
+  cx?.timer?.every(SYNC_MS, () => {
+    const held = owner.syncing;
+    owner.syncing = quietClaim(KEY_SYNC_OWN, owner.token, Date.now(), SYNC_CLAIM_MS);
+    if (!owner.syncing) return;
+    // Taking over from another copy: carry on from the screen it last synced, so a screen picked by hand is not put back.
+    if (!held) owner.seen = quietGet(KEY_SYNC_SEEN) ?? owner.seen;
+    syncScreen(owner);
+    quietSet(KEY_SYNC_SEEN, owner.seen);
+  });
   watchGrace(cx, owner);
   cx?.spawn?.(async (cx) => {
     for (;;) {
@@ -119,7 +137,12 @@ export function startTop(cx, owner) {
   cx?.spawn?.(async (cx) => { await loadSidebar(); cx.notify(); });
   // The notch (notch.js): every tick (0.5 s) this window's front tab is noted (only while it is the active window), and the
   // writer tick runs as its own task so nothing slow can hold the next firing (the claim, the master switch, publication).
-  cx?.timer?.every(NOTCH_MS, (cx) => { noteFront(Date.now()); cx.spawn(async (cx) => { await notchTimer(cx); }); });
+  // One copy runs both (quietClaim above); the writer's own claim (notch.js) still decides who writes.
+  cx?.timer?.every(NOTCH_MS, (cx) => {
+    if (!quietClaim(KEY_NOTCH_OWN, owner.token, Date.now(), NOTCH_CLAIM_MS)) return;
+    noteFront(Date.now());
+    cx.spawn(async (cx) => { await notchTimer(cx); });
+  });
   // The settings file, read again each minute (someone may edit it), and the update check (pollUpdate
   // asks the helper at most once an hour).
   // Also: whether a Flockbook update put the official helper over the patched one (patchcheck.js, every 10 min).
