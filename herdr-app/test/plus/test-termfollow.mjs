@@ -53,16 +53,16 @@ state.keepTerminal();
 eq("a preset size: clear of the tab list", opened.at(-1), { terminal: "t1", w: 250 + 727 - M - 132, h: Math.round(0.85 * 1055), at: null });
 settings.terminal_size = "custom";
 state.keepTerminal();
-// A click on another tab: the window shows that tab's terminal.
-opened.length = 0;
+// A click on another tab closes the window (owner 12-04 lag: following each switch reopened the window and showed
+// the tab's terminal twice at two sizes, a resize and a full repaint per switch); ⌃` opens it again.
+opened.length = 0; closed.length = 0;
 active = "tb2";
 state.keepTerminal();
-eq("another tab: its terminal", opened.map((o) => o.terminal), ["t2"]);
-eq("…shown", state.termShown()?.address, "t2");
-opened.length = 0;
+eq("another tab: the window closes, none opens", [opened.length, closed.length, state.termShown()], [0, 1, null]);
 state.keepTerminal();
-eq("…once", opened, []);
-// A tab with no terminal: the window closes.
+eq("…and stays closed", [opened.length, closed.length], [0, 1]);
+// A tab with no terminal: the window closes too.
+state.openTerminal(agentList[1]);
 closed.length = 0;
 active = "tb3";
 state.keepTerminal();
@@ -75,8 +75,9 @@ state.keepTerminal();
 eq("🔌 window for another tab stays", [opened.length, state.termShown()?.address], [0, "t2"]);
 active = "tb2";
 state.keepTerminal();
-eq("the shown tab changes to its own: stays (same terminal)", [opened.length, state.termShown()?.address], [0, "t2"]);
+eq("the shown tab changes (to its own): closed, the tab shows that terminal", [opened.length, state.termShown()], [0, null]);
 // Full size (⤢) covers the app on purpose: not fitted.
+state.openTerminal(agentList[1]);
 settings.terminal_size = "full";
 opened.length = 0;
 state.keepTerminal();

@@ -48,16 +48,20 @@ reset();
 tick();
 eq("…once", opened, []);
 
-// Away, then a click on another tab (its chat): it comes back on that tab's terminal.
+// Away, then a click on another tab (its chat): a tab switch, so it stays closed (owner 12-04 lag: the window no
+// longer follows tabs; the tab screen shows that tab's terminal, ⌃` opens the window again).
 state.showScreen("overview");
 tick();
 reset();
 active = "tb2";
 state.showScreen("chat");
 tick();
-eq("back on another tab: that tab's terminal", [opened, state.termShown()?.address], [["t2"], "t2"]);
+eq("back on another tab: stays closed", [opened, state.termShown()], [[], null]);
 
 // Away, then back to a tab with no terminal: nothing opens, and nothing is left to reopen later.
+active = "tb1";
+state.showScreen("chat"); tick();
+state.openTerminal(agentList[0]); tick();
 state.showScreen("needs");
 tick();
 reset();
@@ -83,6 +87,7 @@ tick();
 eq("…back to the chat: no second window", [opened.length, closed.length], [0, 0]);
 
 // Away, then the settings dialog (it opens over any screen): not back yet; then the chat: back.
+state.openTerminal(null); state.openTerminal(agentList[0]); tick();   // the window on the shown tab's terminal
 state.showScreen("overview"); tick();
 reset();
 state.showScreen("settings"); tick();
@@ -109,19 +114,27 @@ eq("Needs you: away at once (no sync)", [closed.length, state.termShown()], [1, 
 reset();
 active = "tb1";   // Herdr has not shown the clicked tab yet when the click runs
 state.showTab({ id: "tb2", name: "Two" });
-eq("a tab clicked: its terminal at once (no sync), not the tab still shown", opened, ["t2"]);
+eq("another tab clicked: a switch, nothing opens (owner 12-04)", opened, []);
 reset();
 tick(); tick();
 eq("…and the sync opens nothing more", [opened, closed], [[], []]);
+// Back to the terminal the window showed: at once, in the click (owner 11-13), and kept by the next sync.
+state.openTerminal(agentList[1]); tick();   // ⌃` on t2 while tb1 still shows
 state.showOverview();
 reset();
 state.showAgent("t2");   // tab tb1 still shows when the click runs
-eq("Open chat on an agent: its terminal at once", opened, ["t2"]);
-// A workspace clicked: that space's shown tab's terminal (sp2 shows tb4 → t4) at once, not the old space's first.
+eq("Open chat on the window's agent: its terminal at once", opened, ["t2"]);
+reset();
+active = "tb2";   // Herdr shows t2's tab
+tick();
+eq("…and the sync keeps it (the window is that tab's)", [opened, closed, state.termShown()?.address], [[], [], "t2"]);
+// A workspace clicked whose shown tab runs the window's terminal (sp2 shows tb4 → t4): at once.
+active = "tb1";
+state.openTerminal(null); state.openTerminal(agentList[2]); tick();
 state.showNeeds();
 reset();
 state.showSpace("sp2");
-eq("a workspace clicked: its shown tab's terminal at once", opened, ["t4"]);
+eq("a workspace clicked: the window's terminal at once", opened, ["t4"]);
 state.showNeeds();
 reset();
 state.openTab("sp1", { id: "tb3", name: "3" });

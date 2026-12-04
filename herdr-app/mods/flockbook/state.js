@@ -574,9 +574,10 @@ export function termDims(size, px) {
 }
 // `at`: the top left. Herdr uses it only for a window it has no spot for yet (one never dropped);
 // else the window opens where it was last put (tested 11-11).
-function terminalWindow(address, name, at = null) {
+// `tab`: the tab the window belongs to when the caller knows it before Herdr shows it (a click); else the shown one.
+function terminalWindow(address, name, at = null, tab = null) {
   setShared(KEY_TERM_FOR, { address, name });
-  setShared(KEY_TERM_TAB, activeTab()?.id ?? null);
+  setShared(KEY_TERM_TAB, tab ?? activeTab()?.id ?? null);
   const [width, height] = termWindowDims();
   setShared(KEY_TERM_DIMS, [width, height]);
   // No remembered spot (never dropped): centered in the work column, not over the tab list.
@@ -645,27 +646,30 @@ export async function readTermPlace(now = Date.now()) {
 // (0) Needs you and Overview take the whole work column: switching TO one puts the open window away (owner 11-13: it
 // covered Needs you, so a click there seemed to do nothing), switching back to a chat reopens it for the shown tab. A
 // window opened while one of them shows ("Answer in terminal") stays: only the switch puts it away.
-const KEY_TERM_AWAY = "flockbook.terminal.away";       // true while the window is put away for Needs you / Overview
+const KEY_TERM_AWAY = "flockbook.terminal.away";       // while the window is put away for Needs you / Overview: the address it showed
 const KEY_TERM_SCREEN = "flockbook.terminal.screen";   // the screen at the last sync, to see a switch
 const AWAY_SCREENS = new Set(["needs", "overview", "finished"]);
 // The switch to `screen`: puts the open window away (to Needs you / Overview) or brings it back (to anything else) for
 // `to` (undefined: the shown tab's terminal). Run by showScreen in the click (owner 11-13: coming back on the next
 // sync, a second later, was eye-straining) and by the sync for a switch made elsewhere. True when it opened or closed it.
+// It comes back only for the terminal it showed: back on another one is a tab switch, which closes it (owner 12-04).
 function stepTerminal(screen, to) {
   const before = shared(KEY_TERM_SCREEN) ?? null;
   if (screen !== before) setShared(KEY_TERM_SCREEN, screen);
   if (AWAY_SCREENS.has(screen)) {
     const opened = shared(KEY_TERM);
     if (AWAY_SCREENS.has(before) || !opened) return false;
-    setShared(KEY_TERM, null); closeOverlay(opened); setShared(KEY_TERM_AWAY, true);
+    const was = termShown()?.address ?? true;
+    setShared(KEY_TERM, null); closeOverlay(opened); setShared(KEY_TERM_AWAY, was);
     return true;
   }
   // The settings dialog opens over any screen: not "back to a chat" yet.
-  if (!shared(KEY_TERM_AWAY) || screen === "settings") return false;
+  const away = shared(KEY_TERM_AWAY);
+  if (!away || screen === "settings") return false;
   setShared(KEY_TERM_AWAY, null);
   const cur = shared(KEY_TERM) ? null : to === undefined ? currentTerminal() : to;
-  if (!cur) return false;
-  setShared(KEY_TERM, terminalWindow(cur.address, agentName(cur)));
+  if (!cur || (typeof away === "string" && cur.address !== away)) return false;
+  setShared(KEY_TERM, terminalWindow(cur.address, agentName(cur), null, cur.tab ?? null));
   return true;
 }
 export function keepTerminal() {
@@ -674,12 +678,10 @@ export function keepTerminal() {
   const open = shared(KEY_TERM), shown = termShown();
   if (!open || !shown) return;
   const tab = activeTab()?.id ?? null;
-  if (tab && tab !== shared(KEY_TERM_TAB)) {
-    setShared(KEY_TERM_TAB, tab);
-    const cur = currentTerminal();
-    if (!cur) { setShared(KEY_TERM, null); closeOverlay(open); return; }
-    if (cur.address !== shown.address) { setShared(KEY_TERM, terminalWindow(cur.address, agentName(cur))); return; }
-  }
+  // A tab switch closes the window (owner 12-04 lag): following it reopened the window each switch and showed the
+  // tab's terminal twice, at two sizes (a resize and a full repaint per switch). The tab screen shows that terminal;
+  // ⌃` opens the window again.
+  if (tab && tab !== shared(KEY_TERM_TAB)) { setShared(KEY_TERM, null); closeOverlay(open); return; }
   const was = shared(KEY_TERM_DIMS), now = termWindowDims();
   if (!Array.isArray(was) || Math.abs(was[0] - now[0]) >= 2 || Math.abs(was[1] - now[1]) >= 2) setShared(KEY_TERM, terminalWindow(shown.address, shown.name));
 }
