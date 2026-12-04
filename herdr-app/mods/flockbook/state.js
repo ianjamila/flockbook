@@ -1,7 +1,7 @@
 // What every view agrees on: the agent shown in the chat, and the screen in the stack.
 // Kept in shared() so the copies of this mod (one per layout block) see the same value.
 import { focused, shared, setShared, run, openOverlay, closeOverlay, appHome, readTextFile, panes, settings } from "herdr";
-import { agents, spaces } from "./parked.js";
+import { agents, agentsOfTab, spaces } from "./parked.js";
 import { loadConfig, updateSeen, setting, setSetting, setSettings } from "./config.js";
 import { gripFrame, geom, fitTerm, fitRoom, overlayPx, termAt } from "./termresize.js";
 import { askOf, prOf, bgOf, bgWords, askMark, handoffOf, nowWait, endedOf } from "./asks.js";
@@ -142,7 +142,7 @@ export function spaceAgents() {
 export function activeSpace() { return spaces().find((s) => s.active) ?? null; }
 export function spaceTabs() { return (activeSpace()?.tabs ?? []).filter((t) => !t.settled); }
 export function activeTab() { return activeSpace()?.tabs?.find((t) => t.active) ?? null; }
-export function tabAgents(id) { return agents().filter((a) => a.tab === id); }
+export function tabAgents(id) { return agentsOfTab(id); }
 
 // The agent the chat shows: an agent of the shown tab (the one picked here, else the focused one,
 // else the first). Null when that tab has no agent. Without tab data, any agent of the space.

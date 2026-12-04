@@ -14,7 +14,8 @@ import { NeedsView } from "../mods/flockbook/needs.js";
 import { SessionsView } from "../mods/flockbook/sessions.js";
 import { TabsView } from "../mods/flockbook/tabs.js";
 import Flockbook from "../mods/flockbook/main.js";
-import { agents as parkedAgents, spaces as parkedSpaces } from "../mods/flockbook/parked.js";
+import { agents as parkedAgents, spaces as parkedSpaces, withSnapshot } from "../mods/flockbook/parked.js";
+import { tabAgents } from "../mods/flockbook/state.js";
 
 const tab = (id, index, extra = {}) => ({ id, index, name: String(index), named: false, active: false, status: null, panes: 1, zoomed: false, settled: false, settled_at: null, changed_at: null, working_since: null, ...extra });
 const reads = { agents: 0, spaces: 0 };
@@ -130,4 +131,21 @@ test("Needs you: one tick reads each of Flockbook's shared maps at most once", (
   const r = Object.fromEntries(MAPS.map((k) => [k, counts[k] ?? 0]));
   assert.ok(r["flockbook.asks"] >= 1, "the tick looked at the asks");
   assert.ok(Object.values(r).every((n) => n <= 1), `tick read ${JSON.stringify(r)}`);
+});
+
+// #28: tabAgents filtered the whole agent list on every call (a row asks several times). Inside a render it reads a map built
+// once; fails if the map is stale (a later render, or a call outside one, sees the old agents) or differs from the old filter.
+test("tabAgents: one map per snapshot, the same agents as a filter, fresh in the next render", () => {
+  const filter = (id) => parkedAgents().filter((a) => a.tab === id);
+  withSnapshot(() => {
+    reads.agents = 0;
+    for (const tb of ["tb-a1", "tb-a2", "tb-b3", "tb-none"]) assert.deepEqual(tabAgents(tb), filter(tb), tb);
+    for (let i = 0; i < 20; i++) tabAgents("tb-a1");
+    assert.ok(reads.agents <= 2, `Herdr's agents read ${reads.agents}× for 24 look-ups`);
+    tabAgents("tb-a1").pop();
+    assert.equal(tabAgents("tb-a1").length, 1, "a caller's own array: changing it leaves the map alone");
+  });
+  fake.agents = [...fake.agents, agent("a5", "working", { tab: "tb-a1" })];
+  assert.deepEqual(tabAgents("tb-a1").map((a) => a.address), ["a1", "a5"], "outside a snapshot: fresh");
+  withSnapshot(() => assert.deepEqual(tabAgents("tb-a1").map((a) => a.address), ["a1", "a5"], "the next snapshot: fresh"));
 });

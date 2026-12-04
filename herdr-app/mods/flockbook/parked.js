@@ -127,6 +127,17 @@ export function agents() {
   if (snap) return (snap.agents ??= readAgents()).slice();
   return readAgents();
 }
+// The agents of one tab, from a map built once per snapshot (#28: tabAgents filtered the whole list for every call, and a
+// row asks several times). The map lives in the snapshot, so it is dropped with the render and never outlives its data.
+// Outside a snapshot there is nothing to key it on: a plain filter. Callers get their own array.
+export function agentsOfTab(id) {
+  if (!snap) return readAgents().filter((a) => a.tab === id);
+  if (!snap.byTab) {
+    const m = (snap.byTab = new Map());
+    for (const a of (snap.agents ??= readAgents())) { const l = m.get(a.tab); if (l) l.push(a); else m.set(a.tab, [a]); }
+  }
+  return (snap.byTab.get(id) ?? []).slice();
+}
 function readAgents() {
   const base = herdrAgents();
   const extra = parkedAgents(base);

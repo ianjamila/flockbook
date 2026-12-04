@@ -186,18 +186,21 @@ function list(t, view) {
   const lineOn = dragging && dropPlace(tabs, dragging) >= 0 ? dragging.target : null;
   const stop = (_e, cx) => cx.stop_propagation();
   const bars = progressOn().list;
+  // Read once per redraw, not once per row (#28): the dance switch, the theme's darkness, the list's measured width.
+  const danceOn = setting("dance"), dark = settings()?.dark !== false, listW = shared(KEY_LIST_W) ?? 250;
   // A tab's agent, status, row parts and bar look: once per tab per redraw (the label columns read every shown row's).
   const looks = new Map();
   const lookOf = (tab) => {
     if (looks.has(tab.id)) return looks.get(tab.id);
     const a = tabAgents(tab.id)[0] ?? null;
     const need = needReason(a), status = tabStatus(tab);
-    const parts = rowParts({ label: tabLabel(tab), ss: subStatus(tab), title: sessionTitle(a), need, index: all ? null : tab.index });   // ⌘1–⌘9 only in a workspace's own list
+    const ss = subStatus(tab);
+    const parts = rowParts({ label: tabLabel(tab), ss, title: sessionTitle(a), need, index: all ? null : tab.index });   // ⌘1–⌘9 only in a workspace's own list
     // The progress bar (progress.js): null with the switch off, so the row is today's.
     // A tab with a need is amber whatever its own status (a finished turn that ends in an ask); the mark and dance keep `status`.
     // Its info line starts with the row's background-work line (parts.sub), which then leaves the name (owner 12-03).
     const look = a ? barLook({ on: bars, status: need ? "blocked" : status, entry: progressOf(a.address), need, step: nowOf(a.address)?.now ?? null, sub: parts.sub }) : null;
-    const v = { a, need, status, parts, look };
+    const v = { a, need, status, parts, look, ss };
     looks.set(tab.id, v);
     return v;
   };
@@ -214,11 +217,12 @@ function list(t, view) {
     const own = space ? (space.tabs ?? []).filter((x) => !x.settled) : tabs;   // the tab's own workspace, for the menu
     const open = () => (space ? openTab(space.id, tab) : showTab(tab));
     const show = () => (pickAt ? requestPick(mode, pickAt) : open());
-    const { a, need, status, parts, look } = lookOf(tab);
-    const tone = look ? barColor(look.tone, settings()?.dark !== false) : null;
+    const { a, need, status, parts, look, ss } = lookOf(tab);
+    const tone = look ? barColor(look.tone, dark) : null;
     // The list is 250 px until measured; minus the scroll area's, the row's and the list border's side room.
-    const trackW = look ? Math.max(40, (shared(KEY_LIST_W) ?? 250) - 1 - 12 - 8 - 4) : 0;
+    const trackW = look ? Math.max(40, listW - 1 - 12 - 8 - 4) : 0;
     const moved = movedBadge(a?.address);
+    const sg = suggestBadge(a, t, `vsg-${tab.id}`);
     // Blocked on an MCP server's input request (s10, as the sidebar's 🔌): one click opens its terminal to answer.
     const mcp = a?.status === "blocked" ? elicitOf(a.address) : null;
     const line = lineOn?.id === tab.id ? lineOn : null;
@@ -252,7 +256,7 @@ function list(t, view) {
     // A bar row is compact (owner 12-03): a 22 px first line and no empty status slot.
     const first = look ? h_flex().w_full().min_h(22).gap(8).items_center() : el;
     first
-      .child(programMark(a, t, lit ? t.foreground : t.muted, dances({ agent: a, status, setting: setting("dance") }) ? `vdance-${tab.id}` : null))
+      .child(programMark(a, t, lit ? t.foreground : t.muted, dances({ agent: a, status, setting: danceOn }) ? `vdance-${tab.id}` : null))
       // A working row with a bar has no status mark (the icon's dance is its sign) and no empty slot either (owner 12-03).
       .when(markFor(status, look) !== "blank", (el) => el.child(statusMark(status, t)))
       .child(name)
@@ -260,7 +264,7 @@ function list(t, view) {
       .when(Boolean(mcp), (el) => el.child(div().id(`vmcp-${tab.id}`).flex_none().px(3).rounded(4).text_size(12).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(mcp ? `MCP “${mcp.server}” asks for input: click to answer in its terminal` : "")
         .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); answerInTerminal(a); }).child("🔌")))
-      .when(Boolean(suggestBadge(a, t, `vsg-${tab.id}`)), (el) => el.child(suggestBadge(a, t, `vsg-${tab.id}`)))
+      .when(Boolean(sg), (el) => el.child(sg))
       // Moved here by the auto-mover in the last few minutes (automove.js).
       .when(Boolean(moved), (el) => el.child(div().id(`vmoved-${tab.id}`).flex_none().flex().items_center().text_color(t.accent)
         .tooltip(badgeTip(moved)).child(svg(icon("moved")).size(12))))
@@ -286,7 +290,6 @@ function list(t, view) {
         .child(div().id(`vinfo-${tab.id}`).w_full().truncate().text_size(11.5).font_weight(400).text_color(look.tone === "working" ? t.muted : tone).child(look.info));
     }
     if (!a) return el;
-    const ss = subStatus(tab);
     return withHover("vt", el, tab, t, { title: sessionTitle(a) ?? tabLabel(tab), extra: [ss?.tip, look?.tip, parts.key ? `${parts.key} shows this tab` : null], always: true, anchor: "right_center", onOpen: open });   // opens to the LEFT of the row: never over the rows below (owner 11-12)
   };
 
