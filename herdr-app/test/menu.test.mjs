@@ -146,3 +146,11 @@ test("renameTo: unchanged auto name stays automatic; empty gives naming back; ty
   assert.equal(renameTo("", { name: "201 report", auto: false }), "");
   assert.equal(renameTo("  Payroll   run ", { name: "x", auto: true }), "Payroll run");
 });
+// Review 12-04: a name someone typed opens as typed ("🔥 Deploy"), so Enter without an edit renames nothing.
+test("the rename box shows a typed name with its symbols", () => {
+  const named = { ...fake.spaces[0].tabs[1], named: true, name: "🔥 Deploy" };
+  fake.spaces[0].tabs[1] = named;
+  act({ act: "rename", args: { tab: named.id } });
+  const open = log.overlays.filter((x) => x?.props?.view === "rename").at(-1);
+  assert.deepEqual(open.props, { view: "rename", tab: "tb2", name: "🔥 Deploy", auto: false });
+});

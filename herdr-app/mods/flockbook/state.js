@@ -441,7 +441,7 @@ export function autoNamed(tab, a = tabAgents(tab.id)[0]) {
 export const RENAME_W = 460, RENAME_H = 168;
 export function keepOrRename(tab) {
   return openOverlay({ mod: "flockbook", kind: "dialog", width: RENAME_W, height: RENAME_H,
-    props: { view: "rename", tab: tab.id, name: plainLabel(tab), auto: autoNamed(tab) } });
+    props: { view: "rename", tab: tab.id, name: autoNamed(tab) ? plainLabel(tab) : tab.name, auto: autoNamed(tab) } });   // a typed name as typed
 }
 
 export function showAgent(address) {

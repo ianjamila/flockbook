@@ -413,7 +413,11 @@ export const aboutOf = (address) => aboutEntry(address)?.text ?? null;
 export const aboutMore = (address) => aboutEntry(address)?.more ?? null;
 // The tab name state.js agentName shows (owner 12-04, item 8): the AI name written for the current title; none with
 // About lines off (today's look). state.js cannot import this file (ai → state would loop), so it is handed over.
-setNameReader((a) => (a && setting("about_line") !== "off" ? nameFor(aboutEntry(a.address), sessionTopic(a) ?? a.title ?? "") : null));
+// Per label, per frame: the cached entry first, the setting only for an entry that has a name (review 12-04).
+setNameReader((a) => {
+  const e = a ? aboutEntry(a.address) : null;
+  return e?.name && setting("about_line") !== "off" ? nameFor(e, sessionTopic(a) ?? a.title ?? "") : null;
+});
 export const rewriting = (address) => Boolean(address && shared(KEY_REDO)?.[address]);
 // "Rewrite About line": queued for the tick (top.js serves the command and runs the tick soon). Each request is a
 // newer generation than the last, so one asked while a rewrite runs is not lost (s13 Codex P3).
@@ -555,7 +559,7 @@ export async function aboutTick({ soon = false } = {}) {
       if (!force && !aboutDue(old, title, Date.now(), ABOUT_REDO_MS, a.status === "working")) continue;
       // Idle or done for hours and it has a line already: left alone until it works again (Fable 11-12).
       if (!force && old && idleFor(a, Date.now()) > IDLE_MS) continue;
-      const fail = (kind, error) => putEntry(a.address, { ...(shared(KEY_ABOUT)?.[a.address] ?? old ?? {}), title, triedAt: Date.now(), error, errorKind: kind });
+      const fail = (kind, error) => putEntry(a.address, { name: null, ...(shared(KEY_ABOUT)?.[a.address] ?? old ?? {}), title, triedAt: Date.now(), error, errorKind: kind });
       // The screen decides even a pause: the remembered account can be another session's (a reused address; live
       // 11-12: a tab remembered as one account, its screen showing the other). A tab is due at most every 5 min after a
       // failure (aboutDue).
