@@ -11,6 +11,7 @@
 // showed as "Merging"): the PR's number comes from the merge hand-off, or from a "#N is merged" line on screen, and
 // GitHub says (gh pr view, at most every 2 minutes per tab, only while a 🔀 without a hand-off shows).
 import { hc, shared, setShared, exec, panes, home, appHome, readTextFile, writeTextFile } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { agents, snapShared, awayOf } from "./parked.js";
 import { setting } from "./config.js";
 import { progressStep, keepAddresses } from "./progress.js";
@@ -602,14 +603,14 @@ export function asksLockFree(busy, now, loadedAt = LOADED_AT) {
   return !Number.isFinite(at) || at < loadedAt || now - at >= BUSY_MS;
 }
 export async function asksTick() {
-  const now = Date.now(), at = shared(KEY_AT);
+  const now = Date.now(), at = quietGet(KEY_AT);
   if (at && now - at < TICK_MS - 2000) return;
-  if (!asksLockFree(shared(KEY_BUSY), now)) return;
+  if (!asksLockFree(quietGet(KEY_BUSY), now)) return;
   const token = `${now}-${Math.random().toString(36).slice(2, 10)}`;
-  setShared(KEY_AT, now);
-  setShared(KEY_BUSY, { at: now, token });
+  quietSet(KEY_AT, now);
+  quietSet(KEY_BUSY, { at: now, token });
   // Only this tick's own lock is cleared (a copy loaded later may hold a newer one).
-  try { await tickOnce(); } finally { if (shared(KEY_BUSY)?.token === token) setShared(KEY_BUSY, null); }
+  try { await tickOnce(); } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
 }
 async function tickOnce() {
   const out = {};

@@ -10,6 +10,7 @@
 // Also: the tab menu's "Move to <workspace>" (a "flockbook.move-to:<t>:<space>" command → requestMove → serveMoveRequest
 // in the top bar, which has a timer; the menu popup closes at once), and the "moved here" badge a tab gets for BADGE_MS after an automatic move (movedBadge).
 import { terminals, panes, run, hc, exec, home, appHome, readTextFile, writeTextFile, shared, setShared, notify } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { spaces, agents } from "./parked.js";
 import * as sidecar from "./sidecar.js";
 import { setting, expandHome } from "./config.js";
@@ -145,9 +146,9 @@ async function parkAndAdopt(cx, address, target) {
 // One look at every session in a "~" space. Runs in one copy of the mod at a time.
 export async function autoMoveTick(cx) {
   if (setting("auto_move") !== "on" || !projects().length) return;
-  const now = Date.now(), at = shared(KEY_AT);
+  const now = Date.now(), at = quietGet(KEY_AT);
   if (at && now - at < TICK_MS - 2000) return;
-  setShared(KEY_AT, now);
+  quietSet(KEY_AT, now);
   await learnHomes();
   const done = { ...(await loadDone()) };
   let changed = false;
@@ -209,7 +210,7 @@ export const KEY_SUGGEST = "flockbook.move.suggest";   // { [address]: { space, 
 export const suggestOf = (address) => (address ? shared(KEY_SUGGEST)?.[address] ?? null : null);
 const scored = new Map();   // key → { at, s }: log scores, at most every RECHECK_MS per session (this copy)
 export async function suggestTick() {
-  const now = Date.now(), at = shared("flockbook.move.suggest.at");
+  const now = Date.now(), at = quietGet("flockbook.move.suggest.at");
   if (at && now - at < TICK_MS - 2000) return;
   setShared("flockbook.move.suggest.at", now);
   // No project workspaces set (the "projects" setting): nothing to suggest, and no log is read.

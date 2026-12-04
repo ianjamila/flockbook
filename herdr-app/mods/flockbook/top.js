@@ -4,6 +4,7 @@
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, layout, window, settings, openOverlay, run, setAgentOrder, nextCommand, shared, setShared, props } from "herdr";
+import { quietGet } from "./quiet.js";   // the About lock: no redraw (owner 12-04 lag)
 import { openMenu, tabItems, openMoveMenu } from "./menu.js";
 import { handoffCommand } from "./menu-handoff.js";
 import { spaceAgents, spaceTabs, activeTab, currentAgent, currentTerminal, tabLabel, plainLabel, sessionTitle, subStatus, withAsk, keepOrRename, screenFor, showTab, closeTab, openTerminal, showNeeds, icon, tabAgents, shownScreen,
@@ -138,7 +139,7 @@ export function startTop(cx, owner) {
   cx?.timer?.after?.(8000, (cx) => cx.spawn(async () => { await aboutTick(); }));
   // A rewrite asked for: within 2 s, not at the next minute (the tick's lock keeps it to one run at a time).
   // Same lock test as the tick (s13: an expired lock left by a reload no longer blocks it for good).
-  cx?.timer?.every(2000, (cx) => { if (Object.keys(shared(KEY_REDO) ?? {}).length && lockFree(shared(KEY_BUSY), Date.now())) cx.spawn(async () => { await aboutTick({ soon: true }); }); });
+  cx?.timer?.every(2000, (cx) => { if (Object.keys(shared(KEY_REDO) ?? {}).length && lockFree(quietGet(KEY_BUSY), Date.now())) cx.spawn(async () => { await aboutTick({ soon: true }); }); });
   // What changed in each tab, for the Overview's "Since you last looked" and Needs you's "waiting 2 h" (history.js;
   // free, no model call).
   cx?.timer?.every(HISTORY_TICK_MS, () => historyTick());

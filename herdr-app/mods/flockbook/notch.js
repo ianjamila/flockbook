@@ -6,7 +6,8 @@
 // do. One observed click authorises at most one action, on the exact request shown (R1-R5, R15, R19).
 import { randomBytes } from "crypto";
 import { exec, readTextFile, writeTextFile, shared, setShared, appHome, focused, window } from "herdr";
-import { machineOf, sessionTitle, needing, needReason, finished, shownScreen, currentAgent, reenterRuns, showAgent } from "./state.js";
+import { quietGet, quietSet } from "./quiet.js";   // the writer claim and the tab in front: no redraw (owner 12-04 lag)
+import { machineOf, sessionTitle, needing, needReason, finished, shownScreen, currentAgent, reenterRuns, openAgent } from "./state.js";
 import { agents, withSnapshot } from "./parked.js";
 import { setting } from "./config.js";
 import { alertOn, readNotchFlag, setAlert, KEY_NOTCH_PROBLEM } from "./alerts.js";
@@ -251,8 +252,8 @@ const agentOf = (n, mem) => mem.ids.get(n.id).address;
 // The writer's 0.5 s timer (R3, R8-R11, R18-R22). One copy of the mod writes state.json: the one holding a short shared
 // claim. Slow work (a remote card read) runs in the background and never blocks the handler, so the claim, the master
 // switch and the publication always go on. Every side effect goes through `deps`, so tests can pause and fake them.
-export const KEY_NOTCH_BUSY = "flockbook.notch.busy";    // shared: { at, token } of the writer, renewed every 2 s
-export const KEY_NOTCH_FRONT = "flockbook.notch.front";  // shared: { address, at }: the tab in front, valid 4 s
+export const KEY_NOTCH_BUSY = "flockbook.notch.busy";    // quiet.js: { at, token } of the writer, renewed every 2 s
+export const KEY_NOTCH_FRONT = "flockbook.notch.front";  // quiet.js: { address, at }: the tab in front, valid 4 s
 export const NOTCH_MS = 500;      // the timer's tick; a read that lands between ticks also publishes at once (publishNow)
 export const RENEW_MS = 2000;      // the claim is renewed this often (the only periodic shared write, R21)
 export const CLAIM_MS = 6000;      // and expires this long after its last renewal
@@ -282,7 +283,7 @@ function dropMemory(st) {
 }
 // This copy's claim is the standing one and has not run out.
 export function mine(deps) {
-  const claim = deps.shared(KEY_NOTCH_BUSY);
+  const claim = deps.quietGet(KEY_NOTCH_BUSY);
   return claim?.token === deps.state.token && deps.now() - claim.at < CLAIM_MS;
 }
 
@@ -311,9 +312,9 @@ export function noteFront(now = Date.now(), deps = defaultDeps) {
     const win = deps.window();
     if (win?.platform !== "macos" || !win.active) return;
     const address = deps.shownScreen() === "chat" ? deps.currentAgent()?.address ?? null : deps.focused()?.terminal ?? null;
-    const rec = deps.shared(KEY_NOTCH_FRONT);
+    const rec = deps.quietGet(KEY_NOTCH_FRONT);
     if (rec && rec.address === address && now - rec.at < FRONT_REFRESH_MS) return;
-    deps.setShared(KEY_NOTCH_FRONT, { address, at: now });
+    deps.quietSet(KEY_NOTCH_FRONT, { address, at: now });
   } catch { /* the next tick tries again */ }
 }
 
@@ -399,7 +400,7 @@ function gatherBody(st, deps, now, all, need, fin) {
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
   const base = (a) => ({ address: a.address, title: sessionTitle(a) ?? "", where: a.space_name ?? "" });
   const handoffOf = (a) => st.hand.get(a.address)?.value ?? null;
-  const rec = deps.shared(KEY_NOTCH_FRONT);
+  const rec = deps.quietGet(KEY_NOTCH_FRONT);
   return {
     needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: !e || holding(e, now), askLine: deps.askLine(a.address), ...bar(a, "blocked") }; }),
     agents: all.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, status: a.status, handoff: handoffOf(a) })),
@@ -535,11 +536,11 @@ async function firing(cx, now, deps) {
   const on = await deps.readFlag();
   if (!on) st.on = false;   // a read landing between ticks may publish only while the last firing saw the master switch on
   // (3) The standing claim is mine: renewed every 2 s, same generation. Free or run out: taken, new generation. Else not mine.
-  const claim = deps.shared(KEY_NOTCH_BUSY);
+  const claim = deps.quietGet(KEY_NOTCH_BUSY);
   if (claim?.token === st.token) {
-    if (now - claim.at >= RENEW_MS) deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
+    if (now - claim.at >= RENEW_MS) deps.quietSet(KEY_NOTCH_BUSY, { at: now, token: st.token });
   } else if (!claim || now - claim.at >= CLAIM_MS) {
-    deps.setShared(KEY_NOTCH_BUSY, { at: now, token: st.token });
+    deps.quietSet(KEY_NOTCH_BUSY, { at: now, token: st.token });
     dropMemory(st); st.folder = null; st.epoch = nextEpoch(st.epoch);
   } else { dropMemory(st); st.epoch = nextEpoch(st.epoch); return; }
   // (4)
@@ -659,7 +660,7 @@ export async function runAction(cx, mem, entry, deps) {
     if (entry.kind === "switch") {
       if (!SWITCHES.has(entry.text) || (entry.choice !== 0 && entry.choice !== 1)) return;
       await deps.setAlert(entry.text, entry.choice === 1);
-    } else if (entry.kind === "open") deps.showAgent(binding.address);
+    } else if (entry.kind === "open") deps.openAgent(binding.address);
     else if (entry.kind === "copy") await copyPrompt(c);
     else if (entry.kind === "reenter") await reenterRun(c);
     else await answerKey(c);
@@ -787,11 +788,11 @@ export const defaultDeps = {
   state: newWriterState(),
   now: () => Date.now(),
   platform: () => { try { return window()?.platform ?? null; } catch { return null; } },
-  appHome, exec, readTextFile, writeTextFile, shared, setShared,
+  appHome, exec, readTextFile, writeTextFile, shared, setShared, quietGet, quietSet,
   readFlag: readNotchFlag,
   card: (address) => sidecar.card(address), readHandoff,
   approve: sidecar.approve, answer: sidecar.answer, reenterHelper: sidecar.reenter, hasCommand: sidecar.hasCommand,
-  readFull, showAgent, setAlert,
+  readFull, openAgent, setAlert,
   agents, needing, finished, askLine: (address) => askLine(askOf(address)),
   progressOf, progressOn, nowOf, needReason,
   setting, alertOn, log: (message) => console.error(message),

@@ -15,7 +15,9 @@ export async function loadMod(file, fakes = {}) {
   src = src
     .replace(/^import\s+\*\s+as\s+(\w+)\s+from\s+"([^"]+)";/gm, (_, name, m) => `const ${name} = globalThis.__fk(${JSON.stringify(m)});`)
     .replace(/^import\s+\{([^}]*)\}\s+from\s+"([^"]+)";/gm, (_, names, m) => `const {${names.replace(/\s+as\s+/g, ": ")}} = globalThis.__fk(${JSON.stringify(m)});`);
-  globalThis.__fk = (m) => fakes[m] ?? (m === "./parked.js" ? herdrLists(fakes.herdr) : stub());
+  // quiet.js (locks and last-ran times, owner 12-04 lag): a working store per load unless the test passes its own.
+  const q = fakes["./quiet.js"] ?? fakeQuiet();
+  globalThis.__fk = (m) => fakes[m] ?? (m === "./parked.js" ? herdrLists(fakes.herdr) : m === "./quiet.js" ? q : stub());
   fs.mkdirSync(OUT, { recursive: true });
   const out = `${OUT}${file.replace(/\W/g, "_")}.${process.pid}.${++n}.mjs`;
   fs.writeFileSync(out, src);
@@ -29,6 +31,11 @@ export function fakeShared(init = {}) {
     shared: (k) => (k in data ? JSON.parse(JSON.stringify(data[k])) : undefined),
     setShared: (k, v) => { if (v === null || v === undefined) delete data[k]; else data[k] = JSON.parse(JSON.stringify(v)); },
   };
+}
+// A fake quiet.js: quietGet / quietSet over a plain object (`data`), copied like the real one.
+export function fakeQuiet(init = {}) {
+  const st = fakeShared(init);
+  return { data: st.data, quietGet: st.shared, quietSet: (k, v) => { st.setShared(k, v); return null; }, resetQuiet: () => { for (const k of Object.keys(st.data)) delete st.data[k]; } };
 }
 // The real config.js over a plain settings object (`file`: what config.json holds). Returns the loaded module, the
 // store behind it (`st.data["flockbook.config"].file` can be changed between calls) and the file object.

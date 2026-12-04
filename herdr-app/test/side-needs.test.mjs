@@ -10,6 +10,7 @@ import { FinishedView, RETRY_MS } from "../mods/flockbook/finished.js";
 import { TabsView } from "../mods/flockbook/tabs.js";
 import { KEY_AGENT, reentering, reenterRuns } from "../mods/flockbook/state.js";
 import { replyHandoff } from "../mods/flockbook/blocks.js";
+import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
 const tab = (id, status) => ({ id, status });
 
@@ -31,7 +32,15 @@ test("tab marks: up to 5 shown, else 3 and +N; monograms", () => {
   assert.equal(monogram("api"), "AP");
 });
 
+// Owner 12-04: with "Open tabs in" Terminal (the default) a workspace click shows its shown tab's terminals.
+test("side: a workspace click opens its shown tab on the terminals by default", () => {
+  const el = new SideView(fakeCx()).render(fakeCx());
+  byId(el, "space-sp2")._h.on_click({}, fakeCx());
+  assert.deepEqual(log.run.slice(-2), [["space.select", { id: "sp2" }], ["layout.select", { stack: "screen", child: "tab" }]]);
+});
+
 test("side: Needs you badge, one row per space, clicks run herdr commands", () => {
+  fake.shared[KEY_CONFIG] = { file: { open_in: "chat" }, bad: false, text: "{}" };   // "Open tabs in": Chat (default Terminal, owner 12-04)
   const el = new SideView(fakeCx()).render(fakeCx());
   assert.match(textOf(byId(el, "side-needs")), /Needs you 2/);
   assert.match(textOf(byId(el, "space-sp2")), /\+3/);

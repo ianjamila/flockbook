@@ -2,7 +2,7 @@
 // reaches the PC through Herdr), so an extra-round or merge ask there gets Needs you's and the chat strip's button, and
 // grantAsk sends the words through the helper (the local helper hands a `pc-wsl/t3` send to the PC's). A PC with no
 // Flockbook helper yet: the note says to open its chat (the install card is there). Run: node test-remoteasks.mjs
-import { loadMod, fakeShared } from "./loadmod.mjs";
+import { loadMod, fakeShared, fakeQuiet } from "./loadmod.mjs";
 
 let bad = 0;
 const eq = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", name, ok ? "" : `→ ${JSON.stringify(got)} want ${JSON.stringify(want)}`); };
@@ -27,12 +27,13 @@ async function setup({ screens, sendResult = { lines: [{ type: "done", result: "
     exec: async () => ({ code: 1, stdout: "", stderr: "" }),
     hc: async (args) => { if (args[0] === "read") { reads.push(args[1]); return screens[args[1]] != null ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }; } return { code: 1, stdout: "" }; },
   };
-  const m = await loadMod("asks.js", {
+  const q = fakeQuiet();
+  const m = await loadMod("asks.js", { "./quiet.js": q,
     herdr,
     "./sidecar.js": { send: async (t, words) => { sent.push([t, words]); return sendResult; } },
     "./config.js": { setting: () => "on" },
   });
-  return { m, st, reads, sent };
+  return { m, st, q, reads, sent };
 }
 
 const agent = (address, status = "idle", title = "Webshop") => ({ address, status, title, app: "claude-code", tab: `tab-${address}`, space: "sp" });
@@ -77,18 +78,20 @@ const agent = (address, status = "idle", title = "Webshop") => ({ address, statu
 // #6 (11-28): a reload cut off a running tick and left its lock: no tick ran for 5 minutes, so Needs you kept a fixed
 // tab. A lock older than this copy of the module is free at once; one taken after it still keeps other ticks out.
 {
-  const { m, st, reads } = await setup({ list: [agent("t1")], screens: { t1: screen("All done.") } });
-  st.setShared("flockbook.asks.busy", Date.now() - 60_000);   // left by the copy before the reload (old number shape)
+  const { m, st, q, reads } = await setup({ list: [agent("t1")], screens: { t1: screen("All done.") } });
+  q.quietSet("flockbook.asks.busy", Date.now() - 60_000);   // left by the copy before the reload (old number shape)
   await m.asksTick();
   eq("a lock left from before the reload: the tick runs at once", reads, ["t1"]);
-  eq("and its own lock is cleared after", st.data["flockbook.asks.busy"] ?? null, null);
+  eq("and its own lock is cleared after", q.data["flockbook.asks.busy"] ?? null, null);
+  // Owner 12-04 (Herdr lag): a setShared redraws every Flockbook copy, so the tick lock and last-ran time never go there.
+  eq("the tick wrote neither its lock nor its last-ran time to shared state", ["flockbook.asks.busy", "flockbook.asks.at"].filter((k) => k in st.data), []);
 }
 {
-  const { m, st, reads } = await setup({ list: [agent("t1")], screens: { t1: screen("All done.") } });
-  st.setShared("flockbook.asks.busy", { at: Date.now() + 1000, token: "other" });   // a live tick, started after this load
+  const { m, q, reads } = await setup({ list: [agent("t1")], screens: { t1: screen("All done.") } });
+  q.quietSet("flockbook.asks.busy", { at: Date.now() + 1000, token: "other" });   // a live tick, started after this load
   await m.asksTick();
   eq("a live tick's lock still keeps this copy out", reads, []);
-  eq("and is left in place", st.data["flockbook.asks.busy"]?.token, "other");
+  eq("and is left in place", q.data["flockbook.asks.busy"]?.token, "other");
   eq("a lock older than BUSY_MS is free (cut-off tick, same load)", m.asksLockFree({ at: 0 }, 5 * 60_000, -1), true);
 }
 

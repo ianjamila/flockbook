@@ -6,6 +6,7 @@ import { fakeCx } from "./fake-cx.mjs";
 import { agent, space, passBlockGrace } from "./fixtures.mjs";
 import { TopView } from "../mods/flockbook/top.js";
 import { KEY_AGENT } from "../mods/flockbook/state.js";
+import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
 const tab = (id, index, extra = {}) => ({ id, index, name: String(index), named: false, active: false, status: null, panes: 1, zoomed: false, settled: false, settled_at: null, changed_at: null, working_since: null, ...extra });
 
@@ -52,7 +53,18 @@ test("status marks: spinner while working, check when done, dot when blocked, ri
   assert.ok(kids("tab-tb-sh").some((k) => k.tag === "div" && k._a.border_color === "#dim"));
 });
 
+// Owner 12-04: "Open tabs in" defaults to Terminal. Fails if an agent tab still opens on the chat by default.
+test("Open tabs in Terminal (the default): an agent tab opens on its terminals, by click and when the shown tab changes", () => {
+  const el = new TopView(fakeCx()).render(fakeCx());
+  byId(el, "tab-tb-t2")._h.on_click({}, fakeCx());
+  assert.deepEqual(log.run, [["tab.select", { id: "tb-t2" }], ["layout.select", { stack: "screen", child: "tab" }]]);
+  log.run = [];
+  new TopView(fakeCx()).sync();
+  assert.deepEqual(log.run, [["layout.select", { stack: "screen", child: "tab" }]], "first look: the agent tab's terminals");
+});
+
 test("a click on a tab selects it: the chat for an agent tab, its terminals for a shell tab", () => {
+  fake.shared[KEY_CONFIG] = { file: { open_in: "chat" }, bad: false, text: "{}" };   // "Open tabs in": Chat (default Terminal, owner 12-04)
   const el = new TopView(fakeCx()).render(fakeCx());
   byId(el, "tab-tb-t2")._h.on_click({}, fakeCx());
   assert.deepEqual(log.run, [["tab.select", { id: "tb-t2" }], ["layout.select", { stack: "screen", child: "chat" }]]);
@@ -62,6 +74,7 @@ test("a click on a tab selects it: the chat for an agent tab, its terminals for 
 });
 
 test("the screen follows the shown tab when it changes (keys, new tab), not otherwise", () => {
+  fake.shared[KEY_CONFIG] = { file: { open_in: "chat" }, bad: false, text: "{}" };   // "Open tabs in": Chat (default Terminal, owner 12-04)
   const top = new TopView(fakeCx());
   top.sync();
   assert.deepEqual(log.run, [["layout.select", { stack: "screen", child: "chat" }]], "first look: the agent tab's chat");

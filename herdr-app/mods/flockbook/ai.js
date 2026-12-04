@@ -16,6 +16,7 @@
 // - "Rewrite About line" (hover link, tab menu) → KEY_REDO → done by the same one-copy tick, never alongside it.
 // - Tabs idle or done for IDLE_MS are left alone once they have a line.
 import { exec, hc, home, appHome, terminals, shared, setShared, readTextFile } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { agents, spaces, snapShared, awayOf, KEY_AWAY } from "./parked.js";
 import { setting } from "./config.js";
 import { sessionTopic } from "./state.js";
@@ -479,15 +480,15 @@ const lookedAt = new Map();
 export async function aboutTick({ soon = false } = {}) {
   const redo = shared(KEY_REDO) ?? {};
   if (setting("about_line") === "off" && !Object.keys(redo).length) return;
-  const start = Date.now(), at = shared(KEY_AT);
+  const start = Date.now(), at = quietGet(KEY_AT);
   if (!soon && at && start - at < ABOUT_TICK_MS - 2000) return;
   // One copy at a time: a lock with this run's own token. A run cut short (a mod reload) leaves its lock; it holds
   // for BUSY_MS at most (lockFree).
-  if (!lockFree(shared(KEY_BUSY), start)) return;
+  if (!lockFree(quietGet(KEY_BUSY), start)) return;
   const token = `${start}-${Math.random().toString(36).slice(2, 10)}`;
-  setShared(KEY_AT, start); setShared(KEY_BUSY, { at: start, token });
+  quietSet(KEY_AT, start); quietSet(KEY_BUSY, { at: start, token });
   // Still this run's lock and still in time: checked after the terminal reads, right before each model call.
-  const mine = () => shared(KEY_BUSY)?.token === token && Date.now() < start + BUSY_MS - LOCK_SPARE_MS;
+  const mine = () => quietGet(KEY_BUSY)?.token === token && Date.now() < start + BUSY_MS - LOCK_SPARE_MS;
   try {
     const live = new Set(agents().map((a) => a.address));
     // Gone tabs leave the cache, their remembered account and any rewrite asked for them.
@@ -563,5 +564,5 @@ export async function aboutTick({ soon = false } = {}) {
     }
     // Tabs on other machines: the lines their own Flockbook wrote (#11; a file read each, no model call).
     if (mine()) await awayTick(live, mine);
-  } finally { if (shared(KEY_BUSY)?.token === token) setShared(KEY_BUSY, null); }
+  } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
 }

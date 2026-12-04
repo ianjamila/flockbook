@@ -13,6 +13,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { hc, run, shared, setShared, machines as herdrMachines } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { icon } from "./state.js";
 
 export const KEY_MACHINES = "flockbook.machines";            // { at, list }: `hc machine ls`, temporary ones left out
@@ -43,16 +44,16 @@ export const knownMachines = () => shared(KEY_MACHINES)?.list ?? [];
 // Asks hc for the machines, at most once per MACHINES_MS across every copy of the sidebar; a failed ask keeps the
 // last list. `now`: for tests.
 export async function machinesTick(now = Date.now()) {
-  const was = shared(KEY_MACHINES), busy = shared(KEY_MACHINES_BUSY);
+  const was = shared(KEY_MACHINES), busy = quietGet(KEY_MACHINES_BUSY);
   if (was?.at && now - was.at < MACHINES_MS - 500) return;
   if (busy && now - busy < BUSY_MS) return;
-  setShared(KEY_MACHINES_BUSY, now);
+  quietSet(KEY_MACHINES_BUSY, now);
   try {
     const r = await hc(["machine", "ls", "--json"]);
     if (r?.code !== 0) return;
     const list = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
     setShared(KEY_MACHINES, { at: now, list });
-  } catch { /* hc away: keep the last list */ } finally { setShared(KEY_MACHINES_BUSY, null); }
+  } catch { /* hc away: keep the last list */ } finally { quietSet(KEY_MACHINES_BUSY, null); }
 }
 
 // A machine whose address now answers with another core (reinstalled or replaced): Connect re-adds it.

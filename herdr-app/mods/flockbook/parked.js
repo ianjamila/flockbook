@@ -8,6 +8,7 @@
 // as agents, with their tab's and space's status rolled up. A parked tab whose job finished shows "done" until you
 // look at it, then "idle", as Herdr does for its own agents.
 import { agents as herdrAgents, spaces as herdrSpaces, panes, focused, shared, setShared } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { call, hasCommand } from "./sidecar.js";
 
 export const KEY_PARKED = "flockbook.parked";       // terminal → { job, session, status, kind, name, changed, finished, seen }
@@ -53,7 +54,7 @@ export function merge(was, terminals, now, looked = lookedAt) {
 // One tick at a time across every copy of the mod (as asks.js): ask the helper while a candidate pane exists; drop
 // what was kept when none does.
 export async function parkedTick() {
-  const now = Date.now(), at = shared(KEY_AT), busy = shared(KEY_BUSY);
+  const now = Date.now(), at = quietGet(KEY_AT), busy = quietGet(KEY_BUSY);
   if (at && now - at < TICK_MS - 500) return;
   if (busy && now - busy < BUSY_MS) return;
   if (!candidates().length) {
@@ -62,14 +63,14 @@ export async function parkedTick() {
   }
   // An older helper has no `parked` command: nothing to show.
   if (!(await hasCommand("parked"))) return;
-  setShared(KEY_AT, now);
-  setShared(KEY_BUSY, now);
+  quietSet(KEY_AT, now);
+  quietSet(KEY_BUSY, now);
   try {
     const r = await call("parked");
     if (r.error) return;
     const line = r.lines.find((l) => l.type === "parked");
     if (line) setShared(KEY_PARKED, merge(shared(KEY_PARKED) ?? {}, line.terminals, now));
-  } finally { setShared(KEY_BUSY, null); }
+  } finally { quietSet(KEY_BUSY, null); }
 }
 
 // What a parked tab shows: the job's status, "done" while it finished after the owner last looked.

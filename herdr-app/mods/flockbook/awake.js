@@ -13,6 +13,7 @@
 // copy at a time) and keeps everything in ONE shared key; render reads it with snapShared and calls no host or helper
 // function (s33: Herdr cuts off a slow render).
 import { shared, setShared } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import * as sidecar from "./sidecar.js";
@@ -105,17 +106,17 @@ const put = (patch) => setShared(KEY_AWAKE, { ...(shared(KEY_AWAKE) ?? {}), ...p
 // `force` (the switch was just changed): runs even when another copy's tick is under way. Once per AWAKE_MS across
 // every copy of the top bar. `now`: tests.
 export async function awakeTick(now = Date.now(), { force = false } = {}) {
-  const busy = shared(KEY_BUSY);
+  const busy = quietGet(KEY_BUSY);
   if (!force && busy && now - busy < BUSY_MS) return false;
   // Another copy of the top bar looked a moment ago: once per AWAKE_MS across every copy (s37 review).
   const looked = shared(KEY_AWAKE)?.lookedAt;
   if (!force && looked && now - looked >= 0 && now - looked < AWAKE_MS - 500) return false;
-  setShared(KEY_BUSY, now);
+  quietSet(KEY_BUSY, now);
   const on = setting("stay_awake") === "on";
   const before = lineOf(shared(KEY_AWAKE), on, now)?.text;
   try { await step(now, on); }
   catch { /* the last state stays; the next tick looks again */ }
-  finally { setShared(KEY_BUSY, null); }
+  finally { quietSet(KEY_BUSY, null); }
   return lineOf(shared(KEY_AWAKE), on, now)?.text !== before;
 }
 

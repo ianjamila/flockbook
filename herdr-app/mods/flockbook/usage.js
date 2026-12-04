@@ -5,6 +5,7 @@
 // 120 s, and per account the latest week's lowest "left" wins (`newer`). Everything is kept in ONE shared key; render reads it with
 // snapShared and calls no helper or host function (s33: Herdr cuts off a slow render).
 import { shared, setShared, home, settings, readTextFile, exec, window as hostWindow } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import * as sidecar from "./sidecar.js";
@@ -230,15 +231,15 @@ async function ask(source, now, every) {
   const d = shared(KEY_USAGE);
   const was = d?.sources?.[source]?.asked;
   if (was && now - was < every - 500) return;
-  const busy = shared(KEY_USAGE_BUSY) ?? {};
+  const busy = quietGet(KEY_USAGE_BUSY) ?? {};
   if (busy[source] && now - busy[source] < BUSY_MS) return;
-  setShared(KEY_USAGE_BUSY, { ...busy, [source]: now });
+  quietSet(KEY_USAGE_BUSY, { ...busy, [source]: now });
   try {
     const a = await sidecar.call("usage", source === LOCAL ? [] : ["--machine", source, "--cache", sidecar.cachePath()]);
     if (a.error) store(source, { asked: now, ...(KEEP.has(a.error.code) ? {} : { lines: [] }) });
     else store(source, { asked: now, lines: carry(shared(KEY_USAGE)?.sources?.[source]?.lines, a.lines.filter((l) => l.type === "usage"), now) });
   } catch { /* the helper is away: the last readings stay */ }
-  finally { const b = { ...(shared(KEY_USAGE_BUSY) ?? {}) }; delete b[source]; setShared(KEY_USAGE_BUSY, b); }
+  finally { const b = { ...(quietGet(KEY_USAGE_BUSY) ?? {}) }; delete b[source]; quietSet(KEY_USAGE_BUSY, b); }
 }
 // This computer, then each connected machine (a machine not connected is not asked, and its old readings stay: they
 // are the freshest known until a newer one arrives). Once per USAGE_MS across every copy of the sidebar. `now`: tests.

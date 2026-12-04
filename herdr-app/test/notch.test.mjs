@@ -339,7 +339,7 @@ const A1 = { address: "t1", status: "blocked", title: "✳ Fix the login", space
 function world(extra = {}) {
   fakeHerdr.reset(); reenterRuns.clear(); reentering.clear();
   return { now: T0, shared: { [KEY_NOTCH_FLAG]: true }, files: new Map(), flag: true, folder: { owner: "me", mode: "700", type: "Directory", missing: false },
-    agents: [], needs: [], fin: [], cards: {}, holds: {}, settings: {}, usage: null, front: null, platform: "macos", rejectNext: 0, writes: [], sets: [], log: [], ...extra };
+    agents: [], needs: [], fin: [], cards: {}, holds: {}, settings: {}, usage: null, front: null, platform: "macos", rejectNext: 0, writes: [], sets: [], quiet: {}, qsets: [], log: [], ...extra };
 }
 function copy(w, name = "A", over = {}) {
   const st = newWriterState();
@@ -361,6 +361,8 @@ function copy(w, name = "A", over = {}) {
       w.files.set(p, text); w.writes.push({ by: name, p, text, at: w.now });
     },
     shared: (k) => w.shared[k], setShared: (k, v) => { w.shared[k] = v; w.sets.push([name, k, v, w.now]); },
+    // quiet.js: the claim and the front tab (owner 12-04 lag: kept out of shared state, whose writes redraw every view).
+    quietGet: (k) => w.quiet[k], quietSet: (k, v) => { if (v == null) delete w.quiet[k]; else w.quiet[k] = v; w.qsets.push([name, k, v, w.now]); },
     readFlag: async () => { const h = w.flagHold?.shift(); if (h) await h; return w.flagFn ? w.flagFn() : w.flag; },
     card: async (a) => {
       note("card", a);
@@ -379,7 +381,7 @@ function copy(w, name = "A", over = {}) {
     reenterHelper: async (a, text, seen) => { note("reenter", a, text, seen.path); if (w.reenterHold) await w.reenterHold; return w.replies?.reenter ?? SENT; },
     hasCommand: async () => w.hasReenter ?? true,
     readFull: async (a, file) => { note("full", a, file); return w.full ?? { text: "FULL PROMPT TEXT" }; },
-    showAgent: (a) => note("open", a),
+    openAgent: (a) => note("open", a),
     setAlert: async (k, on) => note("alert", k, on),
     log: () => {},   // tests that assert on logging pass their own
     ...over };
@@ -390,7 +392,7 @@ const fire = async (d, w, t) => { w.now = T0 + t; await notchTimer({}, T0 + t, d
 const fireHeld = async (d, w, t) => { w.now = T0 + t; const p = notchTimer({}, T0 + t, d); await lag(); await lag(); return p; };
 const lastState = (w) => JSON.parse(w.files.get(STATE));
 const stateWrites = (w, by) => w.writes.filter((x) => x.p === STATE && (!by || x.by === by));
-const claimOf = (w) => w.shared[KEY_NOTCH_BUSY];
+const claimOf = (w) => w.quiet[KEY_NOTCH_BUSY];
 const bothTabs = (w) => { w.agents = [A1, { address: "pc/t2", status: "blocked", title: "Remote job", space_name: "ops", tab: "tb2" }]; w.needs = ["t1", "pc/t2"]; w.cards = { t1: C.approval, "pc/t2": { ...C.approval, request: "r-remote" } }; };
 
 test("one writer across two copies", async () => {
@@ -555,12 +557,14 @@ test("two card reads for one address never overlap", async () => {
   assert.equal(cards(), 2, "not again within 3 s");
 });
 
-test("ten idle firings make at most five shared writes", async () => {
+// Owner 12-04 (Herdr lag): every shared write redraws every Flockbook copy; the claim renewal wrote one every 2 s.
+test("ten idle firings make no shared writes; the claim is renewed at most five times in quiet.js", async () => {
   const w = world();
   const a = copy(w, "A");
   for (let t = 0; t < 10_000; t += 1000) await fire(a, w, t);
-  assert.ok(w.sets.length <= 5, `shared writes: ${JSON.stringify(w.sets.map((s) => s[1]))}`);
-  assert.ok(w.sets.every((s) => s[1] === KEY_NOTCH_BUSY));
+  assert.deepEqual(w.sets.map((s) => s[1]), [], "no shared writes");
+  assert.ok(w.qsets.length >= 1 && w.qsets.length <= 5, `claim writes: ${w.qsets.length}`);
+  assert.ok(w.qsets.every((s) => s[1] === KEY_NOTCH_BUSY));
 });
 
 test("unchanged state still refreshes every 3 s", async () => {
@@ -653,7 +657,7 @@ test("off then on draws a new generation", async () => {
 test("cnotify off acts on the next firing (the flag file, read every firing)", async () => {
   const w = world();
   w.shared = fakeHerdr.fake.shared;
-  w.shared[KEY_NOTCH_BUSY] = undefined;
+  w.quiet[KEY_NOTCH_BUSY] = undefined;
   let text = "on\n";
   fakeHerdr.fake.readText = async (p) => (String(p).endsWith("notify-notch") ? text : null);
   const a = copy(w, "A", { readFlag: readNotchFlag, shared: (k) => fakeHerdr.fake.shared[k], setShared: (k, v) => { fakeHerdr.fake.shared[k] = v; w.sets.push(["A", k, v]); } });
@@ -739,20 +743,20 @@ test("working row carries progress; needs and ready rows get their tone; notch_p
 });
 
 // ---- the front-tab record ----
-const frontOf = (w) => w.shared[KEY_NOTCH_FRONT];
+const frontOf = (w) => w.quiet[KEY_NOTCH_FRONT];
 test("inactive window never overwrites the front record", () => {
   const w = world({ active: false, focused: { terminal: "t9" } });
   const d = copy(w);
   noteFront(T0, d);
   assert.equal(frontOf(w), undefined);
-  w.shared[KEY_NOTCH_FRONT] = { address: "t1", at: T0 - 100 };
+  w.quiet[KEY_NOTCH_FRONT] = { address: "t1", at: T0 - 100 };
   noteFront(T0 + 1500, d);
   assert.deepEqual(frontOf(w), { address: "t1", at: T0 - 100 });
 });
 
 test("front record older than 4 s is ignored", async () => {
   const w = world(); w.agents = [A1]; w.needs = ["t1"]; w.cards = { t1: C.approval };
-  w.shared[KEY_NOTCH_FRONT] = { address: "t1", at: T0 };
+  w.quiet[KEY_NOTCH_FRONT] = { address: "t1", at: T0 };
   const a = copy(w, "A");
   await fire(a, w, 3500); await fire(a, w, 3600);
   assert.deepEqual([lastState(w).notes.length, lastState(w).counts.needs], [0, 1], "front: no note, still counted");
@@ -776,7 +780,7 @@ test("front = the chat's agent when the chat shows, else the focused terminal", 
 test("the_front_tab_is_written_on_change_and_every_2_s_not_every_second", () => {
   const w = world({ screen: "chat", chatAgent: { address: "t1" } });
   const d = copy(w);
-  const writes = () => w.sets.filter((s) => s[1] === KEY_NOTCH_FRONT).length;
+  const writes = () => w.qsets.filter((s) => s[1] === KEY_NOTCH_FRONT).length;
   noteFront(T0, d); noteFront(T0 + 1000, d); noteFront(T0 + 1999, d);
   assert.equal(writes(), 1, "unchanged and under 2 s old: not rewritten (the 1 s timer used to rewrite it every second)");
   noteFront(T0 + 2000, d);

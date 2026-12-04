@@ -6,7 +6,7 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, notify, shared } from "herdr";
-import { finished, agentName, showAgent, icon, watchEdge, reenterRuns, tablistShown, newerPick, noteShownOn, KEY_PICK } from "./state.js";
+import { finished, agentName, openAgent, icon, watchEdge, reenterRuns, tablistShown, newerPick, noteShownOn, KEY_PICK } from "./state.js";
 import { agents } from "./parked.js";
 import * as sidecar from "./sidecar.js";
 import { readHandoff, readFull } from "./handoff-read.js";
@@ -326,7 +326,7 @@ export class FinishedView {
           .when(hasPrompt && Boolean(r?.file), (el) => el.child(this.button("fin-full", this.busy?.address === addr && this.busy.what === "full" ? "Copying…" : copied("full") ? "Copied" : "Copy full", false, t,
             (_e, cx) => { if (this.busy?.address !== addr) cx.spawn((cx2) => this.copyFull(cx2, addr)); })))
           .when(run?.copyFailed, (el) => el.child(this.button("fin-copy-again", copied("again") ? "Copied" : "Copy again", false, t, (_e, cx2) => this.copyAgain(cx2, addr))))
-          .child(this.button("fin-open", "Open tab", false, t, () => showAgent(addr))))
+          .child(this.button("fin-open", "Open tab", false, t, () => openAgent(addr))))
         .when(hasPrompt && !(typed && run.note), (el) => el.child(div().id("fin-hint").text_size(12).text_color(t.muted).child(canRe ? HINT : "Then type /clear in the tab and paste.")))
         .when(Boolean(run?.note), (el) => el.child(div().id("fin-note").whitespace_normal().text_size(13).text_color(run.bad ? t.blocked : t.foreground).child(run.note)))
         .when(this.note?.address === addr, (el) => el.child(div().id("fin-changed").whitespace_normal().text_size(13).text_color(t.blocked).child(this.note.text))));

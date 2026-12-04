@@ -3,7 +3,7 @@
 // a second Rewrite asked during a run; a late success never lifts a newer pause; Summarize's account.
 // Run: node test-aitick.mjs
 import { MOD, WORK_DIR, CFG_ENV } from "./paths.mjs";
-import { loadMod, fakeShared, realAccounts } from "./loadmod.mjs";
+import { loadMod, fakeShared, fakeQuiet, realAccounts } from "./loadmod.mjs";
 let bad = 0;
 const eq = (n, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", n, ok ? "" : `→ ${JSON.stringify(got)} want ${JSON.stringify(want)}`); };
 
@@ -16,12 +16,12 @@ const screen = (acct, body = "⏺ Working on the style guide.") => `${body}\n\n$
 // One world per case: its own store, tabs, screens and exec.
 // accounts: the "accounts" setting (the default: WORK with its own config folder, and HOME without one).
 const TWO = [{ mark: "WORK", name: "Work account", config_dir: WORK_DIR }, { mark: "HOME", name: "Personal account" }];
-async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms = [], screens = {}, store = {}, onExec = null, onRead = null, settings = {}, accounts = TWO, extra = {}, realWhere = false } = {}) {
-  const st = fakeShared(store), calls = [], argvs = [];
+async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms = [], screens = {}, store = {}, quiet = {}, onExec = null, onRead = null, settings = {}, accounts = TWO, extra = {}, realWhere = false } = {}) {
+  const st = fakeShared(store), q = fakeQuiet(quiet), calls = [], argvs = [];
   const herdr = {
     ...st, home: () => "/Users/you", appHome: () => "/Users/you/.config/herdr-app",
     agents: () => tabs.map((t) => ({ status: "working", tab: "tb", ...t })), terminals: () => terms, spaces: () => [],
-    hc: async (args) => { if (onRead) await onRead(args, st); const s = screens[args[1]]; return s == null ? { code: 1, stdout: "" } : { code: 0, stdout: s }; },
+    hc: async (args) => { if (onRead) await onRead(args, st, q); const s = screens[args[1]]; return s == null ? { code: 1, stdout: "" } : { code: 0, stdout: s }; },
     exec: async (cmd, args) => {
       // The first env argument: the work account's own folder (its name ends "-work"), or "-u" (unset: the default folder).
       const acct = String(args[0]).includes("-work") ? "WORK" : args[0] === "-u" ? "HOME" : "?";
@@ -33,8 +33,8 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
   // The real config.js and accounts.js: the accounts come from the "accounts" setting like in the mod.
   const file = { about_cap: "none", ...settings, ...(accounts ? { accounts } : {}) };
   const { acc, cfg, set, where } = await realAccounts(herdr, file);
-  const ai = await loadMod("ai.js", { herdr, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title }, ...(realWhere ? { "./where.js": where } : {}) });
-  return { ai, st, calls, argvs, herdr, setSetting: set };
+  const ai = await loadMod("ai.js", { herdr, "./quiet.js": q, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title }, ...(realWhere ? { "./where.js": where } : {}) });
+  return { ai, st, q, calls, argvs, herdr, setSetting: set };
 }
 
 // 1. Routing: only the account on the screen being sent counts.
@@ -74,33 +74,36 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
 
 // 2. Lock: token + deadline.
 {
-  const w = await world({ screens: { t1: screen("WORK") }, store: { "flockbook.about.busy": { at: now - 1000, token: "other" } } });
+  const w = await world({ screens: { t1: screen("WORK") }, quiet: { "flockbook.about.busy": { at: now - 1000, token: "other" } } });
   await w.ai.aboutTick({ soon: true });
   eq("lock: another copy's fresh lock → no run", w.calls, []);
-  eq("lock: its lock left alone", w.st.data["flockbook.about.busy"], { at: now - 1000, token: "other" });
+  eq("lock: its lock left alone", w.q.data["flockbook.about.busy"], { at: now - 1000, token: "other" });
 }
 {
-  const w = await world({ screens: { t1: screen("WORK") }, store: { "flockbook.about.busy": now - 1000 } });
+  const w = await world({ screens: { t1: screen("WORK") }, quiet: { "flockbook.about.busy": now - 1000 } });
   await w.ai.aboutTick({ soon: true });
   eq("lock: legacy number lock, fresh → no run", w.calls, []);
 }
 {
-  const w = await world({ screens: { t1: screen("WORK") }, store: { "flockbook.about.busy": { at: now - 151_000, token: "dead" } } });
+  const w = await world({ screens: { t1: screen("WORK") }, quiet: { "flockbook.about.busy": { at: now - 151_000, token: "dead" } } });
   await w.ai.aboutTick({ soon: true });
   eq("lock: expired lock → runs", w.calls, ["WORK"]);
-  eq("lock: released after", w.st.data["flockbook.about.busy"] ?? null, null);
+  eq("lock: released after", w.q.data["flockbook.about.busy"] ?? null, null);
+  // Owner 12-04 (Herdr lag): a setShared redraws every Flockbook copy, so the lock and last-ran time never go there.
+  eq("lock: neither the lock nor the last-ran time is written to shared state", ["flockbook.about.busy", "flockbook.about.at"].filter((k) => k in w.st.data), []);
+  eq("lock: the last-ran time is kept in quiet.js", w.q.data["flockbook.about.at"], now);
 }
 {
-  const w = await world({ screens: { t1: screen("WORK") }, onRead: async (_a, st) => { st.setShared("flockbook.about.busy", { at: now, token: "thief" }); } });
+  const w = await world({ screens: { t1: screen("WORK") }, onRead: async (_a, _st, q) => { q.quietSet("flockbook.about.busy", { at: now, token: "thief" }); } });
   await w.ai.aboutTick({ soon: true });
   eq("lock: taken over during the read → no call", w.calls, []);
-  eq("lock: the other copy's lock kept", w.st.data["flockbook.about.busy"]?.token, "thief");
+  eq("lock: the other copy's lock kept", w.q.data["flockbook.about.busy"]?.token, "thief");
 }
 {
   const w = await world({ screens: { t1: screen("WORK") }, onRead: async () => { now += 101_000; } });
   await w.ai.aboutTick({ soon: true });
   eq("lock: read crossed the deadline → no call", w.calls, []);
-  eq("lock: own lock released", w.st.data["flockbook.about.busy"] ?? null, null);
+  eq("lock: own lock released", w.q.data["flockbook.about.busy"] ?? null, null);
 }
 {
   let release;
@@ -334,7 +337,7 @@ const AUTH = (at = now - 1000) => ({ WORK: { until: now + 3600_000, at, kind: "a
 {
   const fs = await import("node:fs");
   const top = fs.readFileSync(MOD + "top.js", "utf8"), menu = fs.readFileSync(MOD + "menu.js", "utf8"), hover = fs.readFileSync(MOD + "hover.js", "utf8");
-  eq("top.js: 2 s timer uses lockFree", /every\(2000[^\n]*lockFree\(shared\(KEY_BUSY\), Date\.now\(\)\)/.test(top), true);
+  eq("top.js: 2 s timer uses lockFree", /every\(2000[^\n]*lockFree\(quietGet\(KEY_BUSY\), Date\.now\(\)\)/.test(top), true);
   eq("menu.js: Rewrite row only when aboutSupported", /agent && aboutSupported\(agent\.address\) \? \{ label: "Rewrite About line"/.test(menu), true);
   eq("hover.js: Rewrite link only when aboutSupported", /!busy && aboutSupported\(addr\)/.test(hover), true);
 }

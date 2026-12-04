@@ -7,6 +7,7 @@
 // account, running `claude --resume <id>`. A tab closed on purpose (alone, while the rest go on) or a /clear (same
 // process, new conversation) is just forgotten. Nothing runs without a click.
 import { terminals, panes, shared, setShared, readTextFile, appHome, home, run, notify } from "herdr";
+import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { agents, spaces } from "./parked.js";
 import { accounts, claudeCommand, claudeRun, sessionOfLog } from "./accounts.js";
 import { claudeMachine, localWindows, connected, machineOf, terminalOf, remoteEntries, knownHome, sameMachine } from "./where.js";
@@ -248,12 +249,12 @@ const running = (rec, live) => live.sids.has(rec.sid) || (rec.pids ?? []).some((
 const lookedAt = (rec, live) => live.looked.has(rec.machine ?? "");
 
 export async function resumeTick() {
-  const start = Date.now(), busy = shared(KEY_TICK);
+  const start = Date.now(), busy = quietGet(KEY_TICK);
   if (busy && start - busy.at < TICK_LOCK_MS) return;
   const token = `${start}-${Math.random().toString(36).slice(2, 10)}`;
-  setShared(KEY_TICK, { at: start, token });
-  const mine = () => shared(KEY_TICK)?.token === token && Date.now() - start < TICK_LOCK_MS;
-  try { await tick(mine); } finally { if (shared(KEY_TICK)?.token === token) setShared(KEY_TICK, null); }
+  quietSet(KEY_TICK, { at: start, token });
+  const mine = () => quietGet(KEY_TICK)?.token === token && Date.now() - start < TICK_LOCK_MS;
+  try { await tick(mine); } finally { if (quietGet(KEY_TICK)?.token === token) quietSet(KEY_TICK, null); }
 }
 async function tick(mine) {
   const now = Date.now();

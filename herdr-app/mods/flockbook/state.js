@@ -182,9 +182,10 @@ export function tabLabel(tab) {
   return a ? agentName(a) : tab.name;
 }
 
-// The screen for a tab: the chat when an agent runs in it, else the tab's own terminals.
-// The chat for a tab with an agent in one pane; the tab's panes once it is split (or for a shell).
-export const screenFor = (tab) => (tab && tabAgents(tab.id).length && (tab.panes ?? 1) <= 1 ? "chat" : "tab");
+// The screen for a tab: its own terminals, unless "Open tabs in" is Chat (owner 12-04; default Terminal).
+// With Chat: the chat for a tab with an agent in one pane; the tab's panes once it is split (or for a shell).
+export const opensInChat = () => setting("open_in") === "chat";
+export const screenFor = (tab) => (tab && opensInChat() && tabAgents(tab.id).length && (tab.panes ?? 1) <= 1 ? "chat" : "tab");
 
 export function showTab(tab) {
   setShared(KEY_AGENT, null);
@@ -440,6 +441,15 @@ export function showAgent(address) {
   showScreen("chat", agents().find((a) => a.address === address) ?? undefined);
 }
 
+// Opens an agent's tab the way "Open tabs in" says (owner 12-04): its chat, or the tab's terminals. The chat's pick
+// is kept either way, so the tab menu's Show chat lands on this agent.
+export function openAgent(address) {
+  if (opensInChat()) return showAgent(address);
+  setShared(KEY_AGENT, address);
+  run("agent.focus", { terminal: address });
+  showScreen("tab", agents().find((a) => a.address === address) ?? undefined);
+}
+
 export function showNeeds() { showScreen("needs"); }
 export function showOverview() { showScreen("overview"); }
 export function showFinished() { showScreen("finished"); }
@@ -537,7 +547,9 @@ export function showSpace(id) {
   run("space.select", { id });
   // The window comes back on that space's shown tab (Herdr shows it after this click).
   const sp = spaces().find((x) => x.id === id);
-  showScreen("chat", sp ? tabTerminal(sp.tabs?.find((t) => t.active) ?? sp.tabs?.[0]) : undefined);
+  const tab = sp ? sp.tabs?.find((t) => t.active) ?? sp.tabs?.[0] : undefined;
+  // "Open tabs in" Terminal (owner 12-04): the shown tab's terminals, when the space has a tab.
+  showScreen(opensInChat() || !tab ? "chat" : "tab", sp ? tabTerminal(tab) : undefined);
 }
 
 // The agent's own terminal in a floating window, for anything the chat cannot do. A title bar

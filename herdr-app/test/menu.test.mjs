@@ -7,6 +7,7 @@ import { agent, space } from "./fixtures.mjs";
 import { tabItems, spaceItems, openMenu, act, MenuView } from "../mods/flockbook/menu.js";
 import { TopView } from "../mods/flockbook/top.js";
 import { screenFor } from "../mods/flockbook/state.js";
+import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
 const tab = (id, index, extra = {}) => ({ id, index, name: String(index), named: false, active: false, status: null, panes: 1, settled: false, ...extra });
 
@@ -44,6 +45,8 @@ test("right-click on a pill opens the menu at the pointer; a menu row runs its c
 });
 
 test("a split tab shows its panes; one pane with an agent shows the chat", () => {
+  assert.equal(screenFor(tab("tb1", 1)), "tab", "Open tabs in Terminal (the default, owner 12-04): its terminals");
+  fake.shared[KEY_CONFIG] = { file: { open_in: "chat" }, bad: false, text: "{}" };   // "Open tabs in": Chat (default Terminal, owner 12-04)
   assert.equal(screenFor(tab("tb1", 1)), "chat");
   assert.equal(screenFor(tab("tb1", 1, { panes: 2 })), "tab");
   act({ act: "panes" });

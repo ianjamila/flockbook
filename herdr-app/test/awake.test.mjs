@@ -10,6 +10,7 @@ import { SideView } from "../mods/flockbook/side.js";
 import { allTabs, statusOf } from "../mods/flockbook/overview.js";
 import { workKind, tabStatus } from "../mods/flockbook/state.js";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
+import { quietSet } from "../mods/flockbook/quiet.js";
 import { forgetCommands } from "../mods/flockbook/sidecar.js";
 import { SETTINGS, SECTIONS } from "../mods/flockbook/settings.js";
 import { classify, phrase, lineOf, isLocal, awakeTick, awakeBlock, setStayAwake, startAwake, KEY_AWAKE,
@@ -256,7 +257,7 @@ test("the side bar redraws when the line's words change; the top bar ticks on a 
 });
 
 test("a second copy's tick is skipped while one is under way", async () => {
-  fake.shared["flockbook.awake.busy"] = NOW - 5_000;
+  quietSet("flockbook.awake.busy", NOW - 5_000);   // quiet.js: the tick lock no longer redraws every view (owner 12-04 lag)
   await awakeTick(NOW);
   assert.deepEqual(asked(), []);
   assert.equal(await awakeTick(NOW, { force: true }) !== undefined, true);
