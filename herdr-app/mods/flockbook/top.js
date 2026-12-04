@@ -26,6 +26,14 @@ import { suggestTick, keepHere } from "./automove.js";
 import { suggestBadge } from "./menu.js";
 import { autoMoveTick, TICK_MS as AUTO_MOVE_MS, serveMoveRequest, KEY_REQUEST as MOVE_REQUEST, requestMove, movedBadge, badgeTip } from "./automove.js";
 import { newMenuSpec } from "./newmenu.js";   // s43: the + menu sized for the account names
+import { KEY_ASKS, KEY_BG, KEY_ENDED, KEY_HANDOFF, KEY_PRS, KEY_ANSWERED, KEY_ELICIT, KEY_NOW } from "./asks.js";
+import { KEY_PARKED } from "./parked.js";
+import { offer } from "./resume.js";
+
+// A timer's redraw only when what its tick may have changed is different now (#28: each tick redrew every copy of the bar
+// whatever it did). `read()`: what the views show of it; compared as text, taken before and after the tick.
+const shownOf = (read) => JSON.stringify(read() ?? null);
+const ASKS_SHOWN = () => [KEY_ASKS, KEY_BG, KEY_ENDED, KEY_HANDOFF, KEY_PRS, KEY_ANSWERED, KEY_ELICIT, KEY_NOW].map((k) => shared(k) ?? null);
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -128,11 +136,11 @@ export function startTop(cx, owner) {
   cx?.spawn?.(settings);
   cx?.timer?.every(60_000, (cx) => cx.spawn(settings));
   // Asks at the end of a reply (extra review round, merge hand-off) for the Needs you page (asks.js; one copy per tick).
-  cx?.timer?.every(ASKS_MS, (cx) => cx.spawn(async (cx) => { await asksTick(); cx.notify(); }));
+  cx?.timer?.every(ASKS_MS, (cx) => cx.spawn(async (cx) => { const was = shownOf(ASKS_SHOWN); await asksTick(); if (shownOf(ASKS_SHOWN) !== was) cx.notify(); }));
   cx?.spawn?.(async (cx) => { await asksTick(); cx.notify(); });
   // Claude tabs whose conversation went on in Claude Code's background service (parked.js; owner 11-13): asks the
   // helper only while a Claude terminal reports no status; one copy per tick.
-  cx?.timer?.every(PARKED_MS, (cx) => cx.spawn(async (cx) => { await parkedTick(); cx.notify(); }));
+  cx?.timer?.every(PARKED_MS, (cx) => cx.spawn(async (cx) => { const was = shownOf(() => shared(KEY_PARKED)); await parkedTick(); if (shownOf(() => shared(KEY_PARKED)) !== was) cx.notify(); }));
   cx?.spawn?.(async (cx) => { await parkedTick(); cx.notify(); });
   // The Overview's About lines (ai.js; Haiku, once per tab and title; one copy per tick).
   cx?.timer?.every(ABOUT_TICK_MS, (cx) => cx.spawn(async () => { await aboutTick(); }));
@@ -144,7 +152,7 @@ export function startTop(cx, owner) {
   // free, no model call).
   cx?.timer?.every(HISTORY_TICK_MS, () => historyTick());
   // Each Claude tab's conversation, so a restart can offer them back on the Overview (resume.js; owner 11-12 s13).
-  cx?.timer?.every(RESUME_TICK_MS, (cx) => cx.spawn(async (cx) => { await resumeTick(); cx.notify(); }));
+  cx?.timer?.every(RESUME_TICK_MS, (cx) => cx.spawn(async (cx) => { const was = shownOf(offer); await resumeTick(); if (shownOf(offer) !== was) cx.notify(); }));   // the views show only the offer
   // Sessions in a "~" workspace that belong to a project move there (automove.js; one copy acts per tick).
   cx?.timer?.every(AUTO_MOVE_MS, (cx) => cx.spawn((cx) => autoMoveTick(cx)));
   // Tabs whose work belongs in another workspace: a badge and a menu row, never a move (automove.js suggestTick).
@@ -154,8 +162,8 @@ export function startTop(cx, owner) {
   // Keeps this computer awake while its agents work (awake.js, s36; one copy acts per tick).
   startAwake(cx);
   cx?.timer?.every(15_000, (cx) => {
-    const n = withSnapshot(() => spaceTabs().filter((x) => movedBadge(tabAgents(x.id)[0]?.address)).length);
-    if (n || owner.badges) cx.notify();
+    const n = withSnapshot(() => spaceTabs().filter((x) => movedBadge(tabAgents(x.id)[0]?.address)).map((x) => x.id).join());
+    if (n !== (owner.badges ?? "")) cx.notify();
     owner.badges = n;
   });
 }

@@ -7,6 +7,9 @@ import { agent, space, passBlockGrace } from "./fixtures.mjs";
 import { TopView } from "../mods/flockbook/top.js";
 import { KEY_AGENT } from "../mods/flockbook/state.js";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
+import { resetHover, HOVER_CLEAR_MS } from "../mods/flockbook/hover.js";
+import { KEY_PARKED, TICK_MS } from "../mods/flockbook/parked.js";
+import { RESUME_TICK_MS } from "../mods/flockbook/resume.js";
 
 const tab = (id, index, extra = {}) => ({ id, index, name: String(index), named: false, active: false, status: null, panes: 1, zoomed: false, settled: false, settled_at: null, changed_at: null, working_since: null, ...extra });
 
@@ -339,4 +342,55 @@ test("the tab row scrolls sideways with no scrollbar drawn over the pills", () =
   const row = byId(new TopView(fakeCx()).render(fakeCx()), "tab-scroll");
   assert.ok("overflow_x_scroll" in row._a, "wheel and trackpad still scroll it");
   assert.ok(!("overflow_x_scrollbar" in row._a), "no bar");
+});
+
+// #28: the hover card's body was built for every pill / row on every redraw (~30×/s while a loop runs). Only the one under
+// the pointer builds it; fails if every row builds its body again, or if the body vanishes while the pointer crosses to it.
+const card = (el, tabId) => byId(el, `hc-pill-${tabId}`)._a.content;
+const hasBody = (el, tabId) => Boolean(byId(card(el, tabId), `hv-body-${tabId}`));
+test("tab hover: only the pill under the pointer builds its card body", () => {
+  resetHover();
+  const cx = fakeCx(), v = new TopView(cx);
+  let el = v.render(cx);
+  assert.ok(!hasBody(el, "tb-t1") && !hasBody(el, "tb-t2"), "no body before any hover");
+  const hx = fakeCx();
+  byId(el, "tab-tb-t1")._h.on_hover(true, hx);
+  assert.equal(hx.notified, 1, "a redraw builds the card");
+  el = v.render(cx);
+  assert.ok(hasBody(el, "tb-t1"), "the hovered pill has its body");
+  assert.ok(!hasBody(el, "tb-t2") && !hasBody(el, "tb-t3"), "the others do not");
+  // Another pill takes over at once.
+  byId(el, "tab-tb-t2")._h.on_hover(true, hx);
+  el = v.render(cx);
+  assert.ok(hasBody(el, "tb-t2") && !hasBody(el, "tb-t1"));
+  // Leaving clears it after the close delay.
+  byId(el, "tab-tb-t2")._h.on_hover(false, hx);
+  assert.ok(hasBody(v.render(cx), "tb-t2"), "still there right after leaving");
+  hx.timers.find((x) => x.once && x.ms === HOVER_CLEAR_MS).f(hx);
+  assert.ok(!hasBody(v.render(cx), "tb-t2"), "gone after the delay");
+});
+
+test("tab hover: the pointer crossing from the pill to its open card keeps the body", () => {
+  resetHover();
+  const cx = fakeCx(), v = new TopView(cx), hx = fakeCx();
+  let el = v.render(cx);
+  byId(el, "tab-tb-t1")._h.on_hover(true, hx);
+  el = v.render(cx);
+  byId(el, "tab-tb-t1")._h.on_hover(false, hx);
+  card(el, "tb-t1")._h.on_hover(true, hx);   // onto the card before the delay ends
+  hx.timers.find((x) => x.once && x.ms === HOVER_CLEAR_MS).f(hx);
+  assert.ok(hasBody(v.render(cx), "tb-t1"), "its Summarize / Rewrite links stay clickable");
+});
+
+// #28: a timer's tick that found nothing new redrew every copy of the bar. Fails if the parked or resume tick notifies
+// again with unchanged data; the second half guards the opposite (a changed value must still redraw).
+test("top bar: the 3 s parked tick and the resume tick redraw only when what they show changed", async () => {
+  const cx = fakeCx();
+  new TopView(cx);
+  await cx.settle();
+  const tick = async (ms) => { const before = cx.notified; cx.timers.find((x) => !x.once && x.ms === ms).f(cx); await cx.settle(); return cx.notified - before; };
+  assert.equal(await tick(TICK_MS), 0, "parked: nothing kept, nothing changed");
+  assert.equal(await tick(RESUME_TICK_MS), 0, "resume: no offer before or after");
+  fake.shared[KEY_PARKED] = { "t/gone": { job: "j", session: "s", status: "idle", kind: null, name: null, changed: 1, finished: null, seen: null } };
+  assert.equal(await tick(TICK_MS), 1, "parked: a record the tick dropped redraws");
 });
