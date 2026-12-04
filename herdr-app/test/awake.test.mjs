@@ -10,10 +10,10 @@ import { SideView } from "../mods/flockbook/side.js";
 import { allTabs, statusOf } from "../mods/flockbook/overview.js";
 import { workKind, tabStatus } from "../mods/flockbook/state.js";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
-import { quietSet } from "../mods/flockbook/quiet.js";
+import { quietGet, quietSet } from "../mods/flockbook/quiet.js";
 import { forgetCommands } from "../mods/flockbook/sidecar.js";
 import { SETTINGS, SECTIONS } from "../mods/flockbook/settings.js";
-import { classify, phrase, lineOf, isLocal, awakeTick, awakeBlock, setStayAwake, startAwake, KEY_AWAKE,
+import { awakeText, classify, phrase, lineOf, isLocal, awakeTick, awakeBlock, setStayAwake, startAwake, KEY_AWAKE,
   AWAKE_MS, RENEW_MS, HOLD_SECS, GRACE_MS, BLOCKED_MAX_MS, BACKOFF_MS } from "../mods/flockbook/awake.js";
 
 const NOW = new Date(2026, 10, 15, 14, 0).getTime();
@@ -343,11 +343,27 @@ test("s37: a second copy's tick right after the first does not look again (once 
   const reads = log.exec.length;
   const n = fake.agentsReads ?? null;
   await awakeTick(NOW + 1_000);
-  assert.equal(fake.shared[KEY_AWAKE].lookedAt, NOW, "the second tick skipped");
+  // The look's own time is kept in quiet.js (the stored one is only PERSIST_MS fresh, owner 12-04 lag).
+  assert.equal(quietGet("flockbook.awake.beat").lookedAt, NOW, "the second tick skipped");
   assert.equal(log.exec.length, reads);
   await awakeTick(NOW + AWAKE_MS);
-  assert.equal(fake.shared[KEY_AWAKE].lookedAt, NOW + AWAKE_MS);
+  assert.equal(quietGet("flockbook.awake.beat").lookedAt, NOW + AWAKE_MS);
   void n;
+});
+
+// Catches: the 15 s look storing the state for its time alone (every view redraws, owner 12-04), and the grace counting from a
+// stored work time that is up to a minute old (the hold let go early).
+test("heartbeat: a look with nothing new stores nothing; the grace counts from the fresh work time", async () => {
+  const stores = () => log.shared.filter(([k]) => k === KEY_AWAKE).length;
+  await awakeTick(NOW);
+  for (const d of [15, 30, 45]) await awakeTick(NOW + d * 1000);
+  assert.equal(stores(), 1, "only the first look stored");
+  for (let d = 60; d <= 135; d += 15) await awakeTick(NOW + d * 1000);
+  setTabs([["a1", { status: "idle" }]]);
+  const late = NOW + 135_000 + GRACE_MS - 15_000;   // 15 s short of the grace, counted from the last look that saw work
+  await awakeTick(late);
+  assert.equal(awakeCalls().includes("awake --release"), false, "still held");
+  assert.equal(awakeText(late), "☕ Awake — 1 min more", "the stored work time alone would already be past the grace");
 });
 
 test("s37: a tick that was mid-renew when the switch went off does not leave a hold recorded", async () => {

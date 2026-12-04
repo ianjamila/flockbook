@@ -13,11 +13,12 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { hc, run, shared, setShared, machines as herdrMachines } from "herdr";
-import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
+import { quietGet, quietSet, persistDue } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { icon } from "./state.js";
 
-export const KEY_MACHINES = "flockbook.machines";            // { at, list }: `hc machine ls`, temporary ones left out
+export const KEY_MACHINES = "flockbook.machines";            // { at (at most PERSIST_MS old), list }: `hc machine ls`, temporary ones left out
 const KEY_MACHINES_BUSY = "flockbook.machines.busy";
+const KEY_MACHINES_AT = "flockbook.machines.at";             // quiet.js: when `hc machine ls` last answered
 export const KEY_FOLDED = "flockbook.machines.folded";        // machine names folded (null: this computer)
 export const KEY_RECONNECT = "flockbook.machines.reconnecting"; // name → { machine, removed, busy, error }
 export const MACHINES_MS = 15_000;
@@ -42,17 +43,19 @@ export const layouts = () => herdrMachines() ?? [];
 export const knownMachines = () => shared(KEY_MACHINES)?.list ?? [];
 
 // Asks hc for the machines, at most once per MACHINES_MS across every copy of the sidebar; a failed ask keeps the
-// last list. `now`: for tests.
+// last list. The list is stored only when it changed, or PERSIST_MS after the last store (the time of each ask is kept in
+// quiet.js: a store redraws every view, owner 12-04 lag). `now`: for tests.
 export async function machinesTick(now = Date.now()) {
-  const was = shared(KEY_MACHINES), busy = quietGet(KEY_MACHINES_BUSY);
-  if (was?.at && now - was.at < MACHINES_MS - 500) return;
+  const was = shared(KEY_MACHINES), busy = quietGet(KEY_MACHINES_BUSY), at = quietGet(KEY_MACHINES_AT) ?? was?.at;
+  if (at && now - at < MACHINES_MS - 500) return;
   if (busy && now - busy < BUSY_MS) return;
   quietSet(KEY_MACHINES_BUSY, now);
   try {
     const r = await hc(["machine", "ls", "--json"]);
     if (r?.code !== 0) return;
     const list = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
-    setShared(KEY_MACHINES, { at: now, list });
+    quietSet(KEY_MACHINES_AT, now);
+    if (JSON.stringify(list) !== JSON.stringify(was?.list) || persistDue(was?.at, now)) setShared(KEY_MACHINES, { at: now, list });
   } catch { /* hc away: keep the last list */ } finally { quietSet(KEY_MACHINES_BUSY, null); }
 }
 
@@ -126,7 +129,7 @@ export async function reconnect(machine) {
     state.busy = false;
     save();
   }
-  setShared(KEY_MACHINES, { ...(shared(KEY_MACHINES) ?? {}), at: 0 });   // look again now
+  quietSet(KEY_MACHINES_AT, 0);   // look again now
   await machinesTick();
 }
 

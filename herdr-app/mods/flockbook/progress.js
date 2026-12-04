@@ -5,6 +5,7 @@
 
 import { exec, readTextFile, shared, setShared } from "herdr";
 import { snapShared } from "./parked.js";
+import { quietGet, quietSet, persistDue } from "./quiet.js";   // the last tick's time: no redraw (owner 12-04 lag)
 import { setting } from "./config.js";
 
 // <pure>
@@ -332,7 +333,8 @@ export function tint(hex, a) {
 
 export const KEY_PROGRESS = "flockbook.progress";           // { [address]: Entry }: what each busy tab's bar shows
 export const KEY_PROGRESS_SEEN = "flockbook.progress.seen"; // { [address]: { ledger, since, marks: [{d, at}], working, wait, stage?, build?, held? } }: what the ticks have seen so far
-export const KEY_PROGRESS_WAITS = "flockbook.progress.waits"; // { at: last tick, usual: { "kind\tproject": [ms…] } }: timed CI / merge waits and first builds
+export const KEY_PROGRESS_WAITS = "flockbook.progress.waits"; // { at: last tick (at most PERSIST_MS old), usual: { "kind\tproject": [ms…] } }: timed CI / merge waits and first builds
+const KEY_WAITS_AT = "flockbook.progress.waits.at";           // quiet.js: the last tick's own time
 
 // The title symbols of a tab (state.js overlays()): state.js hands it over when it loads, since progress.js cannot import
 // state.js (state → asks → progress would loop). Until then: none.
@@ -458,10 +460,13 @@ const byKey = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a 
 // symbols), `keep` = the blocked addresses (their bar stays as it was). Anything else is dropped. One sh spawn for the
 // working tabs' local folders; a changed result is written once.
 export async function progressTick(busy, keep = [], deps = {}) {
-  const d = { exec, readTextFile, shared, setShared, now: Date.now(), overlaysOf: (b) => readOverlays(b.a), ...deps };
+  const d = { exec, readTextFile, shared, setShared, quietGet, quietSet, now: Date.now(), overlaysOf: (b) => readOverlays(b.a), ...deps };
   const was = d.shared(KEY_PROGRESS) ?? {}, seenWas = d.shared(KEY_PROGRESS_SEEN) ?? {};
   const waitsWas = d.shared(KEY_PROGRESS_WAITS) ?? { at: null, usual: {} };
-  const watched = Number.isFinite(waitsWas.at) && d.now - waitsWas.at <= GAP_MS;
+  // The last tick's time: the quiet one, else (after a restart) the stored one, up to PERSIST_MS older, so a pause reads
+  // a little longer than it was (the 2 min rule errs toward "not watched", never toward timing a gap).
+  const lastAt = d.quietGet(KEY_WAITS_AT) ?? waitsWas.at;
+  const watched = Number.isFinite(lastAt) && d.now - lastAt <= GAP_MS;
   const usual = { ...(waitsWas.usual ?? {}) };
   const out = {}, seen = {};
   // A blocked tab (or one with a standing ask) keeps its bar and record; its open build span is void (`holdStage`), and
@@ -540,17 +545,19 @@ export async function progressTick(busy, keep = [], deps = {}) {
   for (const k of [...maxFill.keys()]) if (!live.has(k.split("\t")[0])) maxFill.delete(k);
   if (JSON.stringify(was) !== JSON.stringify(byKey(out))) d.setShared(KEY_PROGRESS, byKey(out));
   if (JSON.stringify(seenWas) !== JSON.stringify(byKey(seen))) d.setShared(KEY_PROGRESS_SEEN, byKey(seen));
-  // Its `at` changes every tick, so it is written each tick, as history.js's record is (no row reads it).
-  d.setShared(KEY_PROGRESS_WAITS, { at: d.now, usual });
+  // Its `at` changes every tick: the time is kept in quiet.js and stored only with a changed `usual` or PERSIST_MS after the last store.
+  d.quietSet(KEY_WAITS_AT, d.now);
+  if (JSON.stringify(usual) !== JSON.stringify(waitsWas.usual ?? {}) || persistDue(waitsWas.at, d.now)) d.setShared(KEY_PROGRESS_WAITS, { at: d.now, usual });
 }
 
 // The tick's one call: nothing is read while both switches are off, and what was shown is cleared once.
 export async function progressStep(busy, keep, deps = {}) {
   const on = progressOn();
   if (on.list || on.notch) return progressTick(busy, keep, deps);
-  const d = { shared, setShared, ...deps };
+  const d = { shared, setShared, quietSet, ...deps };
   for (const key of [KEY_PROGRESS, KEY_PROGRESS_SEEN]) if (Object.keys(d.shared(key) ?? {}).length) d.setShared(key, {});
   // The timed waits stay (slow to learn); only the tick time goes, so a wait open when the switches went off is not timed.
+  d.quietSet(KEY_WAITS_AT, null);
   const w = d.shared(KEY_PROGRESS_WAITS);
   if (w?.at != null) d.setShared(KEY_PROGRESS_WAITS, { ...w, at: null });
   cache.clear();

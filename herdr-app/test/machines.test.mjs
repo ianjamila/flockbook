@@ -145,6 +145,21 @@ test("machinesTick: once per 15 s across copies; temporary machines left out; a 
   assert.deepEqual(fake.shared[KEY_MACHINES].list.map((m) => m.name), ["pc-wsl"]);
 });
 
+// Catches: `hc machine ls` storing {at, list} on every ask (a ~225 KB write redraws every view, owner 12-04), or a changed list
+// waiting for the minute.
+test("machinesTick: an ask that found the same machines stores nothing until a minute; a changed list is stored at once", async () => {
+  const T = 2_000_000, stores = () => log.shared.filter(([k]) => k === KEY_MACHINES).length;
+  ls = { machines: [PC] };
+  await machinesTick(T);
+  for (const d of [15_000, 30_000, 45_000]) await machinesTick(T + d);
+  assert.deepEqual([lsCalls, stores()], [4, 1], "asked every 15 s, stored once");
+  await machinesTick(T + 60_000);
+  assert.deepEqual([stores(), fake.shared[KEY_MACHINES].at], [2, T + 60_000], "a minute on, its time is stored");
+  ls = { machines: [PC, { ...PC, name: "other" }] };
+  await machinesTick(T + 75_000);
+  assert.deepEqual([stores(), fake.shared[KEY_MACHINES].list.length], [3, 2]);
+});
+
 test("machineGroups: null with no other machine; machines in name order after this computer", () => {
   assert.equal(machineGroups(fake.spaces, [], [{ name: null, layout: "ready" }]), null);
   const g = machineGroups(fake.spaces, [{ ...PC, name: "zeta" }, PC], [{ name: "beta", layout: "loading" }]);

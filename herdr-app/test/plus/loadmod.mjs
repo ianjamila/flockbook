@@ -4,6 +4,7 @@
 // Each load is a fresh copy (its own module state). Usage: const m = await loadMod("ai.js", fakes)
 import fs from "node:fs";
 import { MOD, LOADED as OUT } from "./paths.mjs";
+import { persistDue, PERSIST_MS } from "../../mods/flockbook/quiet.js";   // pure, so the real ones serve the fake store too
 let n = 0;
 const stub = () => new Proxy({}, { get: (_, k) => (typeof k === "symbol" ? undefined : () => undefined) });
 // parked.js with no parked tab: Herdr's own lists, as the mod reads them through it (owner 11-13). A test that
@@ -35,7 +36,7 @@ export function fakeShared(init = {}) {
 // A fake quiet.js: quietGet / quietSet over a plain object (`data`), copied like the real one.
 export function fakeQuiet(init = {}) {
   const st = fakeShared(init);
-  return { data: st.data, quietGet: st.shared, quietSet: (k, v) => { st.setShared(k, v); return null; }, resetQuiet: () => { for (const k of Object.keys(st.data)) delete st.data[k]; } };
+  return { data: st.data, quietGet: st.shared, quietSet: (k, v) => { st.setShared(k, v); return null; }, persistDue, PERSIST_MS, resetQuiet: () => { for (const k of Object.keys(st.data)) delete st.data[k]; } };
 }
 // The real config.js over a plain settings object (`file`: what config.json holds). Returns the loaded module, the
 // store behind it (`st.data["flockbook.config"].file` can be changed between calls) and the file object.
