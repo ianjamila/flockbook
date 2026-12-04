@@ -400,7 +400,10 @@ function gatherBody(st, deps, now, all, need, fin) {
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
   // A finished turn that waits on CI or the merge queue (a background watch; progress.js waitKind) is working, as the tab
   // list shows it (#22): listed with its CI / merge bar and counted. A finished tab with a hand-off stays in Ready.
-  const waiting = (a) => a.status !== "working" && !finSet.has(a.address) && Boolean(deps.waitOf?.(a));
+  // Read once per agent per tick (the working list and the idle count both ask).
+  const waits = new Map();
+  const waitOf = (a) => { if (!waits.has(a.address)) waits.set(a.address, Boolean(deps.waitOf?.(a))); return waits.get(a.address); };
+  const waiting = (a) => a.status !== "working" && !finSet.has(a.address) && waitOf(a);
   const isWorking = (a) => !needSet.has(a.address) && (a.status === "working" || waiting(a));
   const base = (a) => ({ address: a.address, title: sessionTitle(a) ?? "", where: a.space_name ?? "" });
   const handoffOf = (a) => st.hand.get(a.address)?.value ?? null;
