@@ -202,12 +202,20 @@ export const closeAgent = (a) => closeTab(a.tab);
 // A label for people: the tab's name when someone named it, else what the session is about (the
 // title the agent set, e.g. Claude Code's conversation summary, as VS Code's tabs show it), else
 // the program ("Claude Code").
+// Owner 12-04 (item 8): the session's short AI name ("#2957 Guard movement fixes", written with the About line, ai.js)
+// stands in for the title while it was written for this title, with the title's own symbols in front (🔍 ✅ 🔀 …:
+// sub-statuses read them from the title, the label shows them).
 export function agentName(a) {
   if (!a) return "";
   const named = a.tab_name && !/^\d+$/.test(a.tab_name) && !/^tb\d+$/.test(a.tab_name);
   if (named && !launchNamed(a.tab_name, a)) return a.tab_name;
-  return sessionTitle(a) ?? programName(a);
+  const title = sessionTitle(a), ai = nameReader(a);
+  if (ai) return (title ?? "").match(/^[^\p{L}\p{N}#]*/u)[0] + ai;
+  return title ?? programName(a);
 }
+// The AI name's reader: ai.js hands it over (ai → state: this file cannot import ai.js). None until it does.
+let nameReader = () => null;
+export function setNameReader(fn) { nameReader = fn; }
 const programName = (a) => a.program?.name ?? a.app ?? "Agent";
 // s41: Herdr's + menu names a new tab after the entry picked: the program ("Claude Code") or a launcher of it in
 // programs.json ("Claude Code (Work)", one per account). Either way nobody named it.
@@ -410,10 +418,11 @@ export function subStatus(tab) {
 // A label with the ask's symbol in front when the label doesn't show it yet (`ss`: subStatus): a title's own
 // symbols (✅ …) are in the label, the ask's (🔁 extra round, 🔀 merge) come from the reply, not the title.
 export const withAsk = (ss, label) => (ss?.askGlyph && !String(label).includes(ss.askGlyph) ? `${ss.askGlyph} ${label}` : label);
-// A tab's label without the symbols in front (the Overview shows them as a hint of their own).
+// A tab's label without the symbols in front (the Overview shows them as a hint of their own); a PR / issue number's
+// "#" stays ("#2957 Guard movement fixes", owner 12-04).
 export function plainLabel(tab) {
   const label = tabLabel(tab);
-  return label.replace(/^[^\p{L}\p{N}]+/u, "").trim() || label;
+  return label.replace(/^[^\p{L}\p{N}#]+/u, "").trim() || label;
 }
 
 // The topic alone, for keeping as a tab's name: the title without the session-state emoji in
@@ -426,13 +435,13 @@ export function sessionTopic(a) {
 export function autoNamed(tab, a = tabAgents(tab.id)[0]) {
   return !tab.named || Boolean(a && launchNamed(tab.name, a));
 }
-// Double-click on a tab: an auto-named tab keeps its current topic as its name; a tab someone
-// named (or one without a topic) gets Herdr's rename box.
+// Double-click on a tab (and the menu's Rename…, ⌘⇧K): Flockbook's rename box with the tab's current label in it,
+// selected (rename.js). Owner 12-04: a double-click used to keep an auto-named tab's topic as its name at once, which
+// froze it on that topic for good (item 6), and Herdr's own box starts empty, so the name couldn't be copied (item 7).
+export const RENAME_W = 460, RENAME_H = 168;
 export function keepOrRename(tab) {
-  const a = tabAgents(tab.id)[0];
-  const topic = sessionTopic(a);
-  if (autoNamed(tab, a) && topic) run("tab.rename", { id: tab.id, name: topic });
-  else run("tab.rename", { id: tab.id });
+  return openOverlay({ mod: "flockbook", kind: "dialog", width: RENAME_W, height: RENAME_H,
+    props: { view: "rename", tab: tab.id, name: plainLabel(tab), auto: autoNamed(tab) } });
 }
 
 export function showAgent(address) {

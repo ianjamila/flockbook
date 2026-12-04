@@ -6,6 +6,7 @@ import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
 import { tabItems, spaceItems, openMenu, act, MenuView } from "../mods/flockbook/menu.js";
 import { TopView } from "../mods/flockbook/top.js";
+import { renameTo } from "../mods/flockbook/rename.js";
 import { screenFor } from "../mods/flockbook/state.js";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -128,4 +129,20 @@ test("Clear & re-enter row: refused with a note when not allowed; one run with (
     assert.deepEqual(calls, [["t1", "Continue.", seen]]);
     assert.match(log.notify.at(-1).title, /Re-entered/);
   } finally { Object.assign(io, was); reenterRuns.clear(); reentering.clear(); }
+});
+
+// Owner 12-04 (items 6–7): Rename… opens Flockbook's box with the current name in it (Herdr's starts empty), and saving
+// an auto-named tab's name unchanged must not freeze it (the old double-click did: the name never followed again).
+test("Rename… opens the rename box with the tab's current name", () => {
+  const item = tabItems(fake.spaces[0].tabs[1], { list: fake.spaces[0].tabs, spaceId: "sp1" }).find((i) => i?.label === "Rename…");
+  act(item);
+  const open = log.overlays.find((x) => x?.props?.view === "rename");
+  assert.ok(open, "the rename dialog opened");
+  assert.deepEqual(open.props, { view: "rename", tab: "tb2", name: "2", auto: true });
+});
+test("renameTo: unchanged auto name stays automatic; empty gives naming back; typed text is the name", () => {
+  assert.equal(renameTo("#12 Login fix", { name: "#12 Login fix", auto: true }), null);
+  assert.equal(renameTo("  ", { name: "x", auto: true }), null);
+  assert.equal(renameTo("", { name: "201 report", auto: false }), "");
+  assert.equal(renameTo("  Payroll   run ", { name: "x", auto: true }), "Payroll run");
 });

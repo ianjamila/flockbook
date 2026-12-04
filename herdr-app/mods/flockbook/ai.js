@@ -3,7 +3,10 @@
 // work is for — and the tab menu's "Summarize this tab"). Claude Code runs headless on Haiku with the tab's screen:
 // no tools, no hooks or plugins (--setting-sources local), no MCP servers, no saved session; about 2 s a call.
 // An About line is written once per tab and again only when the tab's title changes (at most every ABOUT_REDO_MS),
+// or every WORK_REDO_MS while the tab works under the same title (owner 12-04: Claude Code's title can stay on an old topic),
 // at most ABOUT_PER_TICK calls a tick, in one copy of the mod at a time. Off with the "About lines" setting.
+// The same answer names the tab (owner 12-04, item 8): "Name:", a short name led by the PR / issue number, shown as the
+// tab's label wherever Claude Code's title was (state.js agentName) while it was written for the current title.
 //
 // s11 (owner 11-12, after a Codex + Fable review of the follow-ups):
 // - Every call runs as the tab's OWN account (accounts.js: with several accounts set, the mark its status line shows,
@@ -19,13 +22,13 @@ import { exec, hc, home, appHome, terminals, shared, setShared, readTextFile } f
 import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { agents, spaces, snapShared, awayOf, KEY_AWAY } from "./parked.js";
 import { setting } from "./config.js";
-import { sessionTopic } from "./state.js";
+import { sessionTopic, setNameReader } from "./state.js";
 import { accountOf, accountName, claudeRun, loginCommand } from "./accounts.js";
 import { claudeMachine, localWindows, machineOf, terminalOf, machineHome, connected, NEEDS_MACHINE } from "./where.js";
 export { accountOf, accountName };
 
 const FLAGS = ["-p", "--model", "haiku", "--setting-sources", "local", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence"];
-export const KEY_ABOUT = "flockbook.about";   // { [address]: entry } — see the s11 note above
+export const KEY_ABOUT = "flockbook.about";   // { [address]: entry } — see the s11 note above; entry.name: the tab's AI name
 const KEY_AT = "flockbook.about.at";
 export const KEY_BUSY = "flockbook.about.busy";   // { at, token } of the copy running the tick, or null
 export const KEY_REDO = "flockbook.about.redo";   // { [address]: asked at } — "Rewrite About line"
@@ -54,31 +57,48 @@ export function oneLine(text) {
   const s = l.replace(/^(?:about|summary)\s*:\s*/i, "").replace(/^["“']|["”']$/g, "").trim();
   return s.length <= 160 ? s : s.slice(0, 160).replace(/\s+\S*$/, "") + "…";
 }
-// The About answer's two parts (owner 11-12: the hover should say what the PR / project is about): "Line: …" (the
-// card's About line) and "More: …" (2–3 sentences for the hover). An answer without the labels: its first line is
-// the Line, the rest the More.
+// The About answer's parts (owner 11-12: the hover should say what the PR / project is about): "Line: …" (the
+// card's About line) and "More: …" (2–3 sentences for the hover); since 12-04 "Name: …" (the tab's name, item 8), in
+// any place, never part of the others. An answer without the labels: its first line is the Line, the rest the More.
 export function parseAbout(text) {
-  const lines = String(text ?? "").split("\n").map((x) => x.trim()).filter(Boolean);
+  const all = String(text ?? "").split("\n").map((x) => x.trim()).filter(Boolean);
+  const ni = all.findIndex((x) => /^name\s*:/i.test(x));
+  const lines = ni >= 0 ? all.filter((_, k) => k !== ni) : all;
   const li = lines.findIndex((x) => /^line\s*:/i.test(x)), mi = lines.findIndex((x) => /^more\s*:/i.test(x));
   const line = oneLine((li >= 0 ? lines[li].replace(/^line\s*:\s*/i, "") : lines[0]) ?? "");
   const more = (mi >= 0 ? lines.slice(mi).join(" ").replace(/^more\s*:\s*/i, "") : lines.slice(1).join(" ")).trim().slice(0, 700);
-  return { line: line || null, more: more || null };
+  return { name: ni >= 0 ? cleanName(all[ni]) : null, line: line || null, more: more || null };
+}
+// A tab name from the answer: no "Name:", quotes or end period, one line, at most NAME_MAX characters (cut at a word);
+// null when it has no letters (a bare "#12" says nothing).
+const NAME_MAX = 48;
+export function cleanName(text) {
+  const n = String(text ?? "").replace(/^name\s*:\s*/i, "").replace(/^["“'`]+|["”'`.]+$/g, "").replace(/\s+/g, " ").trim();
+  if (!/\p{L}/u.test(n)) return null;
+  return n.length <= NAME_MAX ? n : n.slice(0, NAME_MAX).replace(/\s+\S*$/, "") + "…";
 }
 // A title for comparing: case, symbols (spinners, ✳, 🔀 …) and spacing dropped, so a glyph that comes and goes is
 // not a new title (Fable 11-12).
 export function normTitle(s) {
   return String(s ?? "").toLowerCase().replace(/[^\p{L}\p{N}#]+/gu, " ").trim();
 }
-// Whether a tab needs a (new) About line: none yet; a failed first try 5 min on; or the title changed (not just its
-// symbols) and the line is old enough. A failed refresh keeps the old line and tries again 5 min on.
-export function aboutDue(entry, title, now, redoMs) {
+// Whether a tab needs a (new) About line: none yet; a failed first try 5 min on; a line from before tab names (no
+// `name` field: once); the title changed (not just its symbols) and the line is old enough; or, `working`, the same
+// title for WORK_REDO_MS (owner 12-04, item 6: Claude Code's title can stay on an old topic for hours while the work
+// moves on, so the name followed it). A failed refresh keeps the old line and tries again 5 min on.
+export const WORK_REDO_MS = 45 * 60_000;
+export function aboutDue(entry, title, now, redoMs, working = false) {
   if (!entry) return true;
   const tried = entry.triedAt ?? entry.at ?? 0;
   if (!entry.text) return now - tried >= RETRY_MS;
   if (entry.error && now - tried < RETRY_MS) return false;
-  if (normTitle(entry.wroteTitle ?? entry.title) === normTitle(title)) return false;
-  return now - (entry.wroteAt ?? entry.at ?? 0) >= redoMs;
+  if (!("name" in entry)) return true;
+  const age = now - (entry.wroteAt ?? entry.at ?? 0);
+  if (normTitle(entry.wroteTitle ?? entry.title) === normTitle(title)) return working && age >= WORK_REDO_MS;
+  return age >= redoMs;
 }
+// The tab's AI name while it was written for this title (a new title shows until the refresh comes), else null.
+export const nameFor = (entry, title) => (entry?.name && !isStale(entry, title) ? entry.name : null);
 // The line was written for another title (the tab moved on and the refresh has not come yet).
 export function isStale(entry, title) {
   return Boolean(entry?.text) && normTitle(entry.wroteTitle ?? entry.title) !== normTitle(title);
@@ -221,7 +241,9 @@ export function agoText(at, now) {
 
 export const ABOUT_SYSTEM = "You describe a coding agent's work for a busy business owner who is not a developer. "
   + "Plain English only: no jargon, file names, function names or tool names. Say what the work (the pull request or "
-  + "project) is FOR, not the current step. Answer in exactly two lines:\n"
+  + "project) is FOR, not the current step. Answer in exactly three lines:\n"
+  + "Name: a short name for the tab, 2 to 5 plain words, no period; if it works on a pull request or issue, start with its "
+  + "number, like #2957 Guard movement fixes (at most two numbers; the newest one, nearest the bottom of the terminal).\n"
   + "Line: one sentence, at most 16 words, on what this work is for and what it changes for the app's users; if it is "
   + "about a pull request, end with its number in parentheses, like (#1838).\n"
   + "More: two or three sentences: what the project or pull request is, why it matters to the people who use the app, "
@@ -379,6 +401,9 @@ export function aboutEntry(address) {
 }
 export const aboutOf = (address) => aboutEntry(address)?.text ?? null;
 export const aboutMore = (address) => aboutEntry(address)?.more ?? null;
+// The tab name state.js agentName shows (owner 12-04, item 8): the AI name written for the current title; none with
+// About lines off (today's look). state.js cannot import this file (ai → state would loop), so it is handed over.
+setNameReader((a) => (a && setting("about_line") !== "off" ? nameFor(aboutEntry(a.address), sessionTopic(a) ?? a.title ?? "") : null));
 export const rewriting = (address) => Boolean(address && shared(KEY_REDO)?.[address]);
 // "Rewrite About line": queued for the tick (top.js serves the command and runs the tick soon). Each request is a
 // newer generation than the last, so one asked while a rewrite runs is not lost (s13 Codex P3).
@@ -419,7 +444,7 @@ export function pickAway(machine, text, addresses) {
   const abouts = d[KEY_ABOUT] ?? {}, nows = d["flockbook.now"] ?? {}, out = {};
   for (const addr of addresses) {
     const t = terminalOf(addr), e = abouts[t], n = nows[t];
-    const about = str(e?.text) ? { text: e.text, more: str(e.more), wroteAt: Number(e.wroteAt) || null, wroteTitle: str(e.wroteTitle),
+    const about = str(e?.text) ? { text: e.text, more: str(e.more), name: str(e.name), wroteAt: Number(e.wroteAt) || null, wroteTitle: str(e.wroteTitle),
       title: str(e.title), account: str(e.account), from: machine } : null;
     const now = str(n?.now) ? { now: n.now, steps: strs(n.steps), helpers: strs(n.helpers) } : null;
     if (about || now) out[addr] = { about, now, machine };
@@ -517,7 +542,7 @@ export async function aboutTick({ soon = false } = {}) {
       if (!force && !auto) continue;
       const title = sessionTopic(a) ?? a.title ?? "";
       const old = shared(KEY_ABOUT)?.[a.address] ?? null;
-      if (!force && !aboutDue(old, title, Date.now(), ABOUT_REDO_MS)) continue;
+      if (!force && !aboutDue(old, title, Date.now(), ABOUT_REDO_MS, a.status === "working")) continue;
       // Idle or done for hours and it has a line already: left alone until it works again (Fable 11-12).
       if (!force && old && idleFor(a, Date.now()) > IDLE_MS) continue;
       const fail = (kind, error) => putEntry(a.address, { ...(shared(KEY_ABOUT)?.[a.address] ?? old ?? {}), title, triedAt: Date.now(), error, errorKind: kind });
@@ -549,7 +574,7 @@ export async function aboutTick({ soon = false } = {}) {
       // Kept at once (a reload mid-run keeps what is done), merged into the latest state, never a stale copy.
       if (p?.line) {
         const t = Date.now();
-        putEntry(a.address, { title, text: p.line, more: p.more, wroteAt: t, wroteTitle: title, account: acct, triedAt: t });
+        putEntry(a.address, { title, text: p.line, more: p.more, name: p.name, wroteAt: t, wroteTitle: title, account: acct, triedAt: t });
       } else fail(r.kind ?? "other", r.error ?? "Claude's answer had no About line.");
       if (force) doneRewrite(a.address, gen);
     }

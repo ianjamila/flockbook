@@ -14,7 +14,7 @@ let need = null, ask = null;
 let asked = 0;
 const fakes = {
   herdr: { ...st, props: () => ({ address: "t1" }), agents: () => [agent], theme: () => ({}) },
-  "./state.js": { agentName: () => "Courier guide", icon: () => "", sessionTopic: (a) => a.title, needReason: () => need },
+  "./state.js": { agentName: () => "Courier guide", icon: () => "", sessionTopic: (a) => a.title, setNameReader: () => {}, needReason: () => need },
   "./asks.js": { nowOf: () => nw, askOf: () => ask, askLine: (k) => k.line, elicitOf: () => null },
   "./ai.js": { aboutEntry: () => entry, isStale: (e, t) => e.wroteTitle !== t, agoText: (at, n) => `${Math.round((n - at) / MIN)} min ago`, accountName: () => "Work account (WORK)",
     askHaiku: async () => { asked++; return { text: "About: x" }; }, screenOf: async () => "s", aiInput: () => "", sendAccount: () => "WORK", SUMMARY_SYSTEM: "" },

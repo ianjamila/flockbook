@@ -4,7 +4,7 @@ import { MOD, WORK_DIR } from "./paths.mjs";
 import fs from "node:fs";
 const src = fs.readFileSync(MOD + "ai.js", "utf8");
 const i = src.indexOf("// <ai-pure>"), j = src.indexOf("// </ai-pure>");
-const { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS } = new Function(src.slice(i, j).replaceAll("export ", "") + "; return { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS };")();
+const { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS, WORK_REDO_MS, cleanName } = new Function(src.slice(i, j).replaceAll("export ", "") + "; return { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS, WORK_REDO_MS, cleanName };")();
 // accountOfScreen / nameOf come from accounts.js's pure block (its constants and expandHome stood in).
 const asrc = fs.readFileSync(MOD + "accounts.js", "utf8");
 const { accountOfScreen, nameOf } = new Function("expandHome", 'const DEFAULT_ACCOUNT = "default", STATUS_FROM_BOTTOM = 16, RULE_LINE = /^\\s*─{20,}\\s*$/;' + asrc.slice(asrc.indexOf("// <accounts-pure>"), asrc.indexOf("// </accounts-pure>")).replaceAll("export ", "") + "; return { accountOfScreen, nameOf };")((p) => p);
@@ -13,16 +13,16 @@ let bad = 0;
 const eq = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", name, ok ? "" : `→ ${JSON.stringify(got)} want ${JSON.stringify(want)}`); };
 
 eq("labelled answer", parseAbout("Line: Shoppers can see their order offline (#1838).\nMore: It lets shoppers open the cart without signal. It is in review."),
-  { line: "Shoppers can see their order offline (#1838).", more: "It lets shoppers open the cart without signal. It is in review." });
-eq("More over two lines", parseAbout("Line: A.\nMore: One.\nTwo."), { line: "A.", more: "One. Two." });
-eq("no labels", parseAbout("Fixes sign-out between tabs.\nIt is waiting on review."), { line: "Fixes sign-out between tabs.", more: "It is waiting on review." });
-eq("empty", parseAbout(""), { line: null, more: null });
+  { name: null, line: "Shoppers can see their order offline (#1838).", more: "It lets shoppers open the cart without signal. It is in review." });
+eq("More over two lines", parseAbout("Line: A.\nMore: One.\nTwo."), { name: null, line: "A.", more: "One. Two." });
+eq("no labels", parseAbout("Fixes sign-out between tabs.\nIt is waiting on review."), { name: null, line: "Fixes sign-out between tabs.", more: "It is waiting on review." });
+eq("empty", parseAbout(""), { name: null, line: null, more: null });
 eq("oneLine strips About: and quotes", oneLine("About: \"Makes reports faster\""), "Makes reports faster");
 eq("oneLine cuts at a word", oneLine("word ".repeat(50)).endsWith("…"), true);
 eq("due: none yet", aboutDue(null, "x", 0, 1000), true);
-eq("due: same title", aboutDue({ title: "x", text: "A", at: 0 }, "x", 99_999, 1000), false);
-eq("due: new title, old enough", aboutDue({ title: "x", text: "A", at: 0 }, "y", 2000, 1000), true);
-eq("due: new title, too soon", aboutDue({ title: "x", text: "A", at: 0 }, "y", 500, 1000), false);
+eq("due: same title", aboutDue({ title: "x", text: "A", name: null, at: 0 }, "x", 99_999, 1000), false);
+eq("due: new title, old enough", aboutDue({ title: "x", text: "A", name: null, at: 0 }, "y", 2000, 1000), true);
+eq("due: new title, too soon", aboutDue({ title: "x", text: "A", name: null, at: 0 }, "y", 500, 1000), false);
 eq("due: no text, failed just now", aboutDue({ title: "x", at: 0 }, "x", 99_999, 1000), false);
 eq("due: no text, failed 5 min ago", aboutDue({ title: "x", triedAt: 0, error: "e" }, "x", RETRY_MS, 1000), true);
 // s11 bug 2: a failed refresh kept A's text under B's title and a new time, so it looked fresh and never retried.
@@ -30,9 +30,23 @@ const failedRefresh = { title: "B", text: "A line", wroteTitle: "A", wroteAt: 0,
 eq("failed refresh: waits 5 min", aboutDue(failedRefresh, "B", 10 * 60_000 + 1000, 1000), false);
 eq("failed refresh: retried after 5 min", aboutDue(failedRefresh, "B", 10 * 60_000 + RETRY_MS, 1000), true);
 eq("failed refresh: line is stale", isStale(failedRefresh, "B"), true);
+// owner 12-04 (item 6, names stuck on an old topic): Claude Code's own title can sit on an old topic for hours while the
+// tab works on, so a WORKING tab is due again every WORK_REDO_MS under the same title; an idle one is not.
+const named = { text: "A", name: "#1 A", wroteTitle: "x", wroteAt: 0 };
+eq("stuck title, working, 45 min on: due", aboutDue(named, "x", WORK_REDO_MS, 1000, true), true);
+eq("stuck title, working, 10 min on: not due", aboutDue(named, "x", 10 * 60_000, 1000, true), false);
+eq("stuck title, idle: not due", aboutDue(named, "x", WORK_REDO_MS, 1000, false), false);
+eq("line from before names: due once", aboutDue({ text: "A", wroteTitle: "x", wroteAt: 0 }, "x", 1, 1000), true);
+eq("no name in the answer: not asked again", aboutDue({ text: "A", name: null, wroteTitle: "x", wroteAt: 0 }, "x", 1, 1000), false);
+// item 8 (owner 12-04: a short name led by the PR / issue number): the answer's Name line, kept out of More.
+eq("Name line read", parseAbout("Name: #2957 Guard movement fixes\nLine: Guards move between sites faster (#2957).\nMore: One. Two."),
+  { name: "#2957 Guard movement fixes", line: "Guards move between sites faster (#2957).", more: "One. Two." });
+eq("Name after More stays out of More", parseAbout("Line: A.\nMore: One.\nName: \"Roster import.\""), { name: "Roster import", line: "A.", more: "One." });
+eq("Name without letters is none", cleanName("Name: #12"), null);
+eq("long Name cut at a word", cleanName("word ".repeat(20)).length <= 49, true);
 eq("written for this title: not stale", isStale({ text: "x", wroteTitle: "B" }, "B"), false);
 eq("legacy entry: title is the written one", isStale({ text: "x", title: "B", at: 1 }, "B"), false);
-eq("glyph-only title change is not new", aboutDue({ text: "A", wroteTitle: "✳ Fix login 🔀", wroteAt: 0 }, "⠂ Fix login", 9e9, 1000), false);
+eq("glyph-only title change is not new", aboutDue({ text: "A", name: null, wroteTitle: "✳ Fix login 🔀", wroteAt: 0 }, "⠂ Fix login", 9e9, 1000), false);
 eq("normTitle keeps #", normTitle("🔀 PR #1838 — Checkout"), "pr #1838 checkout");
 // Account: the status line within the last 20 lines.
 // s13: only the status line under the input box counts (more cases in test-aitick.mjs).

@@ -24,7 +24,7 @@ const machineOf = (address) => { const s = String(address ?? ""), i = s.lastInde
 let windows = true;
 const where = { claudeMachine: () => "pc-wsl", localWindows: () => windows, machineOf, NEEDS_MACHINE: "x" };
 const accounts = { accountName: (a) => (a === "EWI" ? "Work account" : "Personal account"), accountOf: () => null, claudeRun: async () => null };
-const ai = await loadMod("ai.js", { herdr, "./where.js": where, "./accounts.js": accounts, "./config.js": { setting: () => null }, "./state.js": { sessionTopic: (a) => a.title } });
+const ai = await loadMod("ai.js", { herdr, "./where.js": where, "./accounts.js": accounts, "./config.js": { setting: () => null }, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {} } });
 
 const cool = ai.coolOf("EWI");
 eq("sign-in pause: the PC's own WSL and Windows tabs, not the Mac's", ai.agentsOn("EWI").map((a) => a.address), ["pc-wsl/t4", "t7"]);

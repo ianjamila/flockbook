@@ -33,7 +33,7 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
   // The real config.js and accounts.js: the accounts come from the "accounts" setting like in the mod.
   const file = { about_cap: "none", ...settings, ...(accounts ? { accounts } : {}) };
   const { acc, cfg, set, where } = await realAccounts(herdr, file);
-  const ai = await loadMod("ai.js", { herdr, "./quiet.js": q, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title }, ...(realWhere ? { "./where.js": where } : {}) });
+  const ai = await loadMod("ai.js", { herdr, "./quiet.js": q, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {} }, ...(realWhere ? { "./where.js": where } : {}) });
   return { ai, st, q, calls, argvs, herdr, setSetting: set };
 }
 
@@ -256,7 +256,7 @@ const AUTH = (at = now - 1000) => ({ WORK: { until: now + 3600_000, at, kind: "a
 // Summarize: the account from the screen it sends; the remembered one never routes.
 {
   const w = await world({ screens: { t1: "⏺ Bash(ls)\n  Do you want to proceed?" }, store: { "flockbook.ai.accounts": { t1: "WORK" } } });
-  const sum = await loadMod("summary.js", { herdr: { ...w.herdr, props: () => ({ address: "t1" }), theme: () => ({}) }, "./ai.js": w.ai, "./state.js": { sessionTopic: (a) => a.title, agentName: () => "x", icon: () => "" } });
+  const sum = await loadMod("summary.js", { herdr: { ...w.herdr, props: () => ({ address: "t1" }), theme: () => ({}) }, "./ai.js": w.ai, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {}, agentName: () => "x", icon: () => "" } });
   const v = new sum.SummaryView(null);
   await v.ask({ notify() {} });
   eq("summary: no status line → nothing sent", w.calls, []);
@@ -265,7 +265,7 @@ const AUTH = (at = now - 1000) => ({ WORK: { until: now + 3600_000, at, kind: "a
 }
 {
   const w = await world({ screens: { t1: screen("HOME") }, store: { "flockbook.ai.accounts": { t1: "WORK" } } });
-  const sum = await loadMod("summary.js", { herdr: { ...w.herdr, props: () => ({ address: "t1" }), theme: () => ({}) }, "./ai.js": w.ai, "./state.js": { sessionTopic: (a) => a.title, agentName: () => "x", icon: () => "" } });
+  const sum = await loadMod("summary.js", { herdr: { ...w.herdr, props: () => ({ address: "t1" }), theme: () => ({}) }, "./ai.js": w.ai, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {}, agentName: () => "x", icon: () => "" } });
   const v = new sum.SummaryView(null);
   await v.ask({ notify() {} });
   eq("summary: sent as the screen's account (HOME), not the cache (WORK)", w.calls, ["HOME"]);

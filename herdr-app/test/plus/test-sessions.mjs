@@ -51,8 +51,8 @@ async function world({ settings = {}, platform = "macos", ready = ["wsl"], homeO
   const acc = await loadMod("accounts.js", { herdr, "./config.js": cfg, "./where.js": where });
   const lists = { spaces: () => herdr.spaces(), agents: () => herdr.agents(), withSnapshot: (fn) => fn() };
   const res = await loadMod("resume.js", { herdr, "./accounts.js": acc, "./where.js": where, "./sidecar.js": sidecar, "./parked.js": lists });
-  const move = await loadMod("automove.js", { herdr, "./config.js": cfg, "./where.js": where, "./sidecar.js": sidecar, "./state.js": { sessionTopic: (a) => a.title }, "./parked.js": lists });
-  const ai = await loadMod("ai.js", { herdr, "./config.js": cfg, "./accounts.js": acc, "./where.js": where, "./state.js": { sessionTopic: (a) => a.title } });
+  const move = await loadMod("automove.js", { herdr, "./config.js": cfg, "./where.js": where, "./sidecar.js": sidecar, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {} }, "./parked.js": lists });
+  const ai = await loadMod("ai.js", { herdr, "./config.js": cfg, "./accounts.js": acc, "./where.js": where, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {} } });
   const ses = await loadMod("sessions.js", { herdr, "gpui-kit": ui, "gpui-base": ui, "./config.js": cfg, "./accounts.js": acc, "./where.js": where, "./resume.js": res,
     "./automove.js": move, "./ai.js": ai, "./parked.js": lists, "./state.js": { sessionsClosed: () => {}, icon: (n) => n } });
   return { st, herdr, cfg, where, acc, res, move, ses, execs, runs, notes, closed };

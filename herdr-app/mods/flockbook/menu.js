@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, run, openOverlay, closeOverlay, shared, setShared, notify } from "herdr";
 import { agents, spaces as allSpaces } from "./parked.js";
-import { openTerminal, showScreen, shownScreen, showAgent, openTab, showSettings, KEY_SCREEN, KEY_REMOVE, machineOf, sessionTopic, autoNamed } from "./state.js";
+import { openTerminal, showScreen, shownScreen, showAgent, openTab, showSettings, KEY_SCREEN, KEY_REMOVE, machineOf, sessionTopic, autoNamed, plainLabel, keepOrRename } from "./state.js";
 import { setting } from "./config.js";
 import { moveTargets, suggestOf, suggestTip } from "./automove.js";
 import { SUMMARY_W, SUMMARY_H } from "./summary.js";
@@ -50,6 +50,8 @@ export function act(item) {
     // A hand-off tab's Copy prompt / Copy full prompt / Clear & re-enter (menu-handoff.js), through the bar as move-to is.
     case "handoff": return run(`flockbook.${a.cmd}:${a.address}`);
     case "copy": return null;   // handled in the view: the clipboard needs cx
+    // Flockbook's rename box with the current name in it (owner 12-04, item 7: Herdr's own box starts empty).
+    case "rename": { const tab = allSpaces().flatMap((x) => x.tabs ?? []).find((x) => x.id === a.tab); return tab ? keepOrRename(tab) : null; }
   }
   return null;
 }
@@ -92,6 +94,8 @@ export function tabItems(tab, { agent = null, spaceId = null, list = [] } = {}) 
   const machine = machineOf(agent?.address);
   const shown = tab.active && !spaceId;   // the bar's shown tab: the screen and split items apply
   const topic = sessionTopic(agent);
+  // What "Keep name" keeps: the label shown now (the AI name, owner 12-04), not the bare title.
+  const keep = topic && autoNamed(tab, agent) ? plainLabel(tab) : null;
   const short = (s) => ([...s].length > 26 ? `${[...s].slice(0, 25).join("")}…` : s);
   const sg = Boolean(suggestOf(agent?.address));
   // A tab whose last reply gave a hand-off: its prompt rows next (owner 12-03), with a line between them and the suggestion.
@@ -102,9 +106,9 @@ export function tabItems(tab, { agent = null, spaceId = null, list = [] } = {}) 
     ...suggestItems(agent),
     ...handoff,
     spaceId && !tab.active ? { label: "Open", act: "open-tab", args: { space: spaceId, tab: tab.id }, sep: above } : null,
-    { label: "Rename…", cmd: "tab.rename", args: { id: tab.id }, sep: above && !(spaceId && !tab.active) },
-    // Keep the session's current topic as the name, or hand naming back to the session.
-    topic && autoNamed(tab, agent) ? { label: `Keep name “${short(topic)}”`, cmd: "tab.rename", args: { id: tab.id, name: topic } } : null,
+    { label: "Rename…", act: "rename", args: { tab: tab.id }, sep: above && !(spaceId && !tab.active) },
+    // Keep the name shown now as the tab's own, or hand naming back to the session.
+    keep ? { label: `Keep name “${short(keep)}”`, cmd: "tab.rename", args: { id: tab.id, name: keep } } : null,
     topic && !autoNamed(tab, agent) && tab.name !== topic ? { label: "Name from session again", cmd: "tab.rename", args: { id: tab.id, name: "" } } : null,
     i > 0 ? { label: "Move left", cmd: "tab.move", args: { id: tab.id, index: list[i - 1].index } } : null,
     i >= 0 && i < list.length - 1 ? { label: "Move right", cmd: "tab.move", args: { id: tab.id, index: list[i + 1].index } } : null,

@@ -15,7 +15,7 @@ const st = fakeShared(), calls = [];
 const herdr = { ...st, home: () => "/Users/you", appHome: () => "/x", agents: () => [{ address: "t1", title: "A", status: "working" }, { address: "t2", title: "B", status: "working" }], terminals: () => [], spaces: () => [],
   hc: async () => ({ code: 0, stdout: screen }), exec: async (_c, args) => { calls.push(args.at(-1).slice(11, 12)); return { code: 0, stdout: "Line: X.\nMore: Y." }; } };
 const { acc, cfg, set } = await realAccounts(herdr, { about_cap: "200", accounts: [{ mark: "WORK", name: "Work account", config_dir: WORK_DIR }, { mark: "HOME", name: "Personal account" }] });
-const ai = await loadMod("ai.js", { herdr, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title } });
+const ai = await loadMod("ai.js", { herdr, "./config.js": cfg, "./accounts.js": acc, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {} } });
 eq("nextMidnight: local midnight after now", ai.nextMidnight(now, 480), Date.UTC(2026, 10, 12, 16, 0));
 ai.pauseAutoUntilTomorrow();
 eq("paused until the next local midnight", ai.autoPausedUntil(), ai.nextMidnight(now, OFF));

@@ -8,8 +8,8 @@ const st = fs.readFileSync(MOD + "state.js", "utf8");
 const cut = (s, a, b) => { const i = s.indexOf(a), j = s.indexOf(b, i); if (i < 0 || j < 0) throw new Error(`missing ${a}`); return s.slice(i, j); };
 const body = cut(st, "export function agentName", "// Claude Code's own working")
   + "\n" + cut(st, "export function autoNamed", "// Double-click on a tab");
-const { agentName, autoNamed } = new Function("sessionTitle", "tabAgents",
-  body.replaceAll("export ", "") + "; return { agentName, autoNamed };")((a) => a.title ?? null, () => []);
+const { agentName, autoNamed, setNameReader } = new Function("sessionTitle", "tabAgents",
+  body.replaceAll("export ", "") + "; return { agentName, autoNamed, setNameReader };")((a) => a.title ?? null, () => []);
 
 let bad = 0;
 const eq = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", name, ok ? "" : `→ ${JSON.stringify(got)} want ${JSON.stringify(want)}`); };
@@ -29,4 +29,12 @@ eq("autoNamed: program name", autoNamed(tab("Claude Code"), ag), true);
 eq("autoNamed: launcher variant", autoNamed(tab("Claude Code (Work)"), ag), true);
 eq("autoNamed: real name", autoNamed(tab("201 report"), ag), false);
 eq("autoNamed: unnamed", autoNamed({ named: false, name: "1" }, ag), true);
+// Owner 12-04 (item 8): the session's AI name stands in for the title, the title's own symbols kept in front (the
+// sub-statuses read them); none (stale or About lines off): the title as before; a name someone gave still wins.
+setNameReader((x) => x.ai ?? null);
+eq("AI name replaces the title", agentName({ ...a("Claude Code", "Fix login bug"), ai: "#12 Login fix" }), "#12 Login fix");
+eq("title symbols stay in front", agentName({ ...a("Claude Code", "🔍 ✅ Fix login bug"), ai: "#12 Login fix" }), "🔍 ✅ #12 Login fix");
+eq("no AI name: the title", agentName(a("Claude Code (Work)", "Fix login bug")), "Fix login bug");
+eq("a given name beats the AI name", agentName({ ...a("201 report"), ai: "#12 Login fix" }), "201 report");
+setNameReader(() => null);
 process.exit(bad ? 1 : 0);

@@ -98,7 +98,7 @@ async function world({ settings = {}, platform = "macos", ready = ["wsl"], homeO
 // 5. ai.js askHaiku: claude_machine set → the call runs on it; Windows without it → a plain message, nothing run.
 async function aiWorld(opts) {
   const w = await world(opts);
-  const ai = await loadMod("ai.js", { herdr: w.herdr, "./config.js": w.cfg, "./accounts.js": w.acc, "./where.js": w.where, "./state.js": { sessionTopic: (a) => a.title } });
+  const ai = await loadMod("ai.js", { herdr: w.herdr, "./config.js": w.cfg, "./accounts.js": w.acc, "./where.js": w.where, "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {} } });
   return { ...w, ai };
 }
 {
@@ -327,7 +327,7 @@ const PROJ = [
 async function moveWorld(opts) {
   const w = await world(opts);
   const m = await loadMod("automove.js", { herdr: w.herdr, "./config.js": w.cfg, "./where.js": w.where, "./sidecar.js": w.sidecar,
-    "./state.js": { sessionTopic: (a) => a.title }, "./parked.js": { spaces: () => w.herdr.spaces(), agents: () => w.herdr.agents() } });
+    "./state.js": { sessionTopic: (a) => a.title, setNameReader: () => {} }, "./parked.js": { spaces: () => w.herdr.spaces(), agents: () => w.herdr.agents() } });
   return { ...w, m };
 }
 {
