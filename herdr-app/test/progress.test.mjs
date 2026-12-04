@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { roundOf, pipelineProgress, planTaskIds, ledgerPlanPath, ledgerDone, planProgress, pickRecord,
-  KEY_PROGRESS, KEY_PROGRESS_SEEN, KEY_PROGRESS_WAITS, STAT_SCRIPT, waitKind, waitProgress, projectOf, stageOf, stageProgress, typicalRange, stageStep, readOverlays, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses, colWidths } from "../mods/flockbook/progress.js";
+  KEY_PROGRESS, KEY_PROGRESS_SEEN, KEY_PROGRESS_WAITS, STAT_SCRIPT, waitKind, waitProgress, projectOf, stageOf, stageProgress, typicalRange, stageStep, readOverlays, parseStat, progressTick, progressStep, progressOf, progressOn, barLook, barColor, markFor, keepAddresses, colWidths, tint } from "../mods/flockbook/progress.js";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -678,4 +678,13 @@ test("state.js hands its overlays reader to the bars", async () => {
   const a = { address: "t9", status: "working", title: "🛠 build" };
   assert.deepEqual(readOverlays(a), overlays(a));
   assert.equal(readOverlays(a)[0].word, "building");
+});
+
+// Catches (lag 12-04, the bar paints its tint itself): a misread colour would paint the bar solid or invisible.
+test("tint: a hex colour at a share of its opacity, as #rrggbbaa; anything else is null", () => {
+  assert.equal(tint("#d97757", 0.75), "#d97757bf");
+  assert.equal(tint("#ABC", 0.35), "#aabbcc59");
+  assert.equal(tint("#11223380", 0.5), "#11223340", "an own alpha is multiplied");
+  assert.equal(tint("rgb(1,2,3)", 0.5), null);
+  assert.equal(tint(undefined, 0.5), null);
 });

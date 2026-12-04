@@ -14,8 +14,8 @@ import { spaces, withSnapshot } from "./parked.js";
 import { spaceTitle } from "./machines.js";
 import { openMenu, tabItems, suggestBadge } from "./menu.js";
 import { watchGrace, spaceTabs, shownScreen, openTab, tabAgents, tabLabel, sessionTitle, subStatus, tabStatus, needReason, keepOrRename, showTab, closeTab, icon, toggleTablist, answerInTerminal, noteWidth, KEY_LIST_W, needing, finished, requestPick, shownOn } from "./state.js";
-import { elicitOf, nowOf, TICK_MS } from "./asks.js";
-import { barLook, barColor, markFor, progressOf, progressOn, colWidths } from "./progress.js";
+import { elicitOf, nowOf } from "./asks.js";
+import { barLook, barColor, markFor, progressOf, progressOn, colWidths, tint } from "./progress.js";
 import { withHover } from "./hover.js";
 import { statusMark, BAR_H } from "./top.js";
 import { dragger, dropPlace } from "./drag.js";
@@ -111,9 +111,9 @@ function programMark(a, t, color, dance = null) {
   const mark = p?.icon ? (p.tint ? svg(p.icon).size(14).flex_none().text_color(color) : image(p.icon).size(14).flex_none())
     : svg(icon("terminal")).size(14).flex_none().text_color(t.muted);
   if (!dance) return mark;
-  // Two wrappers, as each element runs one loop: the outer sways, the inner hops. Natively, only while drawn.
-  return div().id(dance).relative().flex_none().loop("left", DANCE.sway)
-    .child(div().id(`${dance}-hop`).relative().loop("top", DANCE.hop).child(mark));
+  // One wrapper runs both loops (one per property): it sways and hops. Natively, only while drawn. One element, not
+  // two: each animation frame rebuilds every element of the list (lag 12-04).
+  return div().id(dance).relative().flex_none().loop("left", DANCE.sway).loop("top", DANCE.hop).child(mark);
 }
 
 // A tab that waits on you: a question / ask (needReason, the row's bell) or results / a merge to see (subStatus owner).
@@ -130,22 +130,24 @@ function keepFor(mode, listed = listedFor(mode)) {
 }
 
 // The progress bar under a row's text (progress.js barLook; owner 12-02, the look of task-progress-widget). `trackW`: the
-// track's width in px. A fill moves with a `width` transition over one tick, so it glides; no fill: a block glides back
-// and forth. `color`: the tone's colour (progress.js barColor: Claude orange / amber / green, owner 12-03).
-const BAR_H_PX = 4, SHINE_W = 18;
+// track's width in px. A new fill glides to its width in FILL_MS; no fill: a block glides back and forth. `color`: the
+// tone's colour (progress.js barColor: Claude orange / amber / green, owner 12-03).
+// FILL_MS stays short (lag 12-04): while a glide runs, Herdr redraws the whole list at the screen's full frame rate, and a
+// glide over the whole tick never ended (fills move every tick).
+const BAR_H_PX = 4, SHINE_W = 18, FILL_MS = 600;
 const GLIDE = { period: 2400, easing: "ease-in-out" }, SHINE = { period: 1600 };
 function progressBar(look, id, t, trackW, color) {
-  const track = div().id(`vbar-${id}`).relative().w_full().h(BAR_H_PX).flex_none().rounded(2).overflow_hidden()
-    .child(div().absolute().inset_0().bg(t.dim).opacity(0.35));
+  // Each tint painted by its own box (tint), not by a child box with an opacity; an unreadable colour keeps the child.
+  const shade = (el, c, a) => { const own = tint(c, a); return own ? el.bg(own) : el.child(div().absolute().inset_0().bg(c).opacity(a)); };
+  const track = shade(div().id(`vbar-${id}`).relative().w_full().h(BAR_H_PX).flex_none().rounded(2).overflow_hidden(), t.dim, 0.35);
   if (look.fill == null) {
     const seg = Math.round(trackW / 4);
     return track.child(div().id(`vglide-${id}`).absolute().top(0).left(0).h(BAR_H_PX).w(seg).rounded(2).bg(color)
       .loop("left", { from: 0, to: Math.max(0, trackW - seg), ...GLIDE }));
   }
   const w = Math.round(Math.min(1, Math.max(0, look.fill)) * trackW);
-  const fill = div().id(`vfill-${id}`).absolute().top(0).left(0).h(BAR_H_PX).w(w).rounded(2).overflow_hidden()
-    .transition("width", { duration: TICK_MS, easing: "linear" })
-    .child(div().absolute().inset_0().bg(color).opacity(0.75));
+  const fill = shade(div().id(`vfill-${id}`).absolute().top(0).left(0).h(BAR_H_PX).w(w).rounded(2).overflow_hidden()
+    .transition("width", { duration: FILL_MS, easing: "ease-out" }), color, 0.75);
   // Working only: a lighter pill swings over the filled part.
   if (look.tone === "working" && w > SHINE_W) fill.child(div().id(`vshine-${id}`).absolute().top(0).left(0).h(BAR_H_PX).w(SHINE_W).rounded(2).bg(color)
     .loop("left", { from: 0, to: w - SHINE_W, ...SHINE }));

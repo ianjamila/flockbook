@@ -841,3 +841,16 @@ test("tab list: a done tab that waits on you via an ask is amber at its last fil
   assert.match(textOf(byId(el, "vinfo-tb-t2")), /Waiting for you/);
   assert.ok(!/Finished/.test(textOf(byId(el, "vtab-tb-t2"))), "not the Finished bar");
 });
+
+// Catches (lag 12-04): a fill glided over the whole 15 s tick, and a running glide makes Herdr redraw the whole tab list
+// at the screen's full frame rate, so with any filled working bar the list never stopped redrawing (A/B: drawing 63–68%
+// of Herdr's main thread with it, 28–32% without). The glide now ends well inside a second.
+test("tab list: a bar's fill glides briefly, not over the whole tick", () => {
+  fake.agents = [agent("t2", "working")];
+  fake.spaces = [space("sp1", { tabs: [{ id: "tb-t2", index: 1, status: "working" }] })];
+  fake.shared["flockbook.progress"] = { t2: { kind: "pipeline", fill: 0.5, head: "Round 2 of 4", leftMin: 8, spentMin: 3, tip: "x" } };
+  const el = new TabsView(fakeCx()).render(fakeCx());
+  const [prop, policy] = byId(el, "vfill-tb-t2")._a.transition;
+  assert.equal(prop, "width");
+  assert.ok(policy.duration <= 1000, `the fill's glide lasts ${policy.duration} ms`);
+});

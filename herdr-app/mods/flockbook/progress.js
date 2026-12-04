@@ -315,6 +315,17 @@ const BAR_COLOURS = { dark: { working: "#d97757", blocked: "#ff9f0a", done: "#30
 export const barColor = (tone, dark) => BAR_COLOURS[dark ? "dark" : "light"][tone] ?? BAR_COLOURS[dark ? "dark" : "light"].working;
 // The status slot of a row: a working row with a bar leaves it empty (the program icon's dance is its sign), else the usual mark.
 export const markFor = (status, look) => (status === "working" && look?.tone === "working" ? "blank" : "status");
+// A hex colour (#rgb, #rrggbb, #rrggbbaa) at `a` of its own opacity, as #rrggbbaa: what `.opacity(a)` makes of a plain
+// filled box, so a bar paints its tint itself instead of through an extra box (lag 12-04: every element of the tab list
+// is rebuilt on each animation frame). null for anything else, and the caller keeps the extra box.
+export function tint(hex, a) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(String(hex ?? ""));
+  if (!m) return null;
+  const hex6 = m[1].toLowerCase(), h = hex6.length === 3 ? [...hex6].map((c) => c + c).join("") : hex6;
+  const own = h.length === 8 ? parseInt(h.slice(6), 16) / 255 : 1;
+  const alpha = Math.round(Math.min(1, Math.max(0, own * a)) * 255);
+  return `#${h.slice(0, 6)}${alpha.toString(16).padStart(2, "0")}`;
+}
 // </pure>
 
 // ---- Reading the records on the tick (everything below talks to the machine; the block above does not) ----
