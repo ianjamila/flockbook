@@ -124,13 +124,39 @@ async function world({ tabs = [{ address: "t1", title: "Style guide" }], terms =
 
 // 3. Rewrite on a tab the tick can't serve (another machine, a helper agent): dropped with a plain reason.
 {
-  const w = await world({ tabs: [{ address: "box/t7", title: "Remote" }, { address: "t9", title: "Helper" }], terms: [{ address: "t9", parent: "t1" }],
+  // Real where.js: aboutSupported now asks machineOf (the stub's answers made every address this computer's).
+  const w = await world({ realWhere: true, tabs: [{ address: "box/t7", title: "Remote" }, { address: "t9", title: "Helper" }], terms: [{ address: "t9", parent: "t1" }],
     screens: { "box/t7": screen("WORK"), t9: screen("WORK") }, store: { "flockbook.about.redo": { "box/t7": now - 10, t9: now - 10 } } });
   await w.ai.aboutTick({ soon: true });
   eq("unsupported: no call", w.calls, []);
   eq("unsupported: rewrite request dropped", w.st.data["flockbook.about.redo"] ?? {}, {});
   eq("unsupported: reason shown", /this Mac/.test(w.st.data["flockbook.about"]?.["box/t7"]?.error ?? ""), true);
   eq("aboutSupported", [w.ai.aboutSupported("t1"), w.ai.aboutSupported("box/t7"), w.ai.aboutSupported("t9"), w.ai.aboutSupported(null)], [true, false, false, false]);
+}
+
+// #26. On the Windows PC, tabs in WSL ("wsl/t3") are this computer's own when claude_machine is "wsl": the tick must write
+// their About line (it dropped every address with a "/"), keyed by the address, with Claude run in WSL. Another machine's
+// tabs stay out (the #11 away-lines code serves them).
+{
+  const execOn = [];
+  const w = await world({ realWhere: true, tabs: [{ address: "wsl/t3", title: "In WSL" }, { address: "box/t7", title: "Remote" }, { address: "t1", title: "Plain" }],
+    screens: { "wsl/t3": screen("WORK"), "box/t7": screen("WORK"), t1: screen("WORK") },
+    settings: { claude_machine: "wsl" },
+    store: { "flockbook.homes": { wsl: { home: "/home/u", at: now }, box: { home: "/home/u", at: now } } },
+    extra: { window: () => ({ platform: "windows" }), machines: () => [{ name: "wsl", layout: "ready" }, { name: "box", layout: "ready" }],
+      exec: async (cmd, args, o) => { execOn.push(o?.on ?? null); return { code: 0, stdout: "Line: Shoppers read the cart offline (#1838).\nMore: In review." }; },
+      readTextFile: async () => null } });
+  eq("wsl about: aboutSupported", [w.ai.aboutSupported("wsl/t3"), w.ai.aboutSupported("box/t7"), w.ai.aboutSupported("t1")], [true, false, true]);
+  await w.ai.aboutTick({ soon: true });
+  eq("wsl about: Claude runs in WSL for the WSL tab and the plain tab only", execOn.filter((x) => x), ["wsl", "wsl"]);
+  eq("wsl about: line written under the wsl address", [w.ai.aboutOf("wsl/t3"), w.st.data["flockbook.about"]?.["wsl/t3"]?.account], ["Shoppers read the cart offline (#1838).", "WORK"]);
+  eq("wsl about: account learnt for the wsl address", w.st.data["flockbook.ai.accounts"]?.["wsl/t3"], "WORK");
+  eq("wsl about: nothing for another machine's tab here", w.st.data["flockbook.about"]?.["box/t7"] ?? null, null);
+}
+{
+  // Not on Windows (or no claude_machine): a "wsl/…" address is just another machine's.
+  const w = await world({ realWhere: true, settings: { claude_machine: "wsl" }, extra: { machines: () => [{ name: "wsl", layout: "ready" }] } });
+  eq("wsl about: on a Mac a machine's address stays unsupported", w.ai.aboutSupported("wsl/t3"), false);
 }
 
 // #11. The PC's card for a tab on the Mac had no ⓘ: the Mac's own About/Now lines are read from its shared state.
