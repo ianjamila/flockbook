@@ -112,8 +112,11 @@ const ledgerText = (plan, done) => `# SDD ledger — plan: ${plan}\n` + Array.fr
 const sec = (ms) => Math.floor(ms / 1000);
 // A fake machine: `stat` is the script's output, `files` the file texts; counts every exec and every read.
 function world(init = {}) {
-  const w = { stat: "", files: {}, execs: [], reads: [], sets: [], store: {}, ...init };
+  const w = { stat: "", files: {}, execs: [], reads: [], sets: [], store: {}, quiet: {}, ...init };
   w.deps = {
+    // quiet.js per world (owner 12-04 lag: the last tick's time is kept there, not in shared state).
+    quietGet: (k) => w.quiet[k],
+    quietSet: (k, v) => { if (v == null) delete w.quiet[k]; else w.quiet[k] = v; },
     exec: async (c, a, o) => { w.execs.push([c, a, o]); return { code: 0, stdout: w.stat, stderr: "" }; },
     readTextFile: async (p) => { w.reads.push(p); return w.files[p] ?? null; },
     shared: (k) => w.store[k],
@@ -431,6 +434,53 @@ test("a CI wait seen from start to end is timed per project; unseen starts, gaps
   await v.tick([{ address: "t2", dir: null, working: false }], [], T0 + 5 * MIN);
   assert.deepEqual(usualOf(v, "merging", "pc-wsl"), []);
   assert.equal(v.store[KEY_PROGRESS]["t2"], undefined, "a finished tab with no wait has no entry");
+});
+
+// Catches: the 15 s tick storing the waits record (~225 KB of shared state redraws every view, owner 12-04) for its time alone
+// (writes every tick), or never storing the time (a restart then finds none, or one too old).
+test("waits record: a tick that learnt nothing stores nothing until PERSIST_MS, a learnt wait at once", async () => {
+  const w = waitWorld();
+  const tab = (working = false) => [{ address: "t1", dir: WT, working }];
+  const stores = () => w.sets.filter((k) => k === KEY_PROGRESS_WAITS).length;
+  await w.tick(tab(), [], T0);
+  assert.equal(stores(), 1, "the first tick stores it");
+  for (const at of [15000, 30000, 45000]) await w.tick(tab(), [], T0 + at);
+  assert.equal(stores(), 1, "three ticks with nothing learnt: no store");
+  assert.equal(w.quiet["flockbook.progress.waits.at"], T0 + 45000, "the fresh time is kept in quiet.js");
+  await w.tick(tab(), [], T0 + 60000);
+  assert.deepEqual([stores(), w.store[KEY_PROGRESS_WAITS].at], [2, T0 + 60000], "a minute on the time is stored");
+  w.ov.t1 = [ci];
+  await w.tick(tab(), [], T0 + 75000);
+  for (let at = 90000; at <= 2 * MIN + 90000; at += 15000) await w.tick(tab(), [], T0 + at);
+  w.ov.t1 = [];
+  const before = stores();
+  await w.tick(tab(true), [], T0 + 2 * MIN + 105000);
+  assert.deepEqual([stores() - before, usualOf(w).length], [1, 1], "a timed wait is stored in the tick that learnt it");
+});
+
+// Catches: the gap rule (GAP_MS, 2 min) tripping on a stored time that is up to 60 s old: after a restart (quiet.js empty) a wait
+// that goes on is still timed, and one that was cut for longer than GAP_MS is not.
+test("waits record: after a restart the stored time (up to a minute old) does not read as a gap; a real gap still does", async () => {
+  const tab = (working = false) => [{ address: "t1", dir: WT, working }];
+  const run = async (w, from, to, items) => { for (let at = from; at <= to; at += 15000) await w.tick(items, [], T0 + at); };
+  const w = waitWorld();
+  await w.tick(tab(), [], T0);
+  w.ov.t1 = [ci];
+  await run(w, 15000, 45000, tab());   // stored time: T0 (45 s old at the restart)
+  w.quiet = {};   // restart: only shared state is left (the seen record keeps the wait's start)
+  await run(w, 60000, 9 * MIN, tab());
+  w.ov.t1 = [];
+  await w.tick(tab(true), [], T0 + 9 * MIN + 15000);
+  assert.deepEqual(usualOf(w), [9 * MIN], "timed from its start to its end");
+  const g = waitWorld();
+  await g.tick(tab(), [], T0);
+  g.ov.t1 = [ci];
+  await run(g, 15000, 45000, tab());
+  g.quiet = {};
+  await run(g, 3 * MIN, 9 * MIN, tab());   // nothing ticked for over GAP_MS
+  g.ov.t1 = [];
+  await g.tick(tab(true), [], T0 + 9 * MIN + 15000);
+  assert.deepEqual(usualOf(g), [], "a wait with a gap in it is not timed");
 });
 
 // Catches: the review round's bar hiding what the tab does now; a finished turn's CI watch showing no bar; idle tabs' folders

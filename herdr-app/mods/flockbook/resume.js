@@ -7,7 +7,7 @@
 // account, running `claude --resume <id>`. A tab closed on purpose (alone, while the rest go on) or a /clear (same
 // process, new conversation) is just forgotten. Nothing runs without a click.
 import { terminals, panes, shared, setShared, readTextFile, appHome, home, run, notify } from "herdr";
-import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
+import { quietGet, quietSet, persistDue } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { agents, spaces } from "./parked.js";
 import { accounts, claudeCommand, claudeRun, sessionOfLog } from "./accounts.js";
 import { claudeMachine, localWindows, connected, machineOf, terminalOf, remoteEntries, knownHome, sameMachine } from "./where.js";
@@ -138,6 +138,9 @@ const KEY_HANDLED = "flockbook.resume.handled";
 // One poll at a time across the mod's views (each window's top bar runs the timer). A poll cut short by a mod reload
 // leaves its lock; it holds for TICK_LOCK_MS at most, and a poll that outlived its lock writes nothing (R2 P2).
 const KEY_TICK = "flockbook.resume.busy";
+// The last poll's time, kept here (no redraw): the record's `at` / `polledAt` and each tab's `at` change every poll, so the
+// record is stored only when something else in it changed, or PERSIST_MS after the last store (owner 12-04 lag).
+const KEY_POLLED = "flockbook.resume.polledAt";
 // A Resume click claims its offer row for CLAIM_MS (`claimAt` on the row) instead of removing it before it knows the
 // result: a mod reload in between leaves the row, clickable again once the claim is old (R2 P2).
 const TICK_LOCK_MS = 20_000, HANDLED_KEEP_MS = 24 * 3600_000, CLAIM_MS = 60_000;
@@ -273,7 +276,9 @@ async function tick(mine) {
   // Downtime = the longest wait between two polls since the machine's last complete look, so polls that went on
   // while a tab was unidentified are not downtime (R2 P2), and a real gap before them still counts (R1 P2). Kept per
   // machine (`gaps`, s29 Fable P3) for a machine held back below; `gapMax` is an older poll's (one for all).
-  const prev = was.polledAt ?? was.at, step = prev ? now - prev : 0;
+  // The quiet time first; after a restart the stored one, up to PERSIST_MS older, so a downtime reads that much longer at most
+  // (a downtime of GAP_MS minus PERSIST_MS or more can then look like a restart; never the other way round).
+  const prev = quietGet(KEY_POLLED) ?? was.polledAt ?? was.at, step = prev ? now - prev : 0;
   const gapOf = (m) => Math.max(was.gapMax ?? 0, was.gaps?.[m] ?? 0, step);
   // Remembered sessions by where they run (s26): a machine no longer the "claude_machine" (or this computer, when it
   // can't resume here) → forgotten; one not looked at now (disconnected) → set aside as it is, neither live nor lost;
@@ -309,8 +314,13 @@ async function tick(mine) {
   // s31 review P2: a tab known only by its pid file's id (no message yet, so no log) is open but not remembered: there
   // is nothing to resume after a restart until its first message writes the log.
   const kept = Object.fromEntries(Object.entries(tabs).filter(([, x]) => !x.pending));
-  setShared(KEY_RESUME, { at: now, polledAt: now, gapMax: 0, away, ...more, tabs: { ...aside, ...held, ...kept } });
+  quietSet(KEY_POLLED, now);
+  const next = { gapMax: 0, away, ...more, tabs: { ...aside, ...held, ...kept } };
+  if (persistDue(was.polledAt ?? was.at, now) || JSON.stringify(timeless(next)) !== JSON.stringify(timeless(was))) setShared(KEY_RESUME, { at: now, polledAt: now, ...next });
 }
+// A record without its poll times (the record's `at` and `polledAt`, each tab's `at`): what a poll compares to see whether anything changed.
+const timeless = (r) => ({ gapMax: r.gapMax ?? 0, away: r.away ?? {}, gaps: r.gaps ?? null, awayFor: r.awayFor ?? null,
+  tabs: Object.fromEntries(Object.entries(r.tabs ?? {}).map(([sid, x]) => [sid, { ...x, at: 0 }])) });
 
 // Opens a tab that resumes the offered session `sid`; then it leaves the offer. Its row is claimed before anything is
 // awaited, so a double click or a second view opens nothing more. Never opens a session that runs now (resumed by

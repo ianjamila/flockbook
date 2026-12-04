@@ -13,7 +13,7 @@
 // copy at a time) and keeps everything in ONE shared key; render reads it with snapShared and calls no host or helper
 // function (s33: Herdr cuts off a slow render).
 import { shared, setShared } from "herdr";
-import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
+import { quietGet, quietSet, persistDue } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import * as sidecar from "./sidecar.js";
@@ -26,6 +26,7 @@ import { claudeMachine, localWindows } from "./where.js";
 
 export const KEY_AWAKE = "flockbook.awake";         // { work, lastWork, holding, renewedAt, phase, error, retryAt, seen }
 const KEY_BUSY = "flockbook.awake.busy";            // when a tick began
+const KEY_BEAT = "flockbook.awake.beat";            // quiet.js: { lookedAt, lastWork } as of the last tick (KEY_AWAKE holds them at most PERSIST_MS old)
 export const AWAKE_MS = 15_000;                     // how often work is looked at
 export const RENEW_MS = 60_000;                     // how often the hold is renewed while there is work
 export const HOLD_SECS = 180;                       // each renewal holds this long
@@ -102,6 +103,19 @@ export function lineOf(st, on, now) {
 export const shortWhy = (m) => String(m ?? "").replace(/\s+/g, " ").trim().slice(0, 90) || "the helper failed";
 // </awake-pure>
 
+// `lookedAt` and `lastWork` change every tick while nothing else does (a 15 s write redrew every view, owner 12-04 lag): they
+// are kept in quiet.js, and the state is stored only when something else in it changed or PERSIST_MS after the last store.
+// `fresh`: a stored state with the quiet `lastWork` (the grace and the side bar's "N min more" count from it; the stored one
+// can be PERSIST_MS old, a minute too long on the line); after a restart there is none, and the stored one stands.
+const fresh = (st) => { const b = quietGet(KEY_BEAT); return st && Number.isFinite(b?.lastWork) ? { ...st, lastWork: b.lastWork } : st; };
+function persist(st, now) {
+  const was = shared(KEY_AWAKE) ?? {};
+  const both = Number.isFinite(st.lastWork) && Number.isFinite(was.lastWork);   // work going or coming is a change; its latest time is not
+  const bare = (o) => JSON.stringify({ ...o, lookedAt: 0, lastWork: both ? 0 : o.lastWork ?? null });
+  quietSet(KEY_BEAT, { lookedAt: now, lastWork: Number.isFinite(st.lastWork) ? st.lastWork : null });
+  if (bare(st) === bare(was) && !persistDue(was.lookedAt, now)) return;
+  setShared(KEY_AWAKE, st);
+}
 const put = (patch) => setShared(KEY_AWAKE, { ...(shared(KEY_AWAKE) ?? {}), ...patch });
 
 // One look at the work and, when due, one helper call. Returns whether the line the side bar shows changed.
@@ -111,25 +125,25 @@ export async function awakeTick(now = Date.now(), { force = false } = {}) {
   const busy = quietGet(KEY_BUSY);
   if (!force && busy && now - busy < BUSY_MS) return false;
   // Another copy of the top bar looked a moment ago: once per AWAKE_MS across every copy (s37 review).
-  const looked = shared(KEY_AWAKE)?.lookedAt;
+  const looked = quietGet(KEY_BEAT)?.lookedAt ?? shared(KEY_AWAKE)?.lookedAt;
   if (!force && looked && now - looked >= 0 && now - looked < AWAKE_MS - 500) return false;
   quietSet(KEY_BUSY, now);
   const on = setting("stay_awake") === "on";
-  const before = lineOf(shared(KEY_AWAKE), on, now)?.text;
+  const before = lineOf(fresh(shared(KEY_AWAKE)), on, now)?.text;
   try { await step(now, on); }
   catch { /* the last state stays; the next tick looks again */ }
   finally { quietSet(KEY_BUSY, null); }
-  return lineOf(shared(KEY_AWAKE), on, now)?.text !== before;
+  return lineOf(fresh(shared(KEY_AWAKE)), on, now)?.text !== before;
 }
 
 async function step(now, on) {
-  const st = { ...(shared(KEY_AWAKE) ?? {}) };
+  const st = { ...(fresh(shared(KEY_AWAKE)) ?? {}) };
   if (!on) {
     // Off: let go at once, and forget the rest.
     if (st.holding) await release();
     // What the computer can do (unsupported / an older helper) is kept, so the line stays hidden there.
     const keep = st.phase === "unsupported" || st.phase === "older" ? { phase: st.phase, retryAt: st.retryAt } : { phase: null };
-    setShared(KEY_AWAKE, { holding: false, work: null, lastWork: null, seen: {}, lookedAt: now, ...keep });
+    persist({ holding: false, work: null, lastWork: null, seen: {}, lookedAt: now, ...keep }, now);
     return;
   }
   st.lookedAt = now;
@@ -152,7 +166,7 @@ async function step(now, on) {
     setShared(KEY_AWAKE, { ...(shared(KEY_AWAKE) ?? {}), holding: false });
     return;
   }
-  setShared(KEY_AWAKE, st);
+  persist(st, now);
 }
 
 // Asks the helper to hold for HOLD_SECS: the state's new fields.
@@ -183,7 +197,7 @@ export function startAwake(cx) {
 }
 
 // The words the side bar's line shows now (null: no line), for a copy of the side bar to see when to redraw.
-export const awakeText = (now = Date.now()) => lineOf(shared(KEY_AWAKE), setting("stay_awake") === "on", now)?.text ?? null;
+export const awakeText = (now = Date.now()) => lineOf(fresh(shared(KEY_AWAKE)), setting("stay_awake") === "on", now)?.text ?? null;
 
 // The switch, from the settings dialog or a click on the line: saved, and acted on at once (off: released now).
 export async function setStayAwake(value) {
@@ -197,7 +211,7 @@ export async function setStayAwake(value) {
 // switch the other way.
 export function awakeBlock(t, now = Date.now()) {
   const on = setting("stay_awake") === "on";
-  const l = lineOf(snapShared(KEY_AWAKE), on, now);
+  const l = lineOf(fresh(snapShared(KEY_AWAKE)), on, now);
   if (!l) return null;
   const colour = l.kind === "on" || l.kind === "grace" ? t.foreground : l.kind === "error" ? t.blocked : t.dim;
   const tip = on

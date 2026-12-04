@@ -10,6 +10,10 @@ const MIN = 60_000;
 let now = T0;
 Date.now = () => now;
 const st = fakeShared();
+// Counts the record's stores: every setShared redraws every view (owner 12-04 lag), so a look with nothing new must store none.
+let histStores = 0;
+const setShared0 = st.setShared;
+st.setShared = (k, v) => { if (k === "flockbook.history.v1") histStores++; return setShared0(k, v); };
 let tabs = [], terms = [];
 const info = {};   // per address: { ask, need, ci, handoff, about, pr, account }
 // s19: the real day rule (ai.js timeOnly / dayWord), as every time line now uses it.
@@ -67,6 +71,7 @@ now += 20 * MIN;
 h.historyTick();
 eq("gap: noticed from moves to now", h.history().from, now);
 eq("gap: About change still caught", h.history().events.at(-1).text, "About: Couriers read offline. (auto-written)");
+
 
 // The strip (owner 11-13 redesign): grouped by what each tab does now; a tab = name, account, now, About, change chips.
 const view = h.sinceView({ seen: T0 + 5 * MIN, now, off: OFF });
@@ -158,4 +163,55 @@ now += MIN; tabs.at(-1).status = "idle";
 h.historyTick();
 eq("tick: a PC tab is followed", ["pc-wsl/t3" in h.history().last, h.history().events.at(-1).label, h.history().events.at(-1).text], [true, "PC shop", "finished"]);
 eq("keep: old dropped", h.keepEvents([{ at: now - 4 * 86_400_000, text: "old" }], [{ at: now, text: "new" }], now).map((e) => e.text), ["new"]);
+
+// Heartbeat (owner 12-04 lag): a look that found the same tabs in the same states stores nothing; its time is kept in
+// quiet.js and stored a minute after the last store. Catches: a store on every look (every view redraws, ~70 ms), or a time
+// that is never stored (a restart then reads a gap from an old record).
+{
+  const stores = histStores, stored = h.history().at;
+  now += 20_000; h.historyTick();
+  // The stored time is 20 s old, the quiet one fresh: a look 5 s later is still too soon (the throttle reads the fresh one).
+  const aboutWas = info.t1.about; now += 5_000; info.t1.about = "Too soon.";
+  h.historyTick();
+  eq("heartbeat: a look right after the last is throttled by the fresh time, not the stored one", h.history().events.at(-1).text !== "About: Too soon. (auto-written)", true);
+  info.t1.about = aboutWas;
+  now += 15_000; h.historyTick();
+  eq("heartbeat: two looks with nothing new store nothing", [histStores - stores, h.history().at], [0, stored]);
+  now += 20_000; h.historyTick();
+  eq("heartbeat: a minute after the last store the time is stored", [histStores - stores, h.history().at], [1, now]);
+  // (b) a real change is stored at once, with its event.
+  const n = histStores;
+  now += 20_000; info.t1.about = "Couriers read offline, then sync.";
+  h.historyTick();
+  eq("heartbeat: a real change is stored at once", [histStores - n, h.history().events.at(-1).text], [1, "About: Couriers read offline, then sync. (auto-written)"]);
+  // (c) 8 min of looks with nothing new, then a change: the 5 min gap rule must not read the stored time (3 looks old at most
+  // a minute, here it would be 8 min) — "noticed from" stays, and a wait on the owner stays a known one.
+  const from = h.history().from;
+  info.t2 = { need: "merge", ask: { line: "ready to merge · #1" } };
+  tabs.push({ address: "t5", name: "Billing", status: "done" }); info.t5 = { account: "WORK", need: "merge", ask: { line: "ready to merge · #2" } };
+  now += 20_000; h.historyTick();
+  const need = h.history().last.t5?.needsKnown;
+  for (let i = 0; i < 24; i++) { now += 20_000; h.historyTick(); }
+  info.t1.about = "Couriers read offline, then sync, then retry.";
+  now += 20_000; h.historyTick();
+  eq("heartbeat: 8 min of unchanged looks is no gap (noticed from stays, a known wait stays known)", [h.history().from, h.history().last.t5.needsKnown, h.history().events.at(-1).text], [from, need, "About: Couriers read offline, then sync, then retry. (auto-written)"]);
+}
+{
+  // After a restart (no quiet time: a fresh load) only the stored time is there, at most a minute old: no gap; but 10 min is one.
+  const h2 = await loadMod("history.js", {
+    herdr: { ...st, agents: () => tabs, terminals: () => terms },
+    "./state.js": { agentName: (a) => `🛠✅ ${a.name}`, needReason: (a) => info[a.address]?.need ?? null, overlays: () => [] },
+    "./asks.js": { askOf: (x) => info[x]?.ask ?? null, askLine: (k) => k.line, bgOf: () => null, handoffOf: () => false, prOf: () => null },
+    "./ai.js": { timeOnly, dayWord, aboutOf: (x) => info[x]?.about ?? null, accountFor: (x) => info[x]?.account ?? null, accountName: () => "x", localOffset: () => OFF, agoText: () => "" },
+  });
+  const from = h2.history().from;
+  now += 50_000; h2.historyTick();
+  eq("restart: a stored time under a minute old is no gap", h2.history().from, from);
+  const h3 = await loadMod("history.js", { herdr: { ...st, agents: () => tabs, terminals: () => terms }, "./state.js": { agentName: (a) => a.name, needReason: () => null, overlays: () => [] }, "./asks.js": { askOf: () => null, askLine: () => "", bgOf: () => null, handoffOf: () => false, prOf: () => null }, "./ai.js": { timeOnly, dayWord, aboutOf: () => null, accountFor: () => null, accountName: () => "x", localOffset: () => OFF, agoText: () => "" } });
+  now += 10 * MIN; h3.historyTick();
+  eq("restart: a stored time 10 min old is a gap", h3.history().from, now);
+}
+
+
+process.exit(bad ? 1 : 0);
 process.exit(bad ? 1 : 0);

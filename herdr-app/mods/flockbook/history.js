@@ -12,10 +12,12 @@ import { agents } from "./parked.js";
 import { agentName, needReason, overlays } from "./state.js";
 import { askOf, askLine, bgOf, handoffOf, prOf } from "./asks.js";
 import { aboutOf, accountFor, accountName, timeOnly, dayWord, localOffset } from "./ai.js";
+import { quietGet, quietSet, persistDue } from "./quiet.js";   // the look's own time: no redraw (owner 12-04 lag)
 
 export const KEY_HIST = "flockbook.history.v1";
 export const KEY_SEEN = "flockbook.history.seen";   // when the owner last pressed "Mark seen" (ms), or null
 export const HISTORY_TICK_MS = 20_000;
+const KEY_HIST_AT = "flockbook.history.at";   // quiet.js: when the last look was; KEY_HIST.at holds it at most PERSIST_MS old
 
 // <history-pure>
 export const HISTORY_KEEP = 400;
@@ -91,12 +93,16 @@ export const seenAt = () => shared(KEY_SEEN) ?? null;
 export function markSeen() { setShared(KEY_SEEN, Date.now()); }
 
 // One look at every local tab (one copy at a time is not needed: it runs without waiting, so two copies can't
-// interleave; a second within HISTORY_TICK_MS does nothing).
+// interleave; a second within HISTORY_TICK_MS does nothing). The record is written only when something in it changed, or
+// when its `at` is PERSIST_MS old: a look that found the same tabs in the same states keeps its time in quiet.js (a write
+// redraws every view, ~70 ms each time, owner 12-04). The throttle and the gap rule read that time; after a restart
+// only the stored `at` is there, up to PERSIST_MS old, so a downtime reads at most that much longer (GAP_MS is 5 min).
 export function historyTick() {
   const now = Date.now(), h = history();
-  if (h.at && now - h.at < HISTORY_TICK_MS - 1000) return;
+  const lastAt = quietGet(KEY_HIST_AT) ?? h.at ?? null;
+  if (lastAt && now - lastAt < HISTORY_TICK_MS - 1000) return;
   const first = !h.at;
-  const gap = Boolean(h.at) && now - h.at > GAP_MS;
+  const gap = Boolean(lastAt) && now - lastAt > GAP_MS;
   const subs = new Set(terminals().filter((t) => t.parent).map((t) => t.address));
   const last = {}, fresh = [];
   for (const a of agents()) {
@@ -117,7 +123,9 @@ export function historyTick() {
   if (!first) for (const [addr, prev] of Object.entries(h.last ?? {})) {
     if (!(addr in last)) fresh.push({ at: now, addr, label: prev.label, account: prev.account, kind: "closed", text: "closed" });
   }
-  setShared(KEY_HIST, { from: first || gap ? now : h.from, at: now, last, events: keepEvents(h.events, fresh, now) });
+  quietSet(KEY_HIST_AT, now);
+  const was = h.last ?? {}, same = Object.keys(last).length === Object.keys(was).length && Object.entries(last).every(([a, snap]) => JSON.stringify(snap) === JSON.stringify(was[a]));
+  if (first || gap || fresh.length || !same || persistDue(h.at, now)) setShared(KEY_HIST, { from: first || gap ? now : h.from, at: now, last, events: keepEvents(h.events, fresh, now) });
 }
 
 // "waiting 2 h" for a tab that waits on the owner now, else null (the Needs you page).

@@ -19,6 +19,8 @@ const loadResume = async (fakes, settings = { accounts: TWO, claude_path: BIN })
 const log = (dir, sid) => `${dir}/projects/-Users-you/${sid}.jsonl`;
 
 const st = fakeShared(), runs = [], notes = [];
+let storeCount = 0;
+{ const set0 = st.setShared; st.setShared = (k, v) => { if (k === "flockbook.resume.v1") storeCount++; return set0(k, v); }; }
 let cacheReads = 0, onCacheRead = null;
 let live = [], terms = [], cache = { entries: {} }, spacesList = [{ id: "sp1", name: "webshop", tabs: [] }, { id: "sp2", name: "~", tabs: [] }];
 const r = await loadResume({
@@ -402,4 +404,20 @@ eq("ownName: none", r.ownName({ tab_name: null }), null);
 // s41: a tab the + menu started from a launcher ("Claude Code (Work)", programs.json) is a default name too.
 eq("ownName: a launcher's name is the default", r.ownName({ tab_name: "Claude Code (Work)", tab_index: 1, program: { name: "Claude Code" } }), null);
 eq("ownName: words after a launcher's name are a real name", r.ownName({ tab_name: "Claude Code (Work) notes", tab_index: 1, program: { name: "Claude Code" } }), "Claude Code (Work) notes");
+// Heartbeat (owner 12-04 lag): a poll that found the same sessions stores nothing; its time is kept in quiet.js and stored a
+// minute after the last store. Catches: a ~225 KB store every 30 s for the record's times alone (every view redraws), and a
+// changed session set waiting for the minute.
+{
+  const stores = () => storeCount;
+  now += 30_000; live = [agent("t1", "Checkout", "sp1")]; cache.entries = { t1: { kind: "claude", cwd: HOME, pids: [11], path: log(WORK_CFG, "s-9") } };
+  await r.resumeTick();
+  const base = stores();
+  now += 30_000; await r.resumeTick();
+  eq("heartbeat: a poll with nothing new stores nothing", stores() - base, 0);
+  now += 30_000; await r.resumeTick();
+  eq("heartbeat: a minute after the last store the times are stored", [stores() - base, r.remembered().polledAt, r.remembered().tabs["s-9"].at], [1, now, now]);
+  live.push(agent("t2", "Other", "sp1")); cache.entries.t2 = { kind: "claude", cwd: HOME, pids: [12], path: log(WORK_CFG, "s-10") };
+  now += 30_000; await r.resumeTick();
+  eq("heartbeat: a new session is stored at once", [stores() - base, Object.keys(r.remembered().tabs).includes("s-10")], [2, true]);
+}
 process.exit(bad ? 1 : 0);
