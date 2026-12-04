@@ -101,6 +101,11 @@ async function ticks({ file = {} } = {}) {
   const t = await ticks({ file: { projects: SETTING } });
   await t.m.suggestTick();
   eq("suggestTick: with projects it looks at the tabs", t.seen.includes("agents") || t.seen.includes("spaces"), true);
+  // Owner 12-04 lag: the last-ran time lives in quiet.js (a shared write redraws every copy), and it still throttles.
+  t.seen.length = 0;
+  await t.m.suggestTick();
+  eq("suggestTick: a second run right after is skipped (throttle)", t.seen, []);
+  eq("suggestTick: its last-ran time never reaches shared state", t.st.data["flockbook.move.suggest.at"], undefined);
 }
 
 // Optional: a session log given as the first argument is scored with the mod's own patterns (prints the verdict).

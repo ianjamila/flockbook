@@ -212,7 +212,7 @@ const scored = new Map();   // key → { at, s }: log scores, at most every RECH
 export async function suggestTick() {
   const now = Date.now(), at = quietGet("flockbook.move.suggest.at");
   if (at && now - at < TICK_MS - 2000) return;
-  setShared("flockbook.move.suggest.at", now);
+  quietSet("flockbook.move.suggest.at", now);
   // No project workspaces set (the "projects" setting): nothing to suggest, and no log is read.
   if (!projects().length) { if (Object.keys(shared(KEY_SUGGEST) ?? {}).length) setShared(KEY_SUGGEST, {}); return; }
   await learnHomes();
