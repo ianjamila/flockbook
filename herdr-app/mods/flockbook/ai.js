@@ -97,6 +97,15 @@ export function aboutDue(entry, title, now, redoMs, working = false) {
   if (normTitle(entry.wroteTitle ?? entry.title) === normTitle(title)) return working && age >= WORK_REDO_MS;
   return age >= redoMs;
 }
+// A name the tab's own text backs: each number in it (a PR or issue) is in the title or terminal sent, else none, so an
+// example copied from the prompt or a made-up number never names a tab (12-04 live: a tab on other PRs got the prompt's
+// example, "#2957 Guard movement fixes").
+export function checkName(name, input) {
+  if (!name) return null;
+  const text = String(input ?? "");
+  const nums = [...name.matchAll(/(\d{2,})/g)].map((m) => m[1]);
+  return nums.every((n) => new RegExp(`(^|\\D)${n}(\\D|$)`).test(text)) ? name : null;
+}
 // The tab's AI name while it was written for this title (a new title shows until the refresh comes), else null.
 export const nameFor = (entry, title) => (entry?.name && !isStale(entry, title) ? entry.name : null);
 // The line was written for another title (the tab moved on and the refresh has not come yet).
@@ -243,7 +252,8 @@ export const ABOUT_SYSTEM = "You describe a coding agent's work for a busy busin
   + "Plain English only: no jargon, file names, function names or tool names. Say what the work (the pull request or "
   + "project) is FOR, not the current step. Answer in exactly three lines:\n"
   + "Name: a short name for the tab, 2 to 5 plain words, no period; if it works on a pull request or issue, start with its "
-  + "number, like #2957 Guard movement fixes (at most two numbers; the newest one, nearest the bottom of the terminal).\n"
+  + "number (pull request 812 about a faster sign-in: #812 Faster sign-in); at most two numbers, the newest ones, nearest the "
+  + "bottom of the terminal; only numbers shown in the tab.\n"
   + "Line: one sentence, at most 16 words, on what this work is for and what it changes for the app's users; if it is "
   + "about a pull request, end with its number in parentheses, like (#1838).\n"
   + "More: two or three sentences: what the project or pull request is, why it matters to the people who use the app, "
@@ -569,12 +579,13 @@ export async function aboutTick({ soon = false } = {}) {
       if (!mine()) break;
       if (!force && !autoOn()) continue;
       calls++; perAccount[acct] = (perAccount[acct] ?? 0) + 1;
-      const r = await askHaiku(ABOUT_SYSTEM, aiInput(title, screen, 8000), 45_000, acct, force ? "rewrite" : "about");
+      const input = aiInput(title, screen, 8000);
+      const r = await askHaiku(ABOUT_SYSTEM, input, 45_000, acct, force ? "rewrite" : "about");
       const p = r.text ? parseAbout(r.text) : null;
       // Kept at once (a reload mid-run keeps what is done), merged into the latest state, never a stale copy.
       if (p?.line) {
         const t = Date.now();
-        putEntry(a.address, { title, text: p.line, more: p.more, name: p.name, wroteAt: t, wroteTitle: title, account: acct, triedAt: t });
+        putEntry(a.address, { title, text: p.line, more: p.more, name: checkName(p.name, input), wroteAt: t, wroteTitle: title, account: acct, triedAt: t });
       } else fail(r.kind ?? "other", r.error ?? "Claude's answer had no About line.");
       if (force) doneRewrite(a.address, gen);
     }

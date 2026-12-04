@@ -4,7 +4,7 @@ import { MOD, WORK_DIR } from "./paths.mjs";
 import fs from "node:fs";
 const src = fs.readFileSync(MOD + "ai.js", "utf8");
 const i = src.indexOf("// <ai-pure>"), j = src.indexOf("// </ai-pure>");
-const { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS, WORK_REDO_MS, cleanName } = new Function(src.slice(i, j).replaceAll("export ", "") + "; return { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS, WORK_REDO_MS, cleanName };")();
+const { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS, WORK_REDO_MS, cleanName, checkName } = new Function(src.slice(i, j).replaceAll("export ", "") + "; return { aiInput, oneLine, parseAbout, aboutDue, isStale, normTitle, classifyFailure, parseReset, coolUntil, clockText, timeOnly, dayWord, dayKey, failureText, agoText, RETRY_MS, WORK_REDO_MS, cleanName, checkName };")();
 // accountOfScreen / nameOf come from accounts.js's pure block (its constants and expandHome stood in).
 const asrc = fs.readFileSync(MOD + "accounts.js", "utf8");
 const { accountOfScreen, nameOf } = new Function("expandHome", 'const DEFAULT_ACCOUNT = "default", STATUS_FROM_BOTTOM = 16, RULE_LINE = /^\\s*─{20,}\\s*$/;' + asrc.slice(asrc.indexOf("// <accounts-pure>"), asrc.indexOf("// </accounts-pure>")).replaceAll("export ", "") + "; return { accountOfScreen, nameOf };")((p) => p);
@@ -44,6 +44,12 @@ eq("Name line read", parseAbout("Name: #2957 Guard movement fixes\nLine: Guards 
 eq("Name after More stays out of More", parseAbout("Line: A.\nMore: One.\nName: \"Roster import.\""), { name: "Roster import", line: "A.", more: "One." });
 eq("Name without letters is none", cleanName("Name: #12"), null);
 eq("long Name cut at a word", cleanName("word ".repeat(20)).length <= 49, true);
+// 12-04 live: Haiku copied the prompt's example ("#2957 …") onto a tab working on other PRs; a number the tab's own
+// text doesn't show drops the name (the title shows instead).
+eq("name's number not in the tab: none", checkName("#2957 Guard Movement fixes", "Tab title: public copy PRs #2993"), null);
+eq("name's number in the tab: kept", checkName("#2993 Public copy", "Tab title: x\n... gh pr view 2993 ..."), "#2993 Public copy");
+eq("a longer number holding it is not it", checkName("#299 X", "PR #2993"), null);
+eq("name without numbers: kept", checkName("Roster import", "anything"), "Roster import");
 eq("written for this title: not stale", isStale({ text: "x", wroteTitle: "B" }, "B"), false);
 eq("legacy entry: title is the written one", isStale({ text: "x", title: "B", at: 1 }, "B"), false);
 eq("glyph-only title change is not new", aboutDue({ text: "A", name: null, wroteTitle: "✳ Fix login 🔀", wroteAt: 0 }, "⠂ Fix login", 9e9, 1000), false);
