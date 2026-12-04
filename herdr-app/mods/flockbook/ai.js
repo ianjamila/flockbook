@@ -439,7 +439,7 @@ export function aboutSupported(address) {
   if (!address || (address.includes("/") && !onThisComputer(address))) return false;
   return !terminals().some((t) => t.parent && t.address === address);
 }
-const UNSUPPORTED = "Rewrite works only for tabs running on this Mac (not helper agents or tabs on other machines).";
+const UNSUPPORTED = "Rewrite works only for tabs running on this computer (not helper agents or tabs on other machines).";
 const putEntry = (address, entry) => setShared(KEY_ABOUT, { ...(shared(KEY_ABOUT) ?? {}), [address]: entry });
 
 // <away-pure>

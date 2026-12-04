@@ -145,10 +145,12 @@ export function startTop(cx, owner) {
   cx?.spawn?.(async (cx) => { await loadSidebar(); cx.notify(); });
   // The notch (notch.js): every tick (0.5 s) this window's front tab is noted (only while it is the active window), and the
   // writer tick runs as its own task so nothing slow can hold the next firing (the claim, the master switch, publication).
-  // One copy runs both (quietClaim above); the writer's own claim (notch.js) still decides who writes.
+  // The front tab is noted in every copy (cheap, quiet-only, and only the active window's copies act: a claim holder in
+  // another Herdr window would never note it). One copy runs the writer tick (quietClaim); the writer's own claim
+  // (notch.js) still decides who writes.
   cx?.timer?.every(NOTCH_MS, (cx) => {
-    if (!quietClaim(KEY_NOTCH_OWN, owner.token, Date.now(), NOTCH_CLAIM_MS)) return;
     noteFront(Date.now());
+    if (!quietClaim(KEY_NOTCH_OWN, owner.token, Date.now(), NOTCH_CLAIM_MS)) return;
     cx.spawn(async (cx) => { await notchTimer(cx); });
   });
   // The settings file, read again each minute (someone may edit it), and the update check (pollUpdate
