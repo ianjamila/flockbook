@@ -119,3 +119,98 @@ import Foundation
     check(!keep.hcConnected && hcPanes(keep) == ["hc:t1"], "hc stale: just gone: the pane stays for a reconnect (\(hcPanes(keep)))")
     check(!drop.hcConnected && hcPanes(drop).isEmpty, "hc stale: gone past the limit: its panes leave (\(hcPanes(drop)))")
 }
+
+/// #14: a confirmed claim (`.sent`) ends when the log names a NEW request id on the same box (an identical re-ask),
+/// not only when the box leaves the screen. A held (`.unconfirmed`) claim and a press bound to a screen id never do.
+@MainActor func checksHCAnswerNewLogId() async throws {
+    let fake = FakeHC(path: fakeHCPath())
+    try fake.start()
+    defer { fake.kill() }
+    fake.terminals = [FakeHC.terminal("t1", status: "blocked", kind: "permission")]
+    let prompt = "Bash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No"
+    fake.setScreen("t1", prompt)
+    let hc = HCClient(session: HCSession(socketPath: fake.path), callTimeout: 0.4)
+    let roomy = HCClient(session: HCSession(socketPath: fake.path), callTimeout: 10)
+    func call(_ id: String) -> PermissionRequest { PermissionRequest(title: "Bash command", command: "rm -rf build", toolName: "Bash", toolUseId: id) }
+    guard let s = await hc.approvalState(paneId: "hc:t1", agentKind: "claude", blocked: true, pending: call("toolu_A")),
+          let screenId = ApprovalNotice.promptIDs(s, writes: true).last, screenId.hasPrefix("screen-") else { check(false, "new log id: the box has a screen id"); return }
+    func released(_ sender: ApprovalSender, within tries: Int) async throws -> Bool {
+        for _ in 0..<tries where sender.isAnswering("hc:t1") { try await Task.sleep(for: .milliseconds(100)) }
+        return !sender.isAnswering("hc:t1")
+    }
+    /// Ends a scenario: the box leaves the screen, the claim ends, the box comes back.
+    func finish(_ sender: ApprovalSender) async throws {
+        fake.setScreen("t1", "> done")
+        _ = try await released(sender, within: 60)
+        fake.setScreen("t1", prompt)
+    }
+
+    // Identical re-ask: the same box, the log now names toolu_B. The claim ends at the next poll, and the new ask can be answered.
+    do {
+        let sender = ApprovalSender()
+        var fresh: PermissionRequest? = call("toolu_A")
+        let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: fresh, boundAnswered: true) })
+        fresh = call("toolu_B")
+        let freed = try await released(sender, within: 20)
+        check(r == .sent && freed, "new log id: an identical re-ask with a new log id ends the claim at once (\(r), freed \(freed))")
+        let second = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_B", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_B"),
+                                         poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: fresh, boundAnswered: true) })
+        check(second == .sent, "new log id: the new ask is answered (\(second))")
+        try await finish(sender)
+    }
+
+    // Same log id, box still on screen: the claim stays.
+    do {
+        let sender = ApprovalSender()
+        let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: call("toolu_A"), boundAnswered: true) })
+        try await Task.sleep(for: .seconds(1))
+        check(r == .sent && sender.isAnswering("hc:t1"), "new log id: the same log id keeps the claim (\(r))")
+        try await finish(sender)
+    }
+
+    // Two parallel identical calls: the log's newest pending is toolu_B, but toolu_A is still open in the log, so the
+    // box on screen may still be A's. The claim stays.
+    do {
+        let sender = ApprovalSender()
+        let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: call("toolu_B"), boundAnswered: false) })
+        try await Task.sleep(for: .seconds(1))
+        check(r == .sent && sender.isAnswering("hc:t1"), "new log id: parallelIdenticalCallKeepsClaimWhileBoundIdStillPending (\(r))")
+        try await finish(sender)
+    }
+
+    // Held (unconfirmed): a new log id does not end it; the key may still be on its way.
+    do {
+        let sender = ApprovalSender()
+        fake.keysDelay = 1.0
+        let r = await sender.answer(paneId: "hc:t1", via: hc, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
+                                    poll: .milliseconds(100), maxWait: .milliseconds(300), heldWait: .seconds(4), logPending: { _ in LogPending(last: call("toolu_B"), boundAnswered: true) })
+        try await Task.sleep(for: .seconds(1))
+        check(r == .unconfirmed && sender.isAnswering("hc:t1"), "new log id: a held claim ignores a new log id (\(r))")
+        fake.keysDelay = 0
+        try await finish(sender)
+    }
+    fake.keysDelay = 0
+
+    // A press bound to a screen id (its snapshot named toolu_A): the log moving to toolu_B changes nothing.
+    do {
+        let sender = ApprovalSender()
+        let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: screenId, allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
+                                    poll: .milliseconds(100), maxWait: .seconds(10), logPending: { _ in LogPending(last: call("toolu_B"), boundAnswered: true) })
+        try await Task.sleep(for: .seconds(1))
+        check(r == .sent && sender.isAnswering("hc:t1"), "new log id: a screen-id press stays claimed when the log moves A to B (\(r))")
+        try await finish(sender)
+    }
+
+    // No fresh read given: today's behaviour, the claim stays while the box is on screen.
+    do {
+        let sender = ApprovalSender()
+        let r = await sender.answer(paneId: "hc:t1", via: roomy, prompt: "toolu_A", allow: true, agentKind: "claude", blocked: true, pending: call("toolu_A"),
+                                    poll: .milliseconds(100), maxWait: .seconds(10))
+        try await Task.sleep(for: .seconds(1))
+        check(r == .sent && sender.isAnswering("hc:t1"), "new log id: no logPending keeps today's behaviour (\(r))")
+        try await finish(sender)
+    }
+}

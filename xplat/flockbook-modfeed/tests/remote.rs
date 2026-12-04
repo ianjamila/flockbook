@@ -197,6 +197,163 @@ fn another_version_there_is_an_error_not_a_guess() {
     }
 }
 
+// s32: every build says 0.1.0, so an older helper there (before Send anyway over a suggestion) passed the version
+// check and, given --over-suggestion, typed into the suggestion. Its header lists what it can do (`abilities`). Before
+// a Send anyway there, the helper there is asked first (`version`): one without the ability is outdated, with what it
+// lacks, and nothing runs there; review P1. Every other command still runs on an older helper (review P2).
+fn older_there(w: &World, abilities: &str) {
+    there_as(w, remote::helper_version(), abilities);
+}
+/// A fake helper there of version `v` whose header lists `abilities` (a JSON tail); it notes each command it ran.
+fn there_as(w: &World, v: &str, abilities: &str) {
+    std::fs::create_dir_all(w.installed().parent().unwrap()).unwrap();
+    let fake = format!(
+        "#!/bin/sh\necho \"$1\" >> \"$HOME/calls\"\necho '{{\"cmd\":\"x\",\"protocol\":1,\"sidecar\":\"{v}\",\"type\":\"header\"{abilities}}}'\necho '{{\"ms\":0,\"ok\":true,\"type\":\"end\"}}'\n"
+    );
+    std::fs::write(w.installed(), fake).unwrap();
+    std::fs::set_permissions(w.installed(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_file(w.home.join("calls"));
+}
+fn calls_there(w: &World) -> Vec<String> {
+    std::fs::read_to_string(w.home.join("calls")).unwrap_or_default().lines().map(String::from).collect()
+}
+
+#[test]
+fn send_anyway_to_an_older_helper_there_sends_nothing_and_offers_this_builds() {
+    let w = world();
+    let send = ["send", "--terminal", "box/t3", "--over-suggestion", "/handoff", "--text", "/clear"];
+    for abilities in ["".to_string(), ",\"abilities\":[\"bare-session\"]".to_string()] {
+        older_there(&w, &abilities);
+        let e = w.error(&send);
+        assert_eq!(e["code"], "remote_helper_outdated", "{abilities}: {e}");
+        assert_eq!(e["remote"]["sidecar"], remote::helper_version());
+        assert_eq!(e["remote"]["missing"], serde_json::json!(["send-over-suggestion"]), "{e}");
+        assert!(e["message"].as_str().unwrap().contains("older"), "{e}");
+        assert_eq!(e["install"]["machine"], "box", "the card can offer this build's helper");
+        assert_eq!(calls_there(&w), vec!["version"], "only asked what it can do: no send ran there");
+    }
+    // With the ability, the Send anyway goes there after the check.
+    older_there(&w, ",\"abilities\":[\"send-over-suggestion\"]");
+    let ok = w.run(&send);
+    assert_eq!(ok.last().unwrap()["ok"], true, "{ok:?}");
+    assert_eq!(calls_there(&w), vec!["version", "send"]);
+}
+
+#[test]
+fn an_older_helper_there_still_reads_and_sends_plain_text() {
+    let w = world();
+    older_there(&w, "");
+    // A text that reads like the option is text (the option counts only before --text, as the helper there reads it).
+    for args in [&["card", "--terminal", "box/t3"][..], &["send", "--terminal", "box/t3", "--text", "hi"][..], &["send", "--terminal", "box/t3", "--text", "--over-suggestion"][..]] {
+        let v = w.run(args);
+        assert_eq!(v.last().unwrap()["ok"], true, "{args:?}: {v:?}");
+    }
+    // s34: a send is checked first (`version`), and goes: a plain send needs nothing an older build lacks.
+    assert_eq!(calls_there(&w), vec!["card", "version", "send", "version", "send"], "reads unchecked; each send checked, then sent");
+}
+
+// s34 (owner, item 12): approve, answer and every send change something there, so the helper there is asked first
+// (`version`), as a Send anyway is: one of another version gets the install card and nothing runs there (before, the
+// command ran and only its answer's header said it was another version). One of this version runs them after the check.
+#[test]
+fn approve_answer_and_send_to_another_version_there_run_nothing() {
+    let w = world();
+    let acts: [&[&str]; 5] = [
+        &["approve", "--terminal", "box/t3", "--request", "r1", "--allow"],
+        // s34 review: `card --all` sends keys there (it walks the picker's tabs), so it is checked too.
+        &["card", "--terminal", "box/t3", "--all"],
+        &["answer", "--terminal", "box/t3", "--request", "r1", "--answers", "[[\"Yes\"]]"],
+        &["send", "--terminal", "box/t3", "--text", "hi"],
+        &["send", "--terminal", "box/t3", "--over-suggestion", "/handoff", "--text", "/clear"],
+    ];
+    for args in acts {
+        there_as(&w, "0.0.9", ",\"abilities\":[\"send-over-suggestion\",\"bare-session\"]");
+        let e = w.error(args);
+        assert_eq!(e["code"], "remote_helper_outdated", "{args:?}: {e}");
+        assert_eq!(e["remote"]["sidecar"], "0.0.9", "{e}");
+        assert!(e["message"].as_str().unwrap().contains("another version"), "{e}");
+        assert_eq!(e["install"]["machine"], "box", "the card can offer this version");
+        assert_eq!(calls_there(&w), vec!["version"], "{args:?}: only asked its version, nothing ran there");
+    }
+    // This version there: each runs there after the check.
+    for args in acts {
+        older_there(&w, ",\"abilities\":[\"send-over-suggestion\",\"bare-session\"]");
+        let ok = w.run(args);
+        assert_eq!(ok.last().unwrap()["ok"], true, "{args:?}: {ok:?}");
+        assert_eq!(calls_there(&w), vec!["version".to_string(), args[0].to_string()], "{args:?}");
+    }
+    // An older build of this version (no abilities): approve, answer and a plain send need none, so they run.
+    for args in [&acts[0][..], &acts[2][..], &acts[3][..]] {
+        older_there(&w, "");
+        let ok = w.run(args);
+        assert_eq!(ok.last().unwrap()["ok"], true, "{args:?}: {ok:?}");
+        assert_eq!(calls_there(&w), vec!["version".to_string(), args[0].to_string()], "{args:?}");
+    }
+    // A read (card, feed, status, queue) is not checked first: its own answer says the version, and nothing changed.
+    there_as(&w, "0.0.9", "");
+    assert_eq!(w.error(&["card", "--terminal", "box/t3"])["code"], "remote_helper_outdated");
+    assert_eq!(calls_there(&w), vec!["card"]);
+}
+
+// s36 (owner 11-15: "fail fast"): when the version ask itself fails or runs out of time, nothing runs there and the
+// answer says so at once. Before, the command went on and could wait another 30 s for the same silent machine.
+const ACTS: [&[&str]; 4] = [
+    &["approve", "--terminal", "box/t3", "--request", "r1", "--allow"],
+    &["card", "--terminal", "box/t3", "--all"],
+    &["answer", "--terminal", "box/t3", "--request", "r1", "--answers", "[[\"Yes\"]]"],
+    &["send", "--terminal", "box/t3", "--text", "hi"],
+];
+
+#[test]
+fn a_version_ask_that_times_out_runs_nothing_there_and_says_so() {
+    let w = world();
+    older_there(&w, "");
+    w.here.state.lock().unwrap().version_timed_out = true;
+    for args in ACTS {
+        let before = w.here.calls("machine.exec").len();
+        let e = w.error(args);
+        assert_eq!(e["code"], "remote_failed", "{args:?}: {e}");
+        let m = e["message"].as_str().unwrap();
+        assert!(m.contains("box did not answer") && m.contains("Nothing was"), "{args:?}: {m}");
+        let ran: Vec<Value> = w.here.calls("machine.exec")[before..].to_vec();
+        assert!(ran.last().unwrap()["argv"].as_array().unwrap().last().unwrap() == "version", "{args:?}: the ask was the last call there: {ran:?}");
+        assert!(calls_there(&w).is_empty(), "{args:?}: nothing ran there");
+    }
+    // A read is not checked first, so it still goes (and says on its own if the machine is silent).
+    let ok = w.run(&["card", "--terminal", "box/t3"]);
+    assert_eq!(ok.last().unwrap()["ok"], true, "{ok:?}");
+}
+
+#[test]
+fn a_version_ask_that_fails_runs_nothing_there_and_says_so() {
+    let w = world();
+    // A helper there that answers the ask with no header (it crashed): exit 3, a line on stderr.
+    std::fs::create_dir_all(w.installed().parent().unwrap()).unwrap();
+    std::fs::write(w.installed(), "#!/bin/sh\necho \"$1\" >> \"$HOME/calls\"\necho 'boom' >&2\nexit 3\n").unwrap();
+    std::fs::set_permissions(w.installed(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for args in ACTS {
+        let _ = std::fs::remove_file(w.home.join("calls"));
+        let e = w.error(args);
+        assert_eq!(e["code"], "remote_failed", "{args:?}: {e}");
+        let m = e["message"].as_str().unwrap();
+        assert!(m.contains("box did not answer") && m.contains("boom") && m.contains("Nothing was"), "{args:?}: {m}");
+        assert_eq!(calls_there(&w), vec!["version"], "{args:?}: only the ask ran there");
+    }
+}
+
+#[test]
+fn a_version_ask_with_no_helper_there_offers_the_install_at_once() {
+    let w = world();
+    for args in ACTS {
+        let before = w.here.calls("machine.exec").len();
+        let e = w.error(args);
+        assert_eq!(e["code"], "remote_helper_missing", "{args:?}: {e}");
+        assert_eq!(e["install"]["machine"], "box", "{args:?}: {e}");
+        let ran = w.here.calls("machine.exec").len() - before;
+        assert!(ran <= 2, "{args:?}: the platform and the ask only, the command is not tried again: {ran}");
+    }
+}
+
 #[test]
 fn a_platform_without_a_helper_is_unsupported() {
     let w = world();
@@ -223,6 +380,26 @@ fn values_reach_the_helper_there_unchanged() {
     let at = argv.iter().position(|a| *a == "--text").unwrap();
     assert_eq!(argv[at + 1], text, "the value is one argument, as typed");
     assert_eq!(w.there.calls("terminal.send")[0]["text"], text, "the agent there gets exactly the text");
+}
+
+/// Send anyway for a terminal on another machine (report 11-14): --over-suggestion goes there as it is, and the
+/// helper there clears its box's lone "/word" line, then sends.
+#[test]
+fn send_anyway_runs_on_the_machine_of_the_terminal() {
+    let w = world();
+    w.install_by_hand();
+    w.there.set_terminals(vec![claude("t3", "idle", "")]);
+    let rule = "─".repeat(40);
+    w.there.set_screen("t3", &format!("● Done.\n\n{rule}\n❯\u{a0}/handoff\n{rule}\n  ~/proj\n"));
+    let d = w.run(&["send", "--terminal", "box/t3", "--over-suggestion", "/handoff", "--text", "/clear"]);
+    assert_eq!(d[1]["result"], "sent", "{d:?}");
+    let exec = w.here.calls("machine.exec");
+    let argv: Vec<&str> = exec.last().unwrap()["argv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let at = argv.iter().position(|a| *a == "--over-suggestion").unwrap();
+    assert_eq!(argv[at + 1], "/handoff", "the word goes there unchanged");
+    assert_eq!(w.there.keys(), vec![vec!["ctrl+e".to_string(), "ctrl+u".to_string()]], "cleared there");
+    assert_eq!(w.there.calls("terminal.send")[0]["text"], "/clear");
+    assert!(w.here.keys().is_empty(), "no keys here");
 }
 
 #[test]
@@ -354,4 +531,245 @@ fn send_with_a_file_puts_it_there_first() {
     let sent = w.there.calls("terminal.send");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["text"], "look at '/remote/tmp/shot one.png'", "the text names the copy there");
+}
+
+/// `usage --machine box`: the helper there reads its own home (here: a Codex rollout under box's `.codex`) and its
+/// lines come back as they are. Nothing is installed by it.
+#[test]
+fn usage_on_another_machine_runs_the_helper_there() {
+    let w = world();
+    let day = w.home.join(".codex/sessions").join(chrono::Local::now().date_naive().format("%Y/%m/%d").to_string());
+    std::fs::create_dir_all(&day).unwrap();
+    let rl = json!({"timestamp": "2026-11-15T01:00:00.000Z", "payload": {"rate_limits": {"plan_type": "prolite",
+        "primary": {"used_percent": 20.0, "window_minutes": 10080, "resets_at": 1_795_252_974}}}});
+    std::fs::write(day.join("rollout-a.jsonl"), format!("{rl}\n")).unwrap();
+    // Missing there: the install card's data, and nothing was put there.
+    let e = w.error(&["usage", "--machine", "box"]);
+    assert_eq!(e["code"], "remote_helper_missing", "{e}");
+    assert!(!w.installed().exists(), "usage installs nothing");
+    w.install_by_hand();
+    let v = w.run(&["usage", "--machine", "box", "--home", "/nonexistent-home"]);
+    assert_eq!(v[0]["type"], "header");
+    assert_eq!(v[0]["cmd"], "usage");
+    let l = v.iter().find(|l| l["type"] == "usage").unwrap_or_else(|| panic!("a usage line: {v:?}"));
+    assert_eq!(l["kind"], "codex");
+    assert_eq!(l["plan"], "prolite");
+    assert_eq!(l["weekly"], json!({"left": 80, "used": 20, "resets_at": 1_795_252_974}));
+    assert_eq!(v.last().unwrap()["ok"], true);
+    let exec = w.here.calls("machine.exec");
+    let last = exec.last().unwrap();
+    assert_eq!(last["on"], "box");
+    assert!(last.get("line").is_none(), "argv, no shell line");
+    assert_eq!(last["argv"][4], "usage");
+    assert_eq!(last["argv"].as_array().unwrap().len(), 5, "no value goes there: {last}");
+    assert!(w.here.keys().is_empty() && w.there.keys().is_empty());
+}
+
+/// Never stops `usage --machine` before anything runs there.
+#[test]
+fn usage_on_another_machine_follows_never() {
+    let w = world();
+    w.install_by_hand();
+    let app = w.home.parent().unwrap().join("app");
+    std::fs::create_dir_all(app.join("flockbook")).unwrap();
+    std::fs::write(app.join("flockbook/config.json"), r#"{"remote_helper":"never"}"#).unwrap();
+    let e = w.error(&["usage", "--machine", "box", "--home", app.to_str().unwrap()]);
+    assert_eq!(e["code"], "remote-off");
+    assert!(w.here.calls("machine.exec").is_empty(), "nothing ran there");
+}
+
+// Clear & re-enter on another machine: the helper there runs it with a time budget, and every error line made here says
+// whether a key may have gone (A14): "none" before the command ran there, "maybe" after it started.
+const LOG: &str = "/home/u/cfg/projects/-w/old.jsonl";
+
+/// A fake helper there: `version` answers a header listing `abilities` (a JSON array); `reenter` runs `on_reenter`
+/// (shell lines). Every call's command and full argv are noted (`calls`, `argv` in its home).
+fn there_reenter(w: &World, v: &str, abilities: &str, on_reenter: &str) {
+    std::fs::create_dir_all(w.installed().parent().unwrap()).unwrap();
+    let head = format!("echo '{{\"abilities\":{abilities},\"cmd\":\"version\",\"protocol\":1,\"sidecar\":\"{v}\",\"type\":\"header\"}}'");
+    let fake = format!(
+        "#!/bin/sh\necho \"$1\" >> \"$HOME/calls\"\necho \"$@\" >> \"$HOME/argv\"\ncase \"$1\" in\nreenter)\n{on_reenter}\n;;\n*)\n{head}\necho '{{\"ms\":0,\"ok\":true,\"type\":\"end\"}}'\n;;\nesac\n"
+    );
+    std::fs::write(w.installed(), fake).unwrap();
+    std::fs::set_permissions(w.installed(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_file(w.home.join("calls"));
+    let _ = std::fs::remove_file(w.home.join("argv"));
+}
+
+/// The header line (shell) of a `reenter` answer from a helper of version `v`.
+fn reenter_header(v: &str) -> String {
+    format!("echo '{{\"abilities\":[\"reenter\"],\"cmd\":\"reenter\",\"protocol\":1,\"sidecar\":\"{v}\",\"type\":\"header\"}}'")
+}
+
+const END: &str = "echo '{\"ms\":0,\"ok\":true,\"type\":\"end\"}'";
+
+/// What `reenter` there says when it works: this version's header, the answer, the end.
+fn reenter_ok() -> String {
+    format!("{}\necho '{{\"type\":\"done\",\"result\":\"sent\",\"cleared\":true,\"keys\":\"yes\"}}'\n{END}", reenter_header(remote::helper_version()))
+}
+
+const WITH: &str = "[\"reenter\"]";
+
+fn reenter_cmd<'a>(budget: &'a str, text: &'a str) -> Vec<&'a str> {
+    vec!["reenter", "--terminal", "box/t3", "--expect-path", LOG, "--budget-ms", budget, "--text", text]
+}
+
+fn keys_of(e: &Value) -> Option<&str> {
+    e["keys"].as_str()
+}
+
+/// Catches: Never ignored for a re-enter (it would run the helper on a machine the person said no to); the `--home`
+/// read from the first position (the text is `--home`: its next word would be taken for the folder).
+#[test]
+fn reenter_respects_remote_off() {
+    let w = world();
+    w.install_by_hand();
+    let app = w.home.parent().unwrap().join("app");
+    std::fs::create_dir_all(app.join("flockbook")).unwrap();
+    std::fs::write(app.join("flockbook/config.json"), r#"{"remote_helper":"never"}"#).unwrap();
+    let e = w.error(&["reenter", "--terminal", "box/t3", "--expect-path", LOG, "--text", "--home", "--home", app.to_str().unwrap()]);
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote-off"), Some("none")), "{e}");
+    assert!(w.here.calls("machine.exec").is_empty(), "nothing ran there, not even a look");
+}
+
+/// Catches: a value there that is not the typed one (the address there, the log, a budget before `--text`), this
+/// computer's `--home` or cache path going over, a budget that does not count the launch time, or the text altered.
+#[test]
+fn reenter_forwards_typed_values() {
+    let w = world();
+    w.install_by_hand();
+    there_reenter(&w, remote::helper_version(), WITH, &reenter_ok());
+    let text = "-go on; $(id) `id` 'q' \"d\" %PATH%";
+    let cache = "/nonexistent-home/cache.json";
+    let v = w.run(&["reenter", "--terminal", "box/t3", "--expect-path", LOG, "--cache", cache, "--budget-ms", "25000", "--text", text, "--home", "/nonexistent-home/app"]);
+    assert_eq!(v.iter().find(|l| l["type"] == "done").unwrap()["result"], "sent", "{v:?}");
+    assert_eq!(calls_there(&w), vec!["version", "reenter"], "asked first, then run");
+    let exec = w.here.calls("machine.exec");
+    let argv: Vec<&str> = exec.last().unwrap()["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    let script = format!("c=$1; shift; exec \"$HOME\"/{} \"$c\" --cache \"$HOME\"/.cache/flockbook/cache.json \"$@\"", helper_rel());
+    assert_eq!(&argv[..6], ["sh", "-c", script.as_str(), "sh", "reenter", "--terminal"], "{argv:?}");
+    assert_eq!(&argv[6..10], ["t3", "--expect-path", LOG, "--budget-ms"], "{argv:?}");
+    let n: u64 = argv[10].parse().unwrap();
+    assert!((21_000..=23_000).contains(&n), "25 s from the start, less the 2 s for the launch and the time already spent: {n}");
+    assert_eq!(&argv[11..], ["--text", text], "{argv:?}");
+    // The forward answers itself before the mod's 30 s exec ends: the version ask and the run get what is left of the
+    // deadline (+1 s), the platform look and every other command keep 30 s.
+    let timeouts: Vec<u64> = exec.iter().map(|e| e["timeout"].as_u64().unwrap()).collect();
+    assert_eq!(timeouts[0], 30, "{timeouts:?}");
+    assert!(timeouts[1..].iter().all(|t| (24..=25).contains(t)), "version ask and run: {timeouts:?}");
+    // No cache asked for: the script adds none, and the budget is still typed.
+    there_reenter(&w, remote::helper_version(), WITH, &reenter_ok());
+    w.run(&reenter_cmd("25000", "hi"));
+    let exec = w.here.calls("machine.exec");
+    let argv: Vec<&str> = exec.last().unwrap()["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert!(!argv.iter().any(|a| a.contains("cache")), "{argv:?}");
+    assert_eq!((argv[4], argv[9]), ("reenter", "--budget-ms"), "{argv:?}");
+}
+
+/// Catches (A14): an error made before the command ran there answering "maybe" (or nothing, which the mod reads as
+/// "maybe": the user is told a key may have gone when none could), and a reenter that ran there anyway.
+#[test]
+fn preflight_failures_are_none() {
+    let w = world();
+    let go = || w.error(&reenter_cmd("25000", "hi"));
+    // The version ask runs out of time.
+    there_reenter(&w, remote::helper_version(), WITH, &reenter_ok());
+    w.here.state.lock().unwrap().version_timed_out = true;
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_failed"), Some("none")), "{e}");
+    w.here.state.lock().unwrap().version_timed_out = false;
+    // Another version, by the ask.
+    there_reenter(&w, "0.0.9", WITH, &reenter_ok());
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_helper_outdated"), Some("none")), "{e}");
+    assert_eq!(e["install"]["machine"], "box", "the card can offer this version");
+    // This version without the ability (a build before reenter).
+    there_reenter(&w, remote::helper_version(), "[\"bare-session\"]", &reenter_ok());
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_helper_outdated"), Some("none")), "{e}");
+    assert_eq!(e["remote"]["missing"], json!(["reenter"]), "{e}");
+    assert_eq!(calls_there(&w), vec!["version"], "only the ask ran there");
+    // No helper at all there.
+    std::fs::remove_file(w.installed()).unwrap();
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_helper_missing"), Some("none")), "{e}");
+    // A platform without a helper.
+    let w2 = world();
+    w2.here.state.lock().unwrap().windows = true;
+    let e = w2.error(&reenter_cmd("25000", "hi"));
+    assert_eq!(keys_of(&e), Some("none"), "{e}");
+    assert!(w2.here.calls("machine.exec").iter().all(|c| c["argv"] == json!(["uname", "-sm"])), "nothing with a value ran");
+}
+
+/// Catches (A14): an error after the command started there answering "none" (the user would be told nothing was typed
+/// while the helper there may have sent `/clear`), a helper's own error line altered, or a header-only answer taken
+/// for an answer.
+#[test]
+fn post_dispatch_failures_are_maybe() {
+    let w = world();
+    let go = || w.error(&reenter_cmd("25000", "hi"));
+    // The run there runs out of the exec's time.
+    there_reenter(&w, remote::helper_version(), WITH, &reenter_ok());
+    w.here.state.lock().unwrap().reenter_timed_out = true;
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_failed"), Some("maybe")), "{e}");
+    w.here.state.lock().unwrap().reenter_timed_out = false;
+    // The header it returns is another version's (it was swapped while it ran).
+    let other = format!("{}\necho '{{\"type\":\"done\",\"result\":\"sent\",\"cleared\":true,\"keys\":\"yes\"}}'", reenter_header("0.0.9"));
+    there_reenter(&w, remote::helper_version(), WITH, &other);
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_helper_outdated"), Some("maybe")), "{e}");
+    assert_eq!(calls_there(&w), vec!["version", "reenter"]);
+    // No header at all: it died.
+    there_reenter(&w, remote::helper_version(), WITH, "echo boom >&2\nexit 3");
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_failed"), Some("maybe")), "{e}");
+    // A header and an end, no answer.
+    let hollow = format!("{}\n{END}", reenter_header(remote::helper_version()));
+    there_reenter(&w, remote::helper_version(), WITH, &hollow);
+    let e = go();
+    assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_failed"), Some("maybe")), "{e}");
+    assert!(e["message"].as_str().unwrap().contains("gave no answer"), "{e}");
+    // The program is not there (exit 127 or 126): it never started, so none.
+    for code in [126, 127] {
+        there_reenter(&w, remote::helper_version(), WITH, &format!("exit {code}"));
+        let e = go();
+        assert_eq!((e["code"].as_str(), keys_of(&e)), (Some("remote_helper_missing"), Some("none")), "{code}: {e}");
+    }
+    // Its own lines pass through as they are: an error without `keys` stays without (the mod reads absent as maybe),
+    // one with `keys` keeps it, and a done line is untouched.
+    let mine = reenter_header(remote::helper_version());
+    for line in [
+        r#"{"code":"usage","message":"x","type":"error"}"#,
+        r#"{"code":"no-core","keys":"none","message":"x","type":"error"}"#,
+        r#"{"cleared":"maybe","keys":"maybe","message":"m","result":"clear_unconfirmed","type":"done"}"#,
+    ] {
+        there_reenter(&w, remote::helper_version(), WITH, &format!("{mine}\necho '{line}'\n{END}"));
+        let v = w.run(&reenter_cmd("25000", "hi"));
+        let got = v.iter().find(|l| l["type"] == "error" || l["type"] == "done").unwrap();
+        assert_eq!(got, &serde_json::from_str::<Value>(line).unwrap(), "passes through as it is");
+    }
+}
+
+/// Catches: a slow preflight eating the time and the run there started anyway (it would refuse with less than it
+/// needs, or worse run out mid-way): the budget is counted after the version ask, and under `reenter::NEED_MS` nothing
+/// goes there and the answer is `no_time` with nothing typed.
+#[test]
+fn slow_preflight_leaves_no_time() {
+    let w = world();
+    there_reenter(&w, remote::helper_version(), WITH, &reenter_ok());
+    w.here.state.lock().unwrap().version_delay = 2.0;
+    // 21 s, 2 s for the slow ask, 2 s for the launch: 17 s, under the 18 s it needs.
+    let v = w.run(&reenter_cmd("21000", "hi"));
+    let d = v.iter().find(|l| l["type"] == "done").unwrap_or_else(|| panic!("a done line: {v:?}"));
+    assert_eq!((d["result"].as_str(), d["cleared"].clone(), keys_of(d)), (Some("no_time"), json!(false), Some("none")), "{v:?}");
+    assert_eq!(d["message"], "There is not enough time left to do it safely.");
+    assert_eq!(v.last().unwrap()["ok"], true);
+    assert_eq!(calls_there(&w), vec!["version"], "no reenter ran there");
+    assert!(w.here.calls("terminal.send").is_empty() && w.there.calls("terminal.send").is_empty(), "nothing typed anywhere");
+    // A quick ask with 22 s (20 s after the launch, 2 s of margin over the 18 s it needs): it goes there.
+    w.here.state.lock().unwrap().version_delay = 0.0;
+    let v = w.run(&reenter_cmd("22000", "hi"));
+    assert_eq!(v.iter().find(|l| l["type"] == "done").unwrap()["result"], "sent", "{v:?}");
+    assert_eq!(calls_there(&w), vec!["version", "version", "reenter"]);
 }

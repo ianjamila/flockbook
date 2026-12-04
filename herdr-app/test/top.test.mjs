@@ -3,11 +3,18 @@ import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
-import { agent, space } from "./fixtures.mjs";
+import { agent, space, passBlockGrace } from "./fixtures.mjs";
 import { TopView } from "../mods/flockbook/top.js";
 import { KEY_AGENT } from "../mods/flockbook/state.js";
+import { KEY_CONFIG } from "../mods/flockbook/config.js";
+import { resetHover, HOVER_CLEAR_MS } from "../mods/flockbook/hover.js";
+import { KEY_PARKED, TICK_MS } from "../mods/flockbook/parked.js";
+import { RESUME_TICK_MS } from "../mods/flockbook/resume.js";
 
 const tab = (id, index, extra = {}) => ({ id, index, name: String(index), named: false, active: false, status: null, panes: 1, zoomed: false, settled: false, settled_at: null, changed_at: null, working_since: null, ...extra });
+
+// plus build: the terminal window's column (bar + terminal) sits inside a frame of resize grips (termresize.js gripFrame): top band, middle row [grip, column, grip], bottom band.
+const termInner = (o) => o.layout.children[1].children[1];
 
 beforeEach(() => {
   reset();
@@ -16,6 +23,18 @@ beforeEach(() => {
   fake.agents = [agent("t1", "working", { tab_name: "api" }), agent("t2", "done"), agent("t3", "blocked", { codex: true, program: { key: "codex", name: "Codex", icon: "icons/codex.svg", tint: true, agent: true } }),
     agent("t9", "idle", { space: "sp2" })];
   fake.layout = { id: "root", traffic_lights: [18, 22], children: [{ id: "sidebar", hidden: true }, { id: "screen", active: "chat" }] };
+  // plus build: the tab list on the right (tabs.js) is on by default and then the bar shows only the shown tab's name, so these tests turn it off to look at the pills.
+  fake.shared["flockbook.tablist"] = false;
+  passBlockGrace();   // plus build: t3 is blocked past the grace
+});
+
+// plus build: with the tab list on the right showing, the bar holds only the shown tab's name (no pills, no close button).
+test("tab list on: the bar shows just the shown tab's name, and the list button", () => {
+  fake.shared["flockbook.tablist"] = true;
+  const el = new TopView(fakeCx()).render(fakeCx());
+  assert.equal(byId(el, "tab-tb-t2"), null, "no pills");
+  assert.match(textOf(byId(el, "tab-title")), /api/);
+  assert.ok(byId(el, "tablist"));
 });
 
 test("one tab per tab of the shown space: named, else its agent, else its number", () => {
@@ -37,7 +56,18 @@ test("status marks: spinner while working, check when done, dot when blocked, ri
   assert.ok(kids("tab-tb-sh").some((k) => k.tag === "div" && k._a.border_color === "#dim"));
 });
 
+// Owner 12-04: "Open tabs in" defaults to Terminal. Fails if an agent tab still opens on the chat by default.
+test("Open tabs in Terminal (the default): an agent tab opens on its terminals, by click and when the shown tab changes", () => {
+  const el = new TopView(fakeCx()).render(fakeCx());
+  byId(el, "tab-tb-t2")._h.on_click({}, fakeCx());
+  assert.deepEqual(log.run, [["tab.select", { id: "tb-t2" }], ["layout.select", { stack: "screen", child: "tab" }]]);
+  log.run = [];
+  new TopView(fakeCx()).sync();
+  assert.deepEqual(log.run, [["layout.select", { stack: "screen", child: "tab" }]], "first look: the agent tab's terminals");
+});
+
 test("a click on a tab selects it: the chat for an agent tab, its terminals for a shell tab", () => {
+  fake.shared[KEY_CONFIG] = { file: { open_in: "chat" }, bad: false, text: "{}" };   // "Open tabs in": Chat (default Terminal, owner 12-04)
   const el = new TopView(fakeCx()).render(fakeCx());
   byId(el, "tab-tb-t2")._h.on_click({}, fakeCx());
   assert.deepEqual(log.run, [["tab.select", { id: "tb-t2" }], ["layout.select", { stack: "screen", child: "chat" }]]);
@@ -47,6 +77,7 @@ test("a click on a tab selects it: the chat for an agent tab, its terminals for 
 });
 
 test("the screen follows the shown tab when it changes (keys, new tab), not otherwise", () => {
+  fake.shared[KEY_CONFIG] = { file: { open_in: "chat" }, bad: false, text: "{}" };   // "Open tabs in": Chat (default Terminal, owner 12-04)
   const top = new TopView(fakeCx());
   top.sync();
   assert.deepEqual(log.run, [["layout.select", { stack: "screen", child: "chat" }]], "first look: the agent tab's chat");
@@ -69,7 +100,7 @@ test("key commands: move the tab, open the terminal, Needs you", () => {
   top.command("move-left");
   assert.deepEqual(log.run, [], "the first tab cannot move left");
   top.command("terminal");
-  assert.deepEqual(log.overlays.at(-1).layout.children[1].content, { terminal: "t1" });
+  assert.deepEqual(termInner(log.overlays.at(-1)).children[1].content, { terminal: "t1" });
   top.command("needs");
   assert.deepEqual(log.run.at(-1), ["layout.select", { stack: "screen", child: "needs" }]);
 });
@@ -85,7 +116,8 @@ test("the sidebar button shows and hides the sidebar; with it open the button li
   byId(new SideView(fakeCx()).render(fakeCx()), "side-toggle")._h.on_click({}, fakeCx());
   assert.deepEqual(log.run.at(-1), ["layout.hide", { id: "sidebar" }]);
   byId(el, "new")._h.on_click({}, fakeCx());
-  assert.equal(log.overlays.at(-1).mod, "new-menu");
+  // s41: Flockbook's own + menu (one Claude row per account), not Herdr's new-menu.
+  assert.deepEqual([log.overlays.at(-1).mod, log.overlays.at(-1).props?.view], ["flockbook", "new"]);
 });
 
 test("the sidebar state starts from the app's saved layout state", async () => {
@@ -126,13 +158,13 @@ test("Terminal opens the agent's own terminal in a window with a Close bar", asy
   byId(el, "terminal")._h.on_click({}, fakeCx());
   const o = log.overlays.at(-1);
   assert.equal(o.kind, "window"); assert.equal(o.key, "flockbook-terminal");
-  assert.deepEqual(o.layout.children[1].content, { terminal: "t1" });
-  assert.deepEqual(o.layout.children[0].content.props, { view: "termbar", terminal: "t1", name: "api" });
+  assert.deepEqual(termInner(o).children[1].content, { terminal: "t1" });
+  assert.deepEqual(termInner(o).children[0].content.props, { view: "termbar", terminal: "t1", name: "api" });
   const { TermBar } = await import("../mods/flockbook/termbar.js");
   fake.props = { view: "termbar", name: "api", overlay: "o9" };
   const bar = new TermBar(fakeCx()).render(fakeCx());
   assert.match(textOf(bar), /api.*Terminal/);
-  assert.equal(o.layout.children[1].padding, undefined, "no inset around the terminal");
+  assert.equal(termInner(o).children[1].padding, undefined, "no inset around the terminal");
   assert.equal(o.frame, "none"); assert.equal(o.layout.radius, 16);
   assert.ok(byId(bar, "term-close"));
 });
@@ -171,15 +203,15 @@ test("a tab with no agent: Terminal and ctrl-` open its focused terminal, else i
   const el = top.render(fakeCx());
   assert.ok(byId(el, "terminal"), "the button shows");
   byId(el, "terminal")._h.on_click({}, fakeCx());
-  assert.deepEqual(log.overlays.at(-1).layout.children[1].content, { terminal: "s2" }, "the button: the focused pane");
+  assert.deepEqual(termInner(log.overlays.at(-1)).children[1].content, { terminal: "s2" }, "the button: the focused pane");
   fake.shared["flockbook.terminal"] = null;
   top.command("terminal");
-  assert.deepEqual(log.overlays.at(-1).layout.children[1].content, { terminal: "s2" }, "ctrl-`: the same terminal");
+  assert.deepEqual(termInner(log.overlays.at(-1)).children[1].content, { terminal: "s2" }, "ctrl-`: the same terminal");
   fake.shared["flockbook.terminal"] = null;
   fake.panes[2].focused = false;
   top.command("terminal");
-  assert.deepEqual(log.overlays.at(-1).layout.children[1].content, { terminal: "s1" }, "none focused: the first terminal pane");
-  assert.deepEqual(log.overlays.at(-1).layout.children[0].content.props, { view: "termbar", terminal: "s1", name: "zsh" });
+  assert.deepEqual(termInner(log.overlays.at(-1)).children[1].content, { terminal: "s1" }, "none focused: the first terminal pane");
+  assert.deepEqual(termInner(log.overlays.at(-1)).children[0].content.props, { view: "termbar", terminal: "s1", name: "zsh" });
 });
 
 // Tab drag. Each pill is 80 px wide, 10 px apart, from x = 100: tb-t1, tb-t2, tb-t3, tb-sh.
@@ -310,4 +342,99 @@ test("the tab row scrolls sideways with no scrollbar drawn over the pills", () =
   const row = byId(new TopView(fakeCx()).render(fakeCx()), "tab-scroll");
   assert.ok("overflow_x_scroll" in row._a, "wheel and trackpad still scroll it");
   assert.ok(!("overflow_x_scrollbar" in row._a), "no bar");
+});
+
+// #28: the hover card's body was built for every pill / row on every redraw (~30×/s while a loop runs). Only the one under
+// the pointer builds it; fails if every row builds its body again, or if the body vanishes while the pointer crosses to it.
+const card = (el, tabId) => byId(el, `hc-pill-${tabId}`)._a.content;
+const hasBody = (el, tabId) => Boolean(byId(card(el, tabId), `hv-body-${tabId}`));
+test("tab hover: only the pill under the pointer builds its card body", () => {
+  resetHover();
+  const cx = fakeCx(), v = new TopView(cx);
+  let el = v.render(cx);
+  assert.ok(!hasBody(el, "tb-t1") && !hasBody(el, "tb-t2"), "no body before any hover");
+  const hx = fakeCx();
+  byId(el, "tab-tb-t1")._h.on_hover(true, hx);
+  assert.equal(hx.notified, 1, "a redraw builds the card");
+  el = v.render(cx);
+  assert.ok(hasBody(el, "tb-t1"), "the hovered pill has its body");
+  assert.ok(!hasBody(el, "tb-t2") && !hasBody(el, "tb-t3"), "the others do not");
+  // Another pill takes over at once.
+  byId(el, "tab-tb-t2")._h.on_hover(true, hx);
+  el = v.render(cx);
+  assert.ok(hasBody(el, "tb-t2") && !hasBody(el, "tb-t1"));
+  // Leaving clears it after the close delay.
+  byId(el, "tab-tb-t2")._h.on_hover(false, hx);
+  assert.ok(hasBody(v.render(cx), "tb-t2"), "still there right after leaving");
+  hx.timers.find((x) => x.once && x.ms === HOVER_CLEAR_MS).f(hx);
+  assert.ok(!hasBody(v.render(cx), "tb-t2"), "gone after the delay");
+});
+
+test("tab hover: the pointer crossing from the pill to its open card keeps the body", () => {
+  resetHover();
+  const cx = fakeCx(), v = new TopView(cx), hx = fakeCx();
+  let el = v.render(cx);
+  byId(el, "tab-tb-t1")._h.on_hover(true, hx);
+  el = v.render(cx);
+  byId(el, "tab-tb-t1")._h.on_hover(false, hx);
+  card(el, "tb-t1")._h.on_hover(true, hx);   // onto the card before the delay ends
+  hx.timers.find((x) => x.once && x.ms === HOVER_CLEAR_MS).f(hx);
+  assert.ok(hasBody(v.render(cx), "tb-t1"), "its Summarize / Rewrite links stay clickable");
+});
+
+// #28: a timer's tick that found nothing new redrew every copy of the bar. Fails if the parked or resume tick notifies
+// again with unchanged data; the second half guards the opposite (a changed value must still redraw).
+test("top bar: the 3 s parked tick and the resume tick redraw only when what they show changed", async () => {
+  const cx = fakeCx();
+  new TopView(cx);
+  await cx.settle();
+  const tick = async (ms) => { const before = cx.notified; cx.timers.find((x) => !x.once && x.ms === ms).f(cx); await cx.settle(); return cx.notified - before; };
+  assert.equal(await tick(TICK_MS), 0, "parked: nothing kept, nothing changed");
+  assert.equal(await tick(RESUME_TICK_MS), 0, "resume: no offer before or after");
+  fake.shared[KEY_PARKED] = { "t/gone": { job: "j", session: "s", status: "idle", kind: null, name: null, changed: 1, finished: null, seen: null } };
+  assert.equal(await tick(TICK_MS), 1, "parked: a record the tick dropped redraws");
+});
+
+// Catches: every copy of the bar running the shared ticks (the screen sync every 300 ms, the notch's timer every 500 ms): a
+// layout.select per copy, and a notch firing per copy; and a dead owner copy never replaced.
+test("the screen sync runs in one copy; another takes over when the owner stops ticking", () => {
+  const cxA = fakeCx(), cxB = fakeCx();
+  const a = new TopView(cxA), b = new TopView(cxB);
+  const sync = (cx) => cx.timers.find((t) => t.ms === 300).f;
+  const syncs = () => log.run.filter(([n]) => n === "layout.select").length;
+  const T = 5_000_000, real = Date.now;
+  try {
+    Date.now = () => T; sync(cxA)();
+    assert.equal(syncs(), 1, "the owner selected the screen");
+    // The other copy does not even look (the sync reads Herdr's lists): it would otherwise run every 300 ms in every copy.
+    let reads = 0; const lists = fake.spaces;
+    Object.defineProperty(fake, "spaces", { get() { reads++; return lists; }, set() {}, configurable: true });
+    try { sync(cxB)(); } finally { Object.defineProperty(fake, "spaces", { value: lists, writable: true, configurable: true, enumerable: true }); }
+    assert.equal(reads, 0, "a copy that does not hold the claim runs nothing");
+    fake.spaces[0].tabs.forEach((t) => { t.active = t.id === "tb-t2"; });
+    Date.now = () => T + 300; sync(cxA)(); sync(cxB)();
+    assert.equal(syncs(), 2, "the tab changed: still one select, from the owner");
+    // The owner (A) stops (its view is gone); B takes over once the claim has run out, and does not put the screen back.
+    Date.now = () => T + 600; sync(cxB)();
+    assert.equal(syncs(), 2, "within the claim: B waits");
+    Date.now = () => T + 600 + 2000; sync(cxB)();
+    assert.equal(syncs(), 2, "B took over from the last synced screen: nothing to select again");
+    fake.spaces[0].tabs.forEach((t) => { t.active = t.id === "tb-t1"; });
+    Date.now = () => T + 3000; sync(cxB)();
+    assert.equal(syncs(), 3, "and B follows the next tab change");
+  } finally { Date.now = real; }
+  void a; void b;
+});
+
+test("the notch's timer is spawned by the claim's holder only", () => {
+  const cxA = fakeCx(), cxB = fakeCx();
+  new TopView(cxA); new TopView(cxB);
+  const fire = (cx) => { const n = cx.tasks.length; cx.timers.find((t) => t.ms === 500).f(cx); return cx.tasks.length - n; };
+  const real = Date.now;
+  try {
+    Date.now = () => 6_000_000;
+    assert.deepEqual([fire(cxA), fire(cxB)], [1, 0], "A holds it");
+    Date.now = () => 6_000_000 + 3000;   // A stopped; its claim ran out
+    assert.deepEqual([fire(cxB), fire(cxA)], [1, 0], "B took it over");
+  } finally { Date.now = real; }
 });

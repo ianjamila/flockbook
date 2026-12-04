@@ -277,7 +277,8 @@ final class AppModel {
         promptVisible.remove(id)   // the card's buttons turn off at once (canRespond reads promptVisible)
         Task {
             let r = await approvals.answer(paneId: id, via: screen, prompt: prompt, allow: allow, agentKind: agent.kind,
-                                           blocked: agent.status == .blocked, pending: pending)
+                                           blocked: agent.status == .blocked, pending: pending,
+                                           logPending: { [weak self] bound in self?.freshLog(paneId: id, boundId: bound) ?? LogPending(last: nil, boundAnswered: false) })
             noticeLog.info("card \(allow ? "allow" : "deny", privacy: .public) pane \(id, privacy: .public) prompt \(prompt, privacy: .public): \(String(describing: r), privacy: .public)")
             switch r {
             case .busy: return
@@ -297,6 +298,13 @@ final class AppModel {
     /// The tool call the pane's log ends with, still without a result (the approval card's request).
     func pendingRequest(_ pane: Pane) -> PermissionRequest? {
         ApprovalNotice.pendingRequest(in: store.conversation(for: pane.agent?.sessionId))
+    }
+    /// The pane's log read now (the store's current value, not a snapshot): `ApprovalSender.answer(logPending:)`.
+    func freshLog(paneId: String, boundId: String) -> LogPending {
+        guard let pane = store.workspaces.lazy.flatMap(\.tabs).flatMap(\.panes).first(where: { $0.id == paneId }) else {
+            return LogPending(last: nil, boundAnswered: false)
+        }
+        return LogPending(items: store.conversation(for: pane.agent?.sessionId), boundId: boundId)
     }
     func pendingToolUseId(_ pane: Pane) -> String? { pendingRequest(pane)?.toolUseId }
     /// hc held the answer's keys past their timeout: they may still land, so it is not sent again.
@@ -343,7 +351,8 @@ final class AppModel {
             guard let pane, let a = pane.agent, let prompt, let screen = screen(for: pane) else { return false }
             // Once more right before the keys, and one answer per prompt with the card and the hub (`ApprovalSender`).
             let r = await approvals.answer(paneId: pane.id, via: screen, prompt: prompt, allow: allow, agentKind: a.kind,
-                                           blocked: a.status == .blocked, pending: pendingRequest(pane))
+                                           blocked: a.status == .blocked, pending: pendingRequest(pane),
+                                           logPending: { [weak self, paneID = pane.id] bound in self?.freshLog(paneId: paneID, boundId: bound) ?? LogPending(last: nil, boundAnswered: false) })
             noticeLog.info("action \(action, privacy: .public) pane \(paneID, privacy: .public): \(String(describing: r), privacy: .public)")
             if r == .unconfirmed { notice = Self.unconfirmedAnswer; return true }
             guard r == .sent else { return false }

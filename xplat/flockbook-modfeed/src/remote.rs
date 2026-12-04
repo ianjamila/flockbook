@@ -2,7 +2,8 @@
 //! helper runs there (`machine.exec`) with the same command and `--terminal tN`, and its lines come back as they are,
 //! so the chat reads every log with one parser. Its core there is its own (hc gives it `HC_SESSION`).
 //!
-//! The helper there is this same version, never another (`remote_helper_outdated` otherwise). Putting it there is
+//! The helper there is this same version, never another (`remote_helper_outdated` otherwise); approve, answer and
+//! send ask it for its version (and abilities) first, so another one runs none of them (`checked_first`). Putting it there is
 //! the user's choice: `remote_helper_missing` carries what the mod shows (machine, path, size, sha256), and
 //! `helper install` runs only with that sha256. The file comes from the folder this Flockbook was installed with
 //! (`<home>/flockbook/remote/<target>/flockbook-modfeed`, `SHA256SUMS` beside it), checked here and again there.
@@ -11,14 +12,15 @@
 //! Windows, where POSIX quotes mean nothing). The platform is known before anything with a value runs there, and a
 //! Windows machine gets nothing but `uname`. The fixed lines of install and remove run only on Unix.
 
-use crate::protocol::{JsonLines, PROTOCOL_VERSION, SIDECAR_VERSION};
+use crate::protocol::{JsonLines, ABILITIES, PROTOCOL_VERSION, REENTER, SEND_OVER_SUGGESTION, SIDECAR_VERSION};
+use crate::reenter;
 use herdr_core::hc::HcClient;
 use herdr_core::HerdrError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Under the home there.
 pub const HELPER_DIR: &str = ".local/share/flockbook/helper";
@@ -28,6 +30,9 @@ const CACHE: &str = ".cache/flockbook/cache.json";
 pub const MAX_WRITE: u64 = 6 * 1024 * 1024;
 /// A command there: the longest a helper command takes (a send waits up to 22 s) and a margin.
 const EXEC_TIMEOUT_S: u64 = 30;
+/// A forwarded `reenter` is given what is left of its deadline less this: the time for the launch there (ssh start)
+/// and the reply to come back.
+pub const LAUNCH_MS: u64 = 2_000;
 /// How long a machine's platform, and that it has no helper, are remembered (the chat polls every 2 s).
 const REMEMBER_S: f64 = 60.0;
 
@@ -106,14 +111,24 @@ enum Run<'a> {
 }
 
 fn exec(client: &HcClient, machine: &str, run: Run) -> Result<Ran, Fail> {
+    exec_within(client, machine, run, EXEC_TIMEOUT_S)
+}
+
+/// The seconds a `reenter`'s exec may take: what is left of its deadline plus one, never more than `EXEC_TIMEOUT_S`, so
+/// the forward answers itself before the mod's own exec gives up. Other commands (no deadline) keep `EXEC_TIMEOUT_S`.
+fn exec_secs(deadline: Option<Instant>) -> u64 {
+    deadline.map_or(EXEC_TIMEOUT_S, |d| (d.saturating_duration_since(Instant::now()).as_secs() + 1).min(EXEC_TIMEOUT_S))
+}
+
+fn exec_within(client: &HcClient, machine: &str, run: Run, timeout_s: u64) -> Result<Ran, Fail> {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD;
-    let mut p = json!({"on": machine, "timeout": EXEC_TIMEOUT_S});
+    let mut p = json!({"on": machine, "timeout": timeout_s});
     match run {
         Run::Argv(a) => p["argv"] = json!(a),
         Run::Line(l) => p["line"] = json!(l),
     }
-    let r = match client.call("machine.exec", p, Some(Duration::from_secs(EXEC_TIMEOUT_S + 5))) {
+    let r = match client.call("machine.exec", p, Some(Duration::from_secs(timeout_s + 5))) {
         Ok(r) => r,
         Err(HerdrError::Server { code, .. }) if code == "spawn_failed" => {
             return Ok(Ran { code: None, stdout: vec![], stderr: String::new(), no_program: true });
@@ -121,7 +136,7 @@ fn exec(client: &HcClient, machine: &str, run: Run) -> Result<Ran, Fail> {
         Err(e) => return Err(fail("remote_failed", format!("{machine}: {e}"))),
     };
     if r.get("timed_out").and_then(Value::as_bool) == Some(true) {
-        return Err(fail("remote_failed", format!("{machine} did not answer in {EXEC_TIMEOUT_S} s")));
+        return Err(fail("remote_failed", format!("{machine} did not answer in {timeout_s} s")));
     }
     if r.get("truncated").and_then(Value::as_bool) == Some(true) {
         return Err(fail("remote_failed", format!("{machine} answered more than hc passes on (8 MB)")));
@@ -316,7 +331,17 @@ fn prepare(client: &HcClient, machine: &str, memo: &mut Memo) -> Result<Option<(
 }
 
 fn header(out: &mut JsonLines, cmd: &str) {
-    out.emit_value(json!({"type": "header", "protocol": PROTOCOL_VERSION, "sidecar": SIDECAR_VERSION, "cmd": cmd}));
+    out.emit_value(json!({"type": "header", "protocol": PROTOCOL_VERSION, "sidecar": SIDECAR_VERSION, "cmd": cmd, "abilities": ABILITIES}));
+}
+
+/// `reenter` answers say whether a key may have gone (A14): the error lines made here say `none` before the command ran
+/// there and `maybe` once it started. Other commands' lines carry nothing extra.
+fn keys_of(cmd: &str, keys: &str) -> Value {
+    if cmd == REENTER {
+        json!({"keys": keys})
+    } else {
+        json!({})
+    }
 }
 
 fn error_lines(cmd: &str, f: Fail, extra: Value) -> String {
@@ -334,12 +359,13 @@ fn error_lines(cmd: &str, f: Fail, extra: Value) -> String {
 /// The error with the install card's data: `install` (null when this Flockbook has nothing to put there), or the
 /// error that stops it (an unsupported platform, a bad checksum).
 fn with_install(client: &HcClient, cmd: &str, machine: &str, f: Fail, mut extra: Value, memo: &mut Memo) -> String {
+    let keys = extra.get("keys").map(|k| json!({"keys": k}));
     match card_info(client, machine, memo) {
         Ok(i) => {
             extra["install"] = serde_json::to_value(i).unwrap_or(Value::Null);
             error_lines(cmd, f, extra)
         }
-        Err(stop) => error_lines(cmd, stop, json!({})),
+        Err(stop) => error_lines(cmd, stop, keys.unwrap_or_else(|| json!({}))),
     }
 }
 
@@ -349,14 +375,25 @@ fn missing(machine: &str) -> Fail {
 
 /// `cmd` with `args` (as given to this helper) for the terminal `terminal` on `machine`: the lines of the helper
 /// there, as they are. `cache`: this computer's chat cache (what is remembered about machines goes beside it).
-pub fn forward(client: &HcClient, cmd: &str, args: &[String], machine: &str, terminal: &str, cache: Option<&Path>) -> String {
+/// `deadline`: `reenter` only, the monotonic limit of the whole run. Right before the command goes there, the time left
+/// to it (less `LAUNCH_MS`) is typed as `--budget-ms` before `--text`; under `reenter::NEED_MS` nothing goes there and
+/// the answer is `no_time` (the helper there would refuse as well, and nothing has been typed).
+pub fn forward(client: &HcClient, cmd: &str, args: &[String], machine: &str, terminal: &str, cache: Option<&Path>, deadline: Option<Instant>) -> String {
     let mut memo = Memo::load(cache);
+    let before = keys_of(cmd, "none");
     // The platform first: a Windows machine gets no command with a value.
     if let Err(f) = platform(client, machine, &mut memo) {
-        return error_lines(cmd, f, json!({}));
+        return error_lines(cmd, f, before);
     }
     if memo.missing_now(machine) {
-        return with_install(client, cmd, machine, missing(machine), json!({}), &mut memo);
+        return with_install(client, cmd, machine, missing(machine), before, &mut memo);
+    }
+    // s34 (owner, item 12): what changes something there (approve, answer, send) is checked there first, so a helper
+    // of another version runs none of it. A Send anyway also needs its ability (s32 review P1/P2).
+    if let Some(needs) = checked_first(cmd, args) {
+        if let Some(stop) = lacks(client, cmd, machine, needs, &mut memo, deadline) {
+            return stop;
+        }
     }
     // The platform is Unix now. `sh -c` with a fixed script finds the helper under $HOME (exec's cwd is not
     // promised); every value goes in "$@" as one argument and the shell never reads it.
@@ -389,6 +426,8 @@ pub fn forward(client: &HcClient, cmd: &str, args: &[String], machine: &str, ter
             _ => there.push(a.clone()),
         }
     }
+    // Where `--text` sits in `there`: the budget goes right before it.
+    let flag_at = text.as_ref().map(|(slot, _)| slot - 1);
     if let Some((slot, t)) = text {
         // The files are here: each is put beside the terminal there first, and the text names that copy.
         let Some(typed) = client.placed(&t, &format!("hc:{machine}/{terminal}"), &files) else {
@@ -400,32 +439,129 @@ pub fn forward(client: &HcClient, cmd: &str, args: &[String], machine: &str, ter
         };
         there[slot] = typed;
     }
+    // The budget is counted now, after every check that can take time here and there (platform, version ask, files).
+    if let Some(deadline) = deadline {
+        let budget = (deadline.saturating_duration_since(Instant::now()).as_millis() as u64).saturating_sub(LAUNCH_MS);
+        if budget < reenter::NEED_MS {
+            let mut out = JsonLines::new();
+            header(&mut out, cmd);
+            out.emit(&reenter::no_time());
+            out.emit_value(json!({"type": "end", "ok": true, "ms": 0}));
+            return out.text();
+        }
+        if let Some(at) = flag_at {
+            there.splice(at..at, ["--budget-ms".to_string(), budget.to_string()]);
+        }
+    }
     let there = [vec!["sh".to_string(), "-c".into(), forward_script(cached), "sh".into()], there].concat();
-    let ran = match exec(client, machine, Run::Argv(&there)) {
+    // From here the command may have started there: its failures say `maybe`, except that the program was not there.
+    let after = keys_of(cmd, "maybe");
+    let ran = match exec_within(client, machine, Run::Argv(&there), exec_secs(deadline)) {
         Ok(r) => r,
-        Err(f) => return error_lines(cmd, f, json!({})),
+        Err(f) => return error_lines(cmd, f, after),
     };
     if ran.no_program || matches!(ran.code, Some(126 | 127)) {
         memo.missing.insert(machine.into(), now_s());
         memo.save();
-        return with_install(client, cmd, machine, missing(machine), json!({}), &mut memo);
+        return with_install(client, cmd, machine, missing(machine), before, &mut memo);
     }
     let text = String::from_utf8_lossy(&ran.stdout).to_string();
     let first: Option<Value> = text.lines().next().and_then(|l| serde_json::from_str(l).ok());
     let Some(h) = first.filter(|h| h.get("type").and_then(Value::as_str) == Some("header")) else {
         let why = if ran.stderr.is_empty() { format!("exit {}", ran.code.map_or("?".into(), |c| c.to_string())) } else { ran.stderr };
-        return error_lines(cmd, fail("remote_failed", format!("The helper on {machine} did not answer: {why}")), json!({}));
+        return error_lines(cmd, fail("remote_failed", format!("The helper on {machine} did not answer: {why}")), after);
     };
-    let (p, s) = (h.get("protocol").and_then(Value::as_i64), h.get("sidecar").and_then(Value::as_str));
-    if p != Some(PROTOCOL_VERSION) || s != Some(SIDECAR_VERSION) {
-        let f = fail(
-            "remote_helper_outdated",
-            format!("The helper on {machine} is another version ({}); this Flockbook needs {SIDECAR_VERSION}.", s.unwrap_or("?")),
-        );
-        let remote = json!({"remote": {"protocol": h.get("protocol"), "sidecar": h.get("sidecar")}});
-        return with_install(client, cmd, machine, f, remote, &mut memo);
+    if let Some(stop) = outdated(client, cmd, machine, &h, &mut memo, "maybe") {
+        return stop;
+    }
+    // A `reenter` that ran says `done` or `error`; a header and an end alone are no answer, and a key may have gone.
+    if cmd == REENTER && !text.lines().any(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| matches!(v.get("type").and_then(Value::as_str), Some("done" | "error")))) {
+        return error_lines(cmd, fail("remote_failed", format!("The helper on {machine} gave no answer.")), after);
     }
     text
+}
+
+/// The helper there (its `header` `h`) is another version: the error lines with the install card's data.
+/// `keys`: what a `reenter` says about keys (`none` before the command ran there, `maybe` after it started).
+fn outdated(client: &HcClient, cmd: &str, machine: &str, h: &Value, memo: &mut Memo, keys: &str) -> Option<String> {
+    let (p, s) = (h.get("protocol").and_then(Value::as_i64), h.get("sidecar").and_then(Value::as_str));
+    if p == Some(PROTOCOL_VERSION) && s == Some(SIDECAR_VERSION) {
+        return None;
+    }
+    let f = fail(
+        "remote_helper_outdated",
+        format!("The helper on {machine} is another version ({}); this Flockbook needs {SIDECAR_VERSION}.", s.unwrap_or("?")),
+    );
+    let mut remote = json!({"remote": {"protocol": h.get("protocol"), "sidecar": h.get("sidecar")}});
+    if cmd == REENTER {
+        remote["keys"] = json!(keys);
+    }
+    Some(with_install(client, cmd, machine, f, remote, memo))
+}
+
+/// The commands checked there before they run (`lacks`), with the abilities each needs beyond this version; None for
+/// a read (card without --all, feed, status, queue: nothing changes, and its own answer's header says the version).
+/// s34 (owner, item 12): approve, answer and every send. Their options are the same in every build so far, so they
+/// need no ability: only the version is checked. A Send anyway needs SEND_OVER_SUGGESTION; the option counts only
+/// before --text (a text that reads like it is text), as the helper there reads it.
+fn checked_first(cmd: &str, args: &[String]) -> Option<&'static [&'static str]> {
+    match cmd {
+        "send" if args.iter().take_while(|a| *a != "--text").any(|a| a == "--over-suggestion") => Some(&[SEND_OVER_SUGGESTION]),
+        "approve" | "answer" | "send" => Some(&[]),
+        // A helper that does not know `reenter` would answer a usage error: asked first, it gets the install card.
+        "reenter" => Some(&[REENTER]),
+        // s34 review: `card --all` walks the picker's tabs with keys, so it changes the screen there too.
+        "card" if args.iter().any(|a| a == "--all") => Some(&[]),
+        _ => None,
+    }
+}
+
+/// s32: `cmd` needs `needs` there (`ABILITIES`). Every build says 0.1.0, so an older one of the same version passes
+/// the version check, and given a flag it doesn't know it takes it for text (review P1: `send --over-suggestion` typed
+/// into the suggestion, then the answer came back as an error). So the helper there is asked first with `version`
+/// (nothing else runs there): another version, or one without an ability in `needs`, gets the install card and
+/// nothing is done (s34: approve, answer and every send too, `checked_first`).
+/// None: go on (it has them).
+/// s36 (owner 11-15, "fail fast"): an ask that fails or runs out of time stops here too, with "<machine> did not
+/// answer", and nothing runs there (before, the command went on and could wait out a second timeout); no helper
+/// there gets the install card at once, without trying the command.
+fn lacks(client: &HcClient, cmd: &str, machine: &str, needs: &[&str], memo: &mut Memo, deadline: Option<Instant>) -> Option<String> {
+    let silent = |why: String| {
+        let f = fail("remote_failed", format!("{machine} did not answer{why}. Nothing was sent there; try again."));
+        Some(error_lines(cmd, f, keys_of(cmd, "none")))
+    };
+    let argv: Vec<String> = ["sh", "-c", &forward_script(false), "sh", "version"].iter().map(|a| a.to_string()).collect();
+    let secs = exec_secs(deadline);
+    let ran = match exec_within(client, machine, Run::Argv(&argv), secs) {
+        Ok(r) => r,
+        Err(f) if f.message.starts_with(&format!("{machine} did not answer")) => return silent(format!(" in {secs} s")),
+        Err(f) => return silent(format!(" ({})", f.message)),
+    };
+    if ran.no_program || matches!(ran.code, Some(126 | 127)) {
+        memo.missing.insert(machine.into(), now_s());
+        memo.save();
+        return Some(with_install(client, cmd, machine, missing(machine), keys_of(cmd, "none"), memo));
+    }
+    let text = String::from_utf8_lossy(&ran.stdout).to_string();
+    let header = text.lines().next().and_then(|l| serde_json::from_str::<Value>(l).ok()).filter(|h| h.get("type").and_then(Value::as_str) == Some("header"));
+    let Some(h) = header else {
+        let why = if ran.stderr.is_empty() { format!(" (its helper gave exit {})", ran.code.map_or("?".into(), |c| c.to_string())) } else { format!(" (its helper said: {})", ran.stderr) };
+        return silent(why);
+    };
+    if let Some(stop) = outdated(client, cmd, machine, &h, memo, "none") {
+        return Some(stop);
+    }
+    let has: Vec<&str> = h.get("abilities").and_then(Value::as_array).map_or(vec![], |a| a.iter().filter_map(Value::as_str).collect());
+    let missing: Vec<&str> = needs.iter().copied().filter(|n| !has.contains(n)).collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let f = fail("remote_helper_outdated", format!("The helper on {machine} is older than this Flockbook (it lacks {}).", missing.join(", ")));
+    let mut remote = json!({"remote": {"protocol": h.get("protocol"), "sidecar": h.get("sidecar"), "missing": missing}});
+    if cmd == REENTER {
+        remote["keys"] = json!("none");
+    }
+    Some(with_install(client, cmd, machine, f, remote, memo))
 }
 
 /// `helper install --machine m --sha256 h`: puts the helper there, only when `h` is the sha256 of the file read
