@@ -70,13 +70,15 @@ export function classify(items, now, { windows = false, wsl = null, seen = {}, s
   return out;
 }
 
-// "3 agents working · 1 waiting for you · CI running": the counts, merged.
+// "3 agents working · 8 more running in the background (CI, review) · 1 waiting for you": the counts, merged. Tabs
+// whose turn ended with work still running are counted too (owner 12-04: "only says 5 … working. isn't that wrong?"
+// while the tab list spun on 12): the number and, in brackets, CI or review when some of it is that.
 export function phrase(w) {
   const parts = [];
   if (w.working) parts.push(`${w.working} agent${w.working === 1 ? "" : "s"} working`);
-  if (w.ci) parts.push("CI running");
-  if (w.review) parts.push("review running");
-  if (w.other) parts.push("background work");
+  const bg = (w.ci || 0) + (w.review || 0) + (w.other || 0);
+  const kinds = [w.ci ? "CI" : null, w.review ? "review" : null].filter(Boolean);
+  if (bg) parts.push(`${bg} ${w.working ? "more " : ""}running in the background${kinds.length ? ` (${kinds.join(", ")})` : ""}`);
   if (w.waiting) parts.push(`${w.waiting} waiting for you`);
   return parts.join(" · ");
 }

@@ -92,10 +92,12 @@ test("only this computer's agents count; on Windows the WSL machine of claude_ma
 test("the words: counts merged, grace minutes, nothing to say, and the switch off", () => {
   assert.equal(phrase({ working: 3 }), "3 agents working");
   assert.equal(phrase({ working: 1, waiting: 1 }), "1 agent working · 1 waiting for you");
-  assert.equal(phrase({ ci: 1, review: 1, other: 1 }), "CI running · review running · background work");
+  assert.equal(phrase({ ci: 1, review: 1, other: 1 }), "3 running in the background (CI, review)");
+  // Owner 12-04: the line said "4 agents working · background work" while 12 tabs spun; the others are counted now.
+  assert.equal(phrase({ working: 4, other: 8 }), "4 agents working · 8 more running in the background");
   assert.equal(lineOf({ work: { working: 3, total: 3 } }, true, NOW).text, "☕ Awake — 3 agents working");
   assert.equal(lineOf({ work: { waiting: 1, total: 1 } }, true, NOW).text, "☕ Awake — 1 waiting for you");
-  assert.equal(lineOf({ work: { ci: 1, total: 1 } }, true, NOW).text, "☕ Awake — CI running");
+  assert.equal(lineOf({ work: { ci: 1, total: 1 } }, true, NOW).text, "☕ Awake — 1 running in the background (CI)");
   assert.equal(lineOf({ work: { total: 0 }, holding: true, lastWork: NOW - 3 * MIN - 1000 }, true, NOW).text, "☕ Awake — 12 min more");
   assert.deepEqual(lineOf({ work: { total: 0 }, holding: false }, true, NOW), { text: "Sleep allowed", kind: "idle" });
   assert.equal(lineOf({ phase: "unsupported" }, true, NOW), null);
@@ -315,7 +317,7 @@ test("s37: a finished turn with a background shell still running is work (owner 
   fake.shared["flockbook.background"] = { sh: { shells: 1, agents: 0 } };
   const w = classify(allTabs(), NOW);
   assert.equal(w.other, 1);
-  assert.equal(lineOf({ work: w }, true, NOW).text, "☕ Awake — background work");
+  assert.equal(lineOf({ work: w }, true, NOW).text, "☕ Awake — 1 running in the background");
 });
 
 test("s37: off on a computer that cannot hold shows no line; an old error goes once there is nothing to do", () => {
