@@ -108,9 +108,36 @@ export function hoverBody(tab, t, { title = null, extra = [], always = false, on
       .when(!busy && aboutSupported(addr), (f) => f.child(link("redo", e?.text ? "Rewrite" : "Write now", () => run(`flockbook.about-redo:${addr}`))))));
 }
 
+// Which trigger has the pointer: only its card's body is built (#28: the body of every row was rebuilt on every animation
+// frame, ~30×/s while a loop runs). HoverCard's on_open_change is never called, so the trigger's own on_hover is the signal.
+// Leaving clears after HOVER_CLEAR_MS, so the pointer can cross over to the open card (whose body keeps it) and click its
+// links; entering another trigger takes over at once. Module-level: the hovered row and its redraw are in the same view.
+export const HOVER_CLEAR_MS = 500;
+let hovered = null, clearing = null;
+export const hoveredId = () => hovered;
+export function noteHover(id, inside, cx) {
+  if (inside) {
+    clearing = null;
+    if (hovered !== id) { hovered = id; cx?.notify?.(); }
+    return;
+  }
+  if (hovered !== id) return;
+  const token = (clearing = {});
+  const clear = (c) => { if (clearing !== token) return; clearing = null; hovered = null; c?.notify?.(); };
+  if (cx?.timer?.after) cx.timer.after(HOVER_CLEAR_MS, clear);
+  else clear(cx);
+}
+export function resetHover() { hovered = null; clearing = null; }
+
 // `trigger` with the tab's hover, or `trigger` alone when there is nothing to show. `key`: unique per place.
+// Only the trigger under the pointer gets its body built; the others keep their HoverCard (so its hover state and open delay
+// survive the redraw that builds the body) with an empty content. The trigger must not carry an on_hover of its own.
 export function withHover(key, trigger, tab, t, opts = {}) {
-  const body = hoverBody(tab, t, opts);
-  if (!body) return trigger;
-  return HoverCard.new(`hc-${key}-${tab.id}`).anchor(opts.anchor ?? "top_left").open_delay(900).close_delay(200).trigger(trigger).content(body);
+  const id = `${key}-${tab.id}`;
+  const mine = hovered === id;
+  const body = mine ? hoverBody(tab, t, opts) : div();
+  if (!body) return trigger.on_hover((inside, cx) => noteHover(id, inside, cx));
+  return HoverCard.new(`hc-${id}`).anchor(opts.anchor ?? "top_left").open_delay(900).close_delay(200)
+    .trigger(trigger.on_hover((inside, cx) => noteHover(id, inside, cx)))
+    .content(mine ? body.on_hover((inside, cx) => noteHover(id, inside, cx)) : body);
 }
