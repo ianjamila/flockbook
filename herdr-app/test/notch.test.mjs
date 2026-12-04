@@ -373,7 +373,7 @@ function copy(w, name = "A", over = {}) {
     },
     readHandoff: async (a) => { note("handoff", a); const h = w.handHold?.shift(); if (h) await h; return w.hand?.[a] ?? { prompt: null, file: null, seen: { agent: "claude", path: `/log/${a}.jsonl` }, problem: null }; },
     agents: () => w.agents, needing: () => w.agents.filter((a) => w.needs.includes(a.address)), finished: () => w.agents.filter((a) => w.fin.includes(a.address)),
-    progressOf: (a) => w.progress?.[a] ?? null, progressOn: () => ({ list: true, notch: w.settings.notch_progress === "on" }), nowOf: (a) => w.nowStep?.[a] ?? null, needReason: (x) => { (w.needReasonFor ??= []).push(x.address); return w.needReasonIs ?? null; },
+    progressOf: (a) => w.progress?.[a] ?? null, progressOn: () => ({ list: true, notch: w.settings.notch_progress === "on" }), nowOf: (a) => w.nowStep?.[a] ?? null, waitOf: (x) => w.waits?.[x.address] ?? null, needReason: (x) => { (w.needReasonFor ??= []).push(x.address); return w.needReasonIs ?? null; },
     askLine: () => "ready to merge", usage: () => w.usage, setting: (k) => w.settings[k] ?? "on", alertOn: () => true,
     window: () => ({ platform: w.platform, active: w.active ?? true }), focused: () => w.focused ?? null, shownScreen: () => w.screen ?? "chat", currentAgent: () => w.chatAgent ?? null,
     approve: async (a, req, allow) => { note("approve", a, req, allow); return w.replies?.approve ?? SENT; },
@@ -718,6 +718,28 @@ test("the live readers feed the glance: working, ready with a hand-off, idle cou
   assert.equal(g.idleNoHandoff, 1);
   assert.equal(g.limits, null, "owner 12-01: a usage reading no longer puts the weekly limit in the notch");
   assert.equal(w.files.get(STATE).includes("SECRET"), false);
+});
+
+// Catches (#22): a tab whose turn ended while CI or the merge queue runs missing from the notch (the tab list shows it
+// working, with its bar), or counted as idle; a review wait or a finished hand-off tab is not listed there.
+test("a finished turn waiting on CI or the merge queue is listed as working, with its bar", async () => {
+  const w = world({ progress: { t6: { fill: 0.4, head: "CI", leftMin: 5 } } });
+  w.settings = { notch_progress: "on" };
+  w.agents = [
+    { address: "t6", status: "done", title: "✳ Wait CI", space_name: "app", tab: "tb6" },
+    { address: "t7", status: "idle", title: "✳ Queue", space_name: "app", tab: "tb7" },
+    { address: "t8", status: "done", title: "✳ Review", space_name: "app", tab: "tb8" },
+    { address: "t9", status: "done", title: "✳ Handed", space_name: "app", tab: "tb9" },
+  ];
+  w.waits = { t6: "ci", t7: "merging", t8: null, t9: "ci" };
+  w.fin = ["t9"]; w.hand = { t9: { prompt: "p", file: null, seen: { agent: "claude", path: "/log/t9.jsonl" }, problem: null } };
+  const a = copy(w, "A");
+  await fire(a, w, 0); await fire(a, w, 1000);
+  const s = lastState(w), g = s.glance;
+  assert.deepEqual(g.working.map((r) => r.title), ["Wait CI", "Queue"]);
+  assert.equal(g.working[0].progress?.tone, "working", "the CI bar rides along");
+  assert.equal(s.counts.working, 2);
+  assert.equal(g.idleNoHandoff, 1, "only the review-wait tab is idle");
 });
 
 // Catches: the notch's Working / Needs / Ready rows ignoring the progress bar's data, or (switch off) a progress key leaking into today's JSON.

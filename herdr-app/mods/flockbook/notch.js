@@ -7,12 +7,12 @@
 import { randomBytes } from "crypto";
 import { exec, readTextFile, writeTextFile, shared, setShared, appHome, focused, window } from "herdr";
 import { quietGet, quietSet } from "./quiet.js";   // the writer claim and the tab in front: no redraw (owner 12-04 lag)
-import { machineOf, sessionTitle, needing, needReason, finished, shownScreen, currentAgent, reenterRuns, openAgent } from "./state.js";
+import { machineOf, sessionTitle, needing, needReason, finished, overlays, shownScreen, currentAgent, reenterRuns, openAgent } from "./state.js";
 import { agents, withSnapshot } from "./parked.js";
 import { setting } from "./config.js";
 import { alertOn, readNotchFlag, setAlert, KEY_NOTCH_PROBLEM } from "./alerts.js";
 import { askOf, askLine, nowOf } from "./asks.js";
-import { barLook, progressOf, progressOn } from "./progress.js";
+import { barLook, progressOf, progressOn, waitKind } from "./progress.js";
 import * as sidecar from "./sidecar.js";
 import { AGENT_CHANGED, agentChanged } from "./sidecar.js";
 import { readHandoff, readFull } from "./handoff-read.js";
@@ -398,6 +398,10 @@ function gatherBody(st, deps, now, all, need, fin) {
     return tone ? { progress: { tone, fill, right, ...(cols ? { cols } : {}), info } } : {};
   };
   const needSet = new Set(need.map((a) => a.address)), finSet = new Set(fin.map((a) => a.address));
+  // A finished turn that waits on CI or the merge queue (a background watch; progress.js waitKind) is working, as the tab
+  // list shows it (#22): listed with its CI / merge bar and counted. A finished tab with a hand-off stays in Ready.
+  const waiting = (a) => a.status !== "working" && !finSet.has(a.address) && Boolean(deps.waitOf?.(a));
+  const isWorking = (a) => !needSet.has(a.address) && (a.status === "working" || waiting(a));
   const base = (a) => ({ address: a.address, title: sessionTitle(a) ?? "", where: a.space_name ?? "" });
   const handoffOf = (a) => st.hand.get(a.address)?.value ?? null;
   const rec = deps.quietGet(KEY_NOTCH_FRONT);
@@ -405,8 +409,8 @@ function gatherBody(st, deps, now, all, need, fin) {
     needs: need.map((a) => { const e = st.cards.get(a.address); return { ...base(a), path: e?.path ?? null, card: e?.card ?? null, pending: !e || holding(e, now), askLine: deps.askLine(a.address), ...bar(a, "blocked") }; }),
     agents: all.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, status: a.status, handoff: handoffOf(a) })),
     ready: fin.map((a) => ({ ...base(a), path: st.hand.get(a.address)?.path ?? null, handoff: handoffOf(a), replyAt: st.hand.get(a.address)?.replyAt ?? null, pending: !st.hand.has(a.address) || holding(st.hand.get(a.address), now), ...bar(a, "done") })),
-    working: all.filter((a) => a.status === "working" && !needSet.has(a.address)).map((a) => ({ ...base(a), path: null, ...bar(a, "working") })),
-    idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address)).length,
+    working: all.filter((a) => isWorking(a)).map((a) => ({ ...base(a), path: null, ...bar(a, "working") })),
+    idleNoHandoff: all.filter((a) => (a.status === "idle" || a.status === "done") && !needSet.has(a.address) && !finSet.has(a.address) && !waiting(a)).length,
     alerts: { needed: deps.alertOn("needed"), finished: deps.alertOn("finished") },
     settings: settingsOf(deps, true),
     front: rec && rec.at <= now + FRONT_MS && now - rec.at < FRONT_MS ? rec.address ?? null : null,
@@ -794,7 +798,7 @@ export const defaultDeps = {
   approve: sidecar.approve, answer: sidecar.answer, reenterHelper: sidecar.reenter, hasCommand: sidecar.hasCommand,
   readFull, openAgent, setAlert,
   agents, needing, finished, askLine: (address) => askLine(askOf(address)),
-  progressOf, progressOn, nowOf, needReason,
+  progressOf, progressOn, nowOf, needReason, waitOf: (a) => waitKind(overlays(a)),
   setting, alertOn, log: (message) => console.error(message),
   window, focused, shownScreen, currentAgent,
 };
