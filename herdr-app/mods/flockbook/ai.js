@@ -432,11 +432,11 @@ function doneRewrite(address, gen) {
   if (!(address in r) || r[address] !== gen) return;
   delete r[address]; setShared(KEY_REDO, r);
 }
-// Whether the tick can write a tab's About line: a tab on this Mac (a remote one's address has its machine in front:
-// "box/t7") that is not another tab's helper agent. Menu and hover offer "Rewrite" only there (s13: elsewhere it sat
-// at "Rewriting…" forever).
+// Whether the tick can write a tab's About line: a tab on this computer (a remote one's address has its machine in front:
+// "box/t7"; on the PC the WSL machine Claude runs on counts as this computer: "wsl/t3", #26) that is not another tab's
+// helper agent. Menu and hover offer "Rewrite" only there (s13: elsewhere it sat at "Rewriting…" forever).
 export function aboutSupported(address) {
-  if (!address || address.includes("/")) return false;
+  if (!address || (address.includes("/") && !onThisComputer(address))) return false;
   return !terminals().some((t) => t.parent && t.address === address);
 }
 const UNSUPPORTED = "Rewrite works only for tabs running on this Mac (not helper agents or tabs on other machines).";
