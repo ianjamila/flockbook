@@ -75,6 +75,11 @@ eq("1 shell in the footer (t10 18:19)", backgroundWork(FOOT("  ⏵⏵ auto mode 
 eq("2 shells and a running agent row", backgroundWork(FOOT("  ▶▶ auto mode on · 2 shells · ← 4 agents\n\n  ● main\n  ○ implementer  Running verify.mjs quick check        7m 0s · ↓ 73.3k tokens")), { shells: 2, agents: 1, merge: true });
 // Owner 11-13: Claude Code now draws a running agent as "◯" (U+25EF), not "○"; the tab sat in Done while it ran.
 eq("running agent row drawn ◯", backgroundWork(FOOT("  ⏵⏵ auto mode on · 2 shells\n\n  ⏺ main\n  ◯ implementer  Awaiting quick verify result        10m 28s · ↓ 82.5k tokens")), { shells: 2, agents: 1, merge: true });
+// #34 (owner 12-07 13:59): newer Claude Code counts background commands as "N background tasks", not "N shells"
+// (live t12h, t137); the tab whose review round ran as one showed "Finished". A running agent is not in that count.
+eq("background tasks count as shells (#34)", backgroundWork(FOOT("  ⏵⏵ auto mode on · 1 background task · ↓ to manage")), { shells: 1, agents: 0, merge: true });
+eq("background tasks plus an agent row (#34)", backgroundWork(FOOT("  ⏵⏵ auto mode on · 2 background tasks · ↓ to manage\n\n  ⏺ main\n  ◯ implementer  Running verify.mjs quick checks        1m 55s · ↓ 50.1k tokens")), { shells: 2, agents: 1, merge: true });
+eq("a bare task count is not background work (#34)", backgroundWork(FOOT("  ⏵⏵ auto mode on · 3 tasks")), null);
 eq("only finished agents (← N agents)",backgroundWork(FOOT("  ⏵⏵ auto mode on · ← 4 agents")), null);
 eq("no footer work", backgroundWork(FOOT("  ⏵⏵ auto mode on")), null);
 eq("no box", backgroundWork("1 shell"), null);

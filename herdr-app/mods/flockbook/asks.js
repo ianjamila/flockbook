@@ -356,7 +356,9 @@ export function backgroundWork(screen) {
   const foot = lines.slice(end + 1);
   let shells = 0, agents = 0;
   for (const l of foot) {
-    const m = /(?:^|·)\s*(\d{1,3})\s+(?:background\s+)?shells?\b/.exec(l);
+    // Newer Claude Code says "· 2 background tasks ·" for its background commands (#34, owner 12-07: a tab waiting
+    // on its review round's command read "Finished"); running agents are not in that count (their ◯ rows are).
+    const m = /(?:^|·)\s*(\d{1,3})\s+(?:(?:background\s+)?shells?|background\s+tasks?)\b/.exec(l);
     if (m) shells = Math.max(shells, Number(m[1]));
     if (/^\s*[○◯]\s+\S+\s{2,}\S/.test(l)) agents++;
   }
