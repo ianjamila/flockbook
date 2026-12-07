@@ -1,6 +1,6 @@
 # Flockbook for herdr-app
 
-<img src="preview.png" alt="Flockbook in herdr-app: the sidebar, a conversation with tool chips, and the composer" width="800">
+<img src="preview.png" alt="Flockbook in herdr-app: the sidebar with workspaces and weekly usage, a conversation with tool chips, the composer, and the tab list with a progress bar" width="800">
 
 More screenshots (cards, Needs you, Overview, attachments, the terminal, menus and the floating sidebar) are in the [repository README](../README.md#flockbook-for-the-herdr-app).
 
@@ -43,6 +43,14 @@ file by file, is in [`CHANGELOG-plus.md`](CHANGELOG-plus.md).
 
 <sub>The tab is named after the session's topic; the agent's question is a card above the reply box (1–4 pick,
 Enter sends); the vertical tab list on the right shows each tab's program, status and bell.</sub>
+
+<table>
+<tr><td width="50%" valign="top"><img src="preview-plus-hover.png" alt="A tab's hover box: its name, What it's about, Now, Last steps, the helper at work, and Summarize and Rewrite links"><br><sub><b>Hover box</b>: point at a tab, a card or a tab-list row to see what the work is about, what it does now, its last steps and its helpers.</sub></td><td width="50%" valign="top"><img src="preview-plus-dance.gif" alt="The tab list: a working tab's icon hops while its progress bar shows 67%, Task 5 of 6"><br><sub><b>Tab list</b>: a working agent's icon dances; a plan or review gives a progress bar with its percent and step.</sub></td></tr>
+<tr><td width="50%" valign="top"><img src="preview-plus-since.png" alt="Since you last looked: tabs grouped as Waiting on you, Working and Finished, each with its About line and time chips"><br><sub><b>Since you last looked</b>: what changed in each tab while you were away, with its About line and times.</sub></td><td width="50%" valign="top"><img src="preview-plus-finished.png" alt="Finished: a tab that ended with a hand-off, its About line, its re-entry prompt, and Clear and re-enter, Copy prompt and Open tab"><br><sub><b>Finished</b>: tabs that ended with a hand-off; copy the re-entry prompt or clear and re-enter in one click.</sub></td></tr>
+<tr><td width="50%" valign="top"><img src="preview-plus-progress.png" alt="The tab list with a progress bar at 60%, Task 4 of 5"><br><sub><b>Progress</b>: "60% · Task 4 of 5", read from the plan the agent follows.</sub></td><td width="50%" valign="top"><img src="preview-overview.png" alt="Overview by workspace: each tab as a card with its About and Now or Last line"><br><sub><b>Overview</b>: each card has an About line (what the work is for) and a Now or Last line.</sub></td></tr>
+</table>
+
+<sub>All pictures come from a demo window with made-up projects and agents.</sub>
 
 ### What this build adds
 
