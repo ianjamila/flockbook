@@ -152,8 +152,9 @@ export function handoffGiven(screen) {
   }
   return HANDOFF.test(said.join(" "));
 }
-// A tool's call line in the transcript: "⏺ Bash(…)", "⏺ playwright - browser_click (MCP)(…)", "⏺ Read 2 files (ctrl+o to expand)".
-const TOOL_CALL = /^⏺ (?:[\w-]+(?: - [\w-]+ \(MCP\))?\(|.*\(ctrl\+o to expand\))/;
+// A tool's call line in the transcript: "⏺ Bash(…)", "⏺ Web Search(…)", "⏺ claude.ai Claude Docs - create (MCP)(…)",
+// "⏺ Read 2 files (ctrl+o to expand)". A ⎿ line alone does not end a reply (a Stop hook's ⎿ note sits under one).
+const TOOL_CALL = /^⏺ (?:[\w-]+(?: [A-Z][\w-]*)?\(|.+? - \S+ \(MCP\)\(|.*\(ctrl\+o to expand\))/;
 
 // The "question" kind (a reply ending with "?") may also catch a rhetorical ending ("Why does this matter?"),
 // so each new one is logged for the owner to judge (11-11 s6): QUESTION_LOG keeps the last QUESTION_KEEP.

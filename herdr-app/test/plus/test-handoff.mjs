@@ -39,6 +39,13 @@ const waiting = `⏺ The database tests for #3143 are running in the background;
 eq("#36: a pasted re-entry prompt is not a hand-off given", handoffGiven(received + work + waiting + box()), false);
 eq("#36: a hand-off file read by a tool is not a hand-off given", handoffGiven(`❯ go on\n\n${work}${waiting}${box()}`), false);
 eq("#36: a session that received one and then gives one still counts", handoffGiven(received + work + `⏺ Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/ew-pending-self-edit.md — read it first\n\n${box()}`), true);
+// The call line itself (and its wrapped lines) may hold the words: a heredoc, a search, an MCP call (review of #37).
+const fp = "Full prompt: ~/claude-notes/handoffs/x.md";
+eq("#36: a heredoc tool call writing a hand-off file", handoffGiven(`❯ go on\n\n⏺ Bash(cat > ~/claude-notes/handoffs/x.md <<'EOF'\n      ${fp}\n      EOF)\n  ⎿  (No output)\n\n⏺ Saved.\n\n${box()}`), false);
+eq("#36: a Web Search call line", handoffGiven(`❯ go on\n\n⏺ Web Search("${fp}")\n  ⎿  Did 1 search\n\n⏺ ok\n\n${box()}`), false);
+eq("#36: an MCP call line with dots and spaces in its server", handoffGiven(`❯ go on\n\n⏺ claude.ai Claude Docs - create (MCP)(body: "${fp}")\n  ⎿  created\n\n⏺ ok\n\n${box()}`), false);
+eq("#36: a collapsed read line", handoffGiven(`❯ go on\n\n⏺ Read 2 files, re-entry prompt x (ctrl+o to expand)\n\n⏺ ok\n\n${box()}`), false);
+eq("#36: a hand-off followed by a Stop hook's ⎿ note still counts", handoffGiven(`❯ go on\n\n⏺ Done. yes, clear.\n  ${fp}\n  ⎿  Stop hook feedback: ok\n\n${box()}`), true);
 eq("#36: a re-entry prompt in a tool call's own line is not a hand-off", handoffGiven(`❯ go on\n\n⏺ Write(~/claude-notes/handoffs/x.md)\n  ⎿  Wrote 40 lines: Full prompt: ~/claude-notes/handoffs/x.md\n\n⏺ Saved.\n\n${box()}`), false);
 
 // The Overview sub-group: state.js overlays with a stubbed handoffOf.
