@@ -191,7 +191,7 @@ test("Hand-off given: the card's buttons sit on a row of their own, not in the t
 
 // #38 (12-07, README demo at 1280 px): a 3-column card has ~247 px for the ~265 px row, so a fixed-size Clear & re-enter
 // was cut off at the card's edge. Fails if the card's Clear & re-enter cannot shrink or its label cannot shorten, or if
-// Copy prompt / Copy full shrink too, or if the Since you last looked rows (wide) change.
+// Copy prompt / Copy full shrink too.
 test("Hand-off given: in the card's row Clear & re-enter may shrink with a shortened label; the copy buttons keep their size", async () => {
   const { reenterRuns } = await import("../mods/flockbook/state.js");
   reenterRuns.clear();
@@ -209,10 +209,6 @@ test("Hand-off given: in the card's row Clear & re-enter may shrink with a short
     assert.ok(label && "truncate" in label._a && label._a.min_w === 0, "its label shortens with …");
     assert.match(textOf(label), /Re-entering…/);
     for (const id of ["ov-copy-tb-t2", "ov-full-tb-t2"]) assert.ok("flex_none" in byId(acts, id)._a, `${id} keeps its size`);
-    // Elsewhere (the Since you last looked rows) the button keeps its size, its label a plain string.
-    const plain = v.reenterButton("x", "t2", {}, false);
-    assert.ok("flex_none" in plain._a && !("flex_shrink" in plain._a));
-    assert.equal(plain.kids[0], "Re-entering…");
   } finally { reenterRuns.clear(); }
 });
 
@@ -232,6 +228,12 @@ test("Hand-off given: the Since you last looked card of a hand-off tab has Copy 
   const el = v.render(fakeCx());
   assert.ok(byId(el, "ov-since-finished-0-copy"), "the hand-off tab's card");
   assert.equal(byId(el, "ov-since-working-0-copy"), null);
+  // #38 (review): in the title row the buttons squeezed the tab's name to nothing on a narrow Overview (a half-screen
+  // window). Fails if they are back in the title row, or not on their own row.
+  const item = byId(el, "ov-since-finished-0");
+  assert.equal(byId(item.kids[0], "ov-since-finished-0-copy"), null, "not in the title row");
+  const acts = byId(item, "ov-since-finished-0-acts");
+  assert.ok(acts && byId(acts, "ov-since-finished-0-copy") && byId(acts, "ov-since-finished-0-full"), "on a row of their own");
 });
 
 // s27: a hand-off card also gets "Copy full", the file its newest reply's prompt names (~/claude-notes/handoffs/…),
