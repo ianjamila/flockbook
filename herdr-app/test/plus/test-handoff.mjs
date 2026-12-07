@@ -30,6 +30,16 @@ eq("'in a fresh session' alone is not enough", handoffGiven(`  In a fresh sessio
 // "Full prompt: …/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts") is the hand-off.
 eq("a Full prompt line naming a hand-off file", handoffGiven(`  Top 3 optional\n  1. #1013 booking guide.\n\n  Objective: plan #958 as ONE fresh PR.\n  Full prompt: ~/claude-notes/handoffs/cp-ci-speed.md — read it first.\n  Effort xhigh.\n\n${box()}`), true);
 eq("'full prompt' without a hand-off file is not one", handoffGiven(`  The full prompt is long; I trimmed it.\n\n${box()}`), false);
+// #36 (12-07 15:21 PHT, a verify-db wait read "3 shells running · hand-off given · Finished"): a session that only
+// RECEIVED a re-entry prompt (pasted as its prompt) gave no hand-off. The prompt's own lines and tool output (a hand-off
+// file read with cat) are not Claude's reply.
+const received = `❯ Objective: finish #3143 (stamp fn) → R6 ask → merge.\n  START HERE memory eaglewatch-pending-self-edit, HO37.\n  Full prompt: ~/claude-notes/handoffs/ew-pending-self-edit.md — read it first\n  Effort high.\n\n`;
+const work = `⏺ Bash(cat ~/claude-notes/handoffs/ew-pending-self-edit.md)\n  ⎿  # Pending self-edit — re-entry prompt\n     **Objective:** finish #3143.\n     … +80 lines (ctrl+o to expand)\n\n⏺ Bash(P job wait verify-db --until-done)\n  ⎿  Running in the background (↓ to manage)\n\n`;
+const waiting = `⏺ The database tests for #3143 are running in the background; I'll pick up when they finish.\n\n✻ Worked for 4m 2s · done 3:21 PM · 3 shells still running\n\n`;
+eq("#36: a pasted re-entry prompt is not a hand-off given", handoffGiven(received + work + waiting + box()), false);
+eq("#36: a hand-off file read by a tool is not a hand-off given", handoffGiven(`❯ go on\n\n${work}${waiting}${box()}`), false);
+eq("#36: a session that received one and then gives one still counts", handoffGiven(received + work + `⏺ Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/ew-pending-self-edit.md — read it first\n\n${box()}`), true);
+eq("#36: a re-entry prompt in a tool call's own line is not a hand-off", handoffGiven(`❯ go on\n\n⏺ Write(~/claude-notes/handoffs/x.md)\n  ⎿  Wrote 40 lines: Full prompt: ~/claude-notes/handoffs/x.md\n\n⏺ Saved.\n\n${box()}`), false);
 
 // The Overview sub-group: state.js overlays with a stubbed handoffOf.
 const st = fs.readFileSync(MOD + "state.js", "utf8");

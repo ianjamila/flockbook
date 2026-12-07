@@ -138,8 +138,22 @@ export function handoffGiven(screen) {
   if (top < 0) return false;
   let from = 0;
   for (let i = top - 1; i >= 0; i--) if (/^[❯>]/.test(lines[i])) { from = i + 1; break; }
-  return HANDOFF.test(lines.slice(from, top).map((l) => l.trim()).join(" "));
+  // #36 (12-07): only Claude's own words count. A pasted re-entry prompt is the prompt's text (its wrapped lines are
+  // indented under the ❯ line, up to the first line at column 0), and a tool's call and output (⏺ Bash(…) / ⏺ Read 2
+  // files (ctrl+o …) and its ⎿ lines, up to the next line at column 0) may show a hand-off file read: a session that
+  // only RECEIVED a re-entry prompt read "hand-off given" and so "Finished" while its own wait still ran.
+  if (from > 0) while (from < top && !/^\S/.test(lines[from])) from++;
+  const said = [];
+  let skip = false;
+  for (const l of lines.slice(from, top)) {
+    if (/^\S/.test(l)) skip = TOOL_CALL.test(l);
+    else if (/^\s*⎿/.test(l)) skip = true;
+    if (!skip) said.push(l.trim());
+  }
+  return HANDOFF.test(said.join(" "));
 }
+// A tool's call line in the transcript: "⏺ Bash(…)", "⏺ playwright - browser_click (MCP)(…)", "⏺ Read 2 files (ctrl+o to expand)".
+const TOOL_CALL = /^⏺ (?:[\w-]+(?: - [\w-]+ \(MCP\))?\(|.*\(ctrl\+o to expand\))/;
 
 // The "question" kind (a reply ending with "?") may also catch a rhetorical ending ("Why does this matter?"),
 // so each new one is logged for the owner to judge (11-11 s6): QUESTION_LOG keeps the last QUESTION_KEEP.
