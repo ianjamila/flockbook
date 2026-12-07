@@ -22,6 +22,9 @@ const CARD_MIN = 300, GAP = 12, MAX_W = 1220;
 // The hand-off prefetch: at most this many tab reads at once, and a tab whose read gave no prompt is asked again after
 // these waits (after the first miss, the second, every later one).
 const MAX_READS = 2, RETRY_MS = [5000, 30_000, 300_000];
+// A card with the hand-off buttons' row (#38). One test for the row and for the cards' extra height, so a card never
+// grows without the row or shows the row without the room for it.
+const hasActs = (tab) => subStatus(tab)?.key === "handoff" && Boolean(tabAgents(tab.id)[0]?.address);
 
 export function greeting(hour) {
   return hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
@@ -209,18 +212,21 @@ export class OverviewView {
     } catch { release(address, started.id); cx.notify?.(); }   // the task never started: nothing was typed, the tab is free again
   }
   // The button: "Clear & re-enter" when the card's read allows it, "Re-entering…" (nothing to press) while a run is on in
-  // this tab, wherever it started; null otherwise.
+  // this tab, wherever it started; null otherwise. It is the last and widest of a hand-off row's three buttons, so it may
+  // shrink, its label shortened with "…": in a narrow card its box stays whole instead of being cut off by the card's edge
+  // (#38: a 3-column grid's card has ~247 px for the ~265 px row). Copy prompt and Copy full keep their size.
   reenterButton(id, address, t) {
     const run = reenterRuns.get(address);
     const busy = run?.state === "running";
     if (!busy && !canReenterRead(this.reads.get(address), run, this.helper.value)) return null;
-    return div().id(id).flex_none().h(22).px(8).flex().items_center().rounded(6).text_size(11.5)
+    const label = busy ? "Re-entering…" : "Clear & re-enter";
+    return div().id(id).min_w(0).flex_shrink(1).h(22).px(8).flex().items_center().rounded(6).text_size(11.5)
       .bg(t.chrome).border(1).border_color(t.border).text_color(t.foreground)
       .tooltip("Type /clear in this tab, then its re-entry prompt (the helper checks the tab first)")
       .when(!busy, (el) => el.hover((s) => s.bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation?.(); if (!busy) this.startReenter(cx, address); })
-      .child(busy ? "Re-entering…" : "Clear & re-enter");
+      .child(div().min_w(0).truncate().child(label));
   }
   // The run's note under a card while its record shows (the result of a run that typed or that was refused).
   runNote(address) { const run = reenterRuns.get(address); return run?.state === "done" && run.note ? run : null; }
@@ -304,7 +310,8 @@ export class OverviewView {
     // What it works on, in plain words (owner 11-12): "Now: …" while working, "Last: …" after; the hover tells the story.
     const nw = nowOf(a?.address), about = aboutOf(a?.address);
     const runNote = a?.address ? this.runNote(a.address) : null;
-    const card = h_flex().id(`ov-${tab.id}`).w(w).max_w_full().h(64 + (this.tall ? 20 : 0) + (this.tallAbout ? 20 : 0) + (this.tallRun ? 20 : 0)).px(16).gap(12).items_center().flex_none().rounded(12)
+    const acts = hasActs(tab);
+    const card = h_flex().id(`ov-${tab.id}`).w(w).max_w_full().h(64 + (this.tall ? 20 : 0) + (this.tallAbout ? 20 : 0) + (this.tallRun ? 20 : 0) + (this.tallActs ? 28 : 0)).px(16).gap(12).items_center().flex_none().rounded(12)
       .bg(t.raised).border(1).border_color(t.border).hover((s) => s.bg(t.hover))
       .on_click(() => openTab(space.id, tab))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openMenu(tabItems(tab, { agent: a ?? null, spaceId: space.id, list: (space.tabs ?? []).filter((x) => !x.settled) })); })
@@ -315,9 +322,6 @@ export class OverviewView {
           .when(Boolean(moved), (el) => el.child(h_flex().id(`ov-moved-${tab.id}`).flex_none().gap(4).items_center().text_size(11.5).text_color(t.accent)
             .tooltip(badgeTip(moved)).child(svg(icon("moved")).size(11)).child("moved here")))
           .when(Boolean(suggestBadge(a, t, `ov-sg-${tab.id}`)), (el) => el.child(suggestBadge(a, t, `ov-sg-${tab.id}`)))
-          .when(ss?.key === "handoff" && Boolean(a?.address), (el) => el.child(this.copyButton(`ov-copy-${tab.id}`, a.address, t))
-            .child(this.fullButton(`ov-full-${tab.id}`, a.address, t))
-            .when(Boolean(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t)), (e2) => e2.child(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t))))
           .when(Boolean(when), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.muted).child(when)))
           // The hover box opens from this ⓘ only (owner 11-12: opening on the whole card covered the cards below it,
           // so the next card could not be clicked). A click on it opens the tab, as the card does.
@@ -336,7 +340,13 @@ export class OverviewView {
           .child(`${tabNow(tab) === "working" || nw.helpers.length ? "Now" : "Last"}: ${nw.now}`)))
         // A Clear & re-enter run's result, while its record shows (the Finished screen shows the same).
         .when(Boolean(runNote), (el) => el.child(div().id(`ov-run-${tab.id}`).w_full().truncate().text_size(12).text_color(runNote.bad ? t.blocked : t.foreground)
-          .tooltip(runNote.note).child(runNote.note))));
+          .tooltip(runNote.note).child(runNote.note)))
+        // A hand-off card's buttons: a row of their own (owner 11-28: in the title row they squeezed the title to nothing
+        // and ran past the card's edge). A click on one does not open the tab, as the card's own click does.
+        .when(acts, (el) => el.child(h_flex().id(`ov-acts-${tab.id}`).w_full().min_w(0).overflow_hidden().pt(4).gap(6).items_center()
+          .child(this.copyButton(`ov-copy-${tab.id}`, a.address, t))
+          .child(this.fullButton(`ov-full-${tab.id}`, a.address, t))
+          .when(Boolean(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t)), (e2) => e2.child(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t))))));
     // The hover (hover.js): what it's about, needs you, now, steps, helpers, freshness, Summarize / Rewrite.
     return card;
   }
@@ -397,8 +407,6 @@ export class OverviewView {
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(g.key === "closed" ? t.muted : t.foreground).child(it.label))
           .when(Boolean(it.account), (el) => el.child(div().id(`${id}-acct`).flex_none().px(5).rounded(4).border(1).border_color(t.border)
             .text_size(10.5).text_color(t.muted).tooltip(accountName(it.account)).child(it.account)))
-          .when(Boolean(open) && handoffOf(it.addr), (el) => el.child(this.copyButton(`${id}-copy`, it.addr, t)).child(this.fullButton(`${id}-full`, it.addr, t))
-            .when(Boolean(this.reenterButton(`${id}-reenter`, it.addr, t)), (e2) => e2.child(this.reenterButton(`${id}-reenter`, it.addr, t))))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(ago(it.at, now) === "now" ? "just now" : `${ago(it.at, now)} ago`)))
         .child(div().w_full().whitespace_normal().text_size(12).text_color(tint[g.key]).child(it.now))
         .when(Boolean(this.runNote(it.addr)), (el) => el.child(div().id(`${id}-run`).w_full().whitespace_normal().text_size(12).text_color(this.runNote(it.addr).bad ? t.blocked : t.foreground).child(this.runNote(it.addr).note)))
@@ -406,7 +414,13 @@ export class OverviewView {
           .text_color(t.muted).tooltip("About: written by Haiku from the tab's screen").child(it.about)))
         .when(it.events.length > 0, (el) => el.child(h_flex().w_full().flex_wrap().gap(4).items_center()
           .when(it.more > 0, (r) => r.child(div().flex_none().text_size(11).text_color(t.dim).child(`+${it.more} earlier`)))
-          .children(it.events.map((e, k) => chip(`${id}-e${k}`, e)))));
+          .children(it.events.map((e, k) => chip(`${id}-e${k}`, e)))))
+        // A hand-off tab's buttons: a row of their own, as on the cards (#38: in the title row a narrow Overview, such as
+        // a half-screen window, squeezed the tab's name to nothing and ran them past the row).
+        .when(Boolean(open) && handoffOf(it.addr), (el) => el.child(h_flex().id(`${id}-acts`).w_full().min_w(0).overflow_hidden().gap(6).items_center()
+          .child(this.copyButton(`${id}-copy`, it.addr, t))
+          .child(this.fullButton(`${id}-full`, it.addr, t))
+          .when(Boolean(this.reenterButton(`${id}-reenter`, it.addr, t)), (e2) => e2.child(this.reenterButton(`${id}-reenter`, it.addr, t)))));
     };
     const group = (g) => {
       const shown = this.sinceOpen.has(g.key);
@@ -487,6 +501,7 @@ export class OverviewView {
     // One card height for all: the taller one when any card has a "Now" line.
     this.tall = items.some((it) => nowOf(tabAgents(it.tab.id)[0]?.address));
     this.tallAbout = items.some((it) => aboutOf(tabAgents(it.tab.id)[0]?.address));
+    this.tallActs = items.some((it) => hasActs(it.tab));
     this.tallRun = items.some((it) => { const ad = tabAgents(it.tab.id)[0]?.address; return Boolean(ad) && Boolean(this.runNote(ad)); });
     const working = items.filter((it) => statusOf(it.tab) === "working").length;
     // The Needs you page's count (questions, extra rounds, merges), which the link opens.
