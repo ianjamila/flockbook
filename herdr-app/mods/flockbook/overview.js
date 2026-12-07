@@ -209,18 +209,21 @@ export class OverviewView {
     } catch { release(address, started.id); cx.notify?.(); }   // the task never started: nothing was typed, the tab is free again
   }
   // The button: "Clear & re-enter" when the card's read allows it, "Re-entering…" (nothing to press) while a run is on in
-  // this tab, wherever it started; null otherwise.
-  reenterButton(id, address, t) {
+  // this tab, wherever it started; null otherwise. `fit` (the Overview card's button row, #38): the last and widest of the
+  // three may shrink, its label shortened with "…", so in a narrow card its box stays whole instead of being cut off by
+  // the card's edge (a 3-column grid's card has ~247 px for the ~265 px row); Copy prompt and Copy full keep their size.
+  reenterButton(id, address, t, fit = false) {
     const run = reenterRuns.get(address);
     const busy = run?.state === "running";
     if (!busy && !canReenterRead(this.reads.get(address), run, this.helper.value)) return null;
-    return div().id(id).flex_none().h(22).px(8).flex().items_center().rounded(6).text_size(11.5)
+    const label = busy ? "Re-entering…" : "Clear & re-enter";
+    return (fit ? div().id(id).min_w(0).flex_shrink(1) : div().id(id).flex_none()).h(22).px(8).flex().items_center().rounded(6).text_size(11.5)
       .bg(t.chrome).border(1).border_color(t.border).text_color(t.foreground)
       .tooltip("Type /clear in this tab, then its re-entry prompt (the helper checks the tab first)")
       .when(!busy, (el) => el.hover((s) => s.bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation?.(); if (!busy) this.startReenter(cx, address); })
-      .child(busy ? "Re-entering…" : "Clear & re-enter");
+      .child(fit ? div().min_w(0).truncate().child(label) : label);
   }
   // The run's note under a card while its record shows (the result of a run that typed or that was refused).
   runNote(address) { const run = reenterRuns.get(address); return run?.state === "done" && run.note ? run : null; }
@@ -340,7 +343,7 @@ export class OverviewView {
         .when(acts, (el) => el.child(h_flex().id(`ov-acts-${tab.id}`).w_full().min_w(0).overflow_hidden().pt(4).gap(6).items_center()
           .child(this.copyButton(`ov-copy-${tab.id}`, a.address, t))
           .child(this.fullButton(`ov-full-${tab.id}`, a.address, t))
-          .when(Boolean(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t)), (e2) => e2.child(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t))))));
+          .when(Boolean(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t, true)), (e2) => e2.child(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t, true))))));
     // The hover (hover.js): what it's about, needs you, now, steps, helpers, freshness, Summarize / Rewrite.
     return card;
   }

@@ -189,6 +189,33 @@ test("Hand-off given: the card's buttons sit on a row of their own, not in the t
   assert.equal(card._a.h, plainH + 28, "the card grows by the actions row");
 });
 
+// #38 (12-07, README demo at 1280 px): a 3-column card has ~247 px for the ~265 px row, so a fixed-size Clear & re-enter
+// was cut off at the card's edge. Fails if the card's Clear & re-enter cannot shrink or its label cannot shorten, or if
+// Copy prompt / Copy full shrink too, or if the Since you last looked rows (wide) change.
+test("Hand-off given: in the card's row Clear & re-enter may shrink with a shortened label; the copy buttons keep their size", async () => {
+  const { reenterRuns } = await import("../mods/flockbook/state.js");
+  reenterRuns.clear();
+  reenterRuns.set("t2", { state: "running" });   // a run on: the button shows ("Re-entering…") without a helper
+  try {
+    const v = new OverviewView(fakeCx());
+    fake.shared["flockbook.handoff"] = { t2: true };
+    const acts = byId(v.render(fakeCx()), "ov-acts-tb-t2");
+    const re = byId(acts, "ov-reenter-tb-t2");
+    assert.ok(re, "the run's button is in the actions row");
+    assert.equal(re._a.flex_shrink, 1, "it may shrink");
+    assert.equal(re._a.min_w, 0, "down past its label's width");
+    assert.ok(!("flex_none" in re._a));
+    const label = re.kids[0];
+    assert.ok(label && "truncate" in label._a && label._a.min_w === 0, "its label shortens with …");
+    assert.match(textOf(label), /Re-entering…/);
+    for (const id of ["ov-copy-tb-t2", "ov-full-tb-t2"]) assert.ok("flex_none" in byId(acts, id)._a, `${id} keeps its size`);
+    // Elsewhere (the Since you last looked rows) the button keeps its size, its label a plain string.
+    const plain = v.reenterButton("x", "t2", {}, false);
+    assert.ok("flex_none" in plain._a && !("flex_shrink" in plain._a));
+    assert.equal(plain.kids[0], "Re-entering…");
+  } finally { reenterRuns.clear(); }
+});
+
 test("Hand-off given: the Since you last looked card of a hand-off tab has Copy prompt too; others don't", async () => {
   atNoon();
   const { KEY_HIST } = await import("../mods/flockbook/history.js");
