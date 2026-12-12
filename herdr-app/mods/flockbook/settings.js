@@ -6,7 +6,7 @@
 // sections, then the choices; Enter or Space picks one. Also the update line, which the sidebar shows too.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { theme, props, closeOverlay, shared, notify } from "herdr";
+import { theme, props, closeOverlay, shared, notify, window } from "herdr";
 import { setting, setSetting, loadConfig, configBad, configPath, updateShown, dismissUpdate } from "./config.js";
 import { icon, settingsClosed } from "./state.js";
 import { usageLines, cooledAccounts, accountName, clockText, localOffset, autoPausedUntil, pauseAutoUntilTomorrow, resumeAuto } from "./ai.js";
@@ -130,6 +130,9 @@ export const SECTIONS = [
   { id: "updates", label: "Updates", icon: "refresh", parts: [["UPDATES", ["check_updates"]]] },
 ];
 
+// True on a Mac (or when the window cannot say, as before this check existed).
+const onMac = () => { try { const p = window()?.platform; return !p || p === "macos"; } catch { return true; } };
+
 const picks = (e) => e?.key === "enter" || e?.key === "space" || e?.key === " ";
 
 // "Flockbook X is out" with Copy (the one-line install) and Not now. Null when there is nothing to say.
@@ -251,6 +254,8 @@ export class SettingsView {
       .text_size(12.5).text_color(t.foreground)
       .child("config.json could not be read (it is not valid JSON), so the defaults apply. Fix the file or remove it to change these here."));
     for (const [h, keys] of sec.parts ?? []) {
+      // The notch lives only on a Mac: other machines (the Windows PC) never show its switches.
+      if (h === "NOTCH" && !onMac()) continue;
       body.child(heading(h));
       // Why the notch is off (notch.js): shown only while there is a reason.
       const problem = h === "NOTCH" ? shared(KEY_NOTCH_PROBLEM) : null;
