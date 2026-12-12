@@ -426,6 +426,20 @@ test("a release that comes out while the sidebar is open gets no dot when it is 
   assert.equal(byId(byId(new TopView(fakeCx()).render(fakeCx()), "sidebar"), "update-dot"), null);
 });
 
+// Catches: the notch switches showing on a machine with no notch (the Windows PC).
+test("Alerts hides the NOTCH part off a Mac", async () => {
+  await loadConfig();
+  const before = fake.window;
+  fake.window = { ...fake.window, platform: "windows" };
+  try {
+    const v = new SettingsView(fakeCx()); v.section = "alerts";
+    const pane = byId(v.render(fakeCx()), "settings-root");
+    const heads = nodes(pane).filter((n) => n.kids?.length === 1 && (n.kids[0] === "PINGS" || n.kids[0] === "NOTCH")).map((n) => n.kids[0]);
+    assert.deepEqual(heads, ["PINGS"]);
+    assert.equal(byId(pane, "set-notch_on"), null);
+  } finally { fake.window = before; }
+});
+
 // Catches: the notch switches missing from Alerts, or their words drifting from the agreed copy.
 test("Alerts shows a NOTCH part with four switches", async () => {
   await loadConfig();
