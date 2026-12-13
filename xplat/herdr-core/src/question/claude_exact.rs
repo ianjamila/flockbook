@@ -398,9 +398,9 @@ pub fn claude_review_exact(q: &QuestionRequest, answers: &[QuestionAnswer], scre
             }
         }
     }
-    if !line(&mut run, "Readytosubmityouranswers?") {
-        return false;
-    }
+    // Claude Code 2.1.332 draws no "Ready to submit your answers?" (owner 12-13): the line is taken when it is there
+    // and starts a line; the rows below are checked exactly either way.
+    let _ = line(&mut run, "Readytosubmityouranswers?");
     let mut marks = 0;
     let first = starts.contains(&run.pos);
     if run.take("❯") {
