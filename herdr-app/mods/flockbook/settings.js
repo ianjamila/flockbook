@@ -64,7 +64,7 @@ export const SETTINGS = [
     about: "A reply ending with “🔁 Extra review round needed #N: round K · … · repo …”, “🔀 Ready to merge #N — say \"merge\"” or 'reply \"go migration N\"' is listed under Needs you, with Extra round and Merge buttons, and a tab whose title shows 🔀 is checked on GitHub (gh) until its pull request is merged." },
   { key: "handoff_marks", title: "Hand-off marks", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "A finished tab whose last reply hands the work to a fresh session (“yes, clear”, a “re-entry prompt”, “safe to /clear”) gets 🤝 and goes under Done → Hand-off given." },
-  // Owner 12-13: hidden once Eaglewatch and claude-pipeline went public (their CI is free); kept to turn back on.
+  // Owner 12-13: hidden once the owner's repos went public (their CI is free); kept to turn back on.
   { key: "ci_spend", title: "CI spending", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "The side bar's “CI spending this month” card: GitHub's bill against its $300 and the Ubicloud estimate, from the Mac's 3-hourly check. Off: the card is hidden (the check keeps running, so it is current when turned back on)." },
   { key: "progress_bars", title: "Progress bars", choices: [["on", "On", "on"], ["off", "Off", "off"]],

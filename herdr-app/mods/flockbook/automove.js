@@ -71,7 +71,7 @@ export function titleProject(title, list = projects()) {
 export const titleWords = (p, title) => (p?.title ? (p.title.exec(title ?? "")?.[0] ?? "").trim() : "");
 // Owner 12-13 (Codex suggestion): the project whose GitHub repo the session's commands name (`gh … -R owner/name`,
 // `--repo`), from scores[REPO + name]. At least MIN_HITS lines and RATIO times every other project's — measured on
-// 11 live sessions: claude-pipeline ones 5–16 lines and 0 for eaglewatch-app; Eaglewatch ones 0 for claude-pipeline.
+// 11 live sessions: one project's sessions 5–16 lines on its own repo and 0 on the other; the other's 0 on the first.
 export const REPO = "repo:";
 export function repoProject(scores, list = projects()) {
   const ranked = list.filter((p) => p.repo).map((p) => ({ p, n: scores?.[REPO + p.name] ?? 0 })).sort((a, b) => b.n - a.n);
@@ -217,7 +217,7 @@ export function suggestion(s, topic, here, entry, list, projs = projects()) {
   const saysTitle = (x) => (titleWords(x, topic) ? `its title says “${titleWords(x, topic)}”` : "its title names it");
   if (!p && !inProject) { p = titleProject(topic, projs); why = p ? saysTitle(p) : null; }
   // Owner 12-13: in a project workspace a title naming exactly one OTHER project suggests it too, when the log points
-  // nowhere else (claude-pipeline sessions run from the Eaglewatch folder, so their logs always say "here"); failing
+  // nowhere else (one project's sessions may run from another project's folder, so their logs always say "here"); failing
   // that, its gh commands aimed at exactly one other project's repo (repoProject).
   const isHere = (x) => x.name.toLowerCase() === here.name.toLowerCase();
   if (inProject && (!p || isHere(p))) {

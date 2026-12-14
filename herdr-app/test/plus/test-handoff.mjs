@@ -48,6 +48,13 @@ eq("#36: a collapsed read line", handoffGiven(`❯ go on\n\n⏺ Read 2 files, re
 eq("#36: a hand-off followed by a Stop hook's ⎿ note still counts", handoffGiven(`❯ go on\n\n⏺ Done. yes, clear.\n  ${fp}\n  ⎿  Stop hook feedback: ok\n\n${box()}`), true);
 eq("#36: a re-entry prompt in a tool call's own line is not a hand-off", handoffGiven(`❯ go on\n\n⏺ Write(~/claude-notes/handoffs/x.md)\n  ⎿  Wrote 40 lines: Full prompt: ~/claude-notes/handoffs/x.md\n\n⏺ Saved.\n\n${box()}`), false);
 
+// Owner 12-13: a reply that asks with a click (re-entry prompts above it) goes on in the SAME turn once the owner
+// answers; only what Claude said after the last "⏺ Answered Claude's questions" counts, so a merge wait after the
+// click is not "hand-off given".
+const HO = "  Re-entry prompt:\n\n  \`\`\`\n  Continue the work.\n  Full prompt: ~/claude-notes/handoffs/t.md\n  \`\`\`";
+eq("hand-off, then a click answer, then a merge wait: not given", handoffGiven(`❯ go\n\n⏺ Done.\n\n${HO}\n\n⏺ Answered Claude's questions:\n  ⎿  · Merge #12? → Yes\n\n⏺ Merging #12; waiting on the merge queue.\n\n${box()}`), false);
+eq("click answer, then the hand-off: given", handoffGiven(`❯ go\n\n⏺ Answered Claude's questions:\n  ⎿  · Merge #12? → Yes\n\n⏺ Merged.\n\n${HO}\n\n${box()}`), true);
+
 // The Overview sub-group: state.js overlays with a stubbed handoffOf.
 const st = fs.readFileSync(MOD + "state.js", "utf8");
 eq("state imports handoffOf", /import \{[^}]*\bhandoffOf\b[^}]*\} from "\.\/asks\.js"/.test(st), true);

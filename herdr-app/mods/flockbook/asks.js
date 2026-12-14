@@ -12,7 +12,7 @@
 // GitHub says (gh pr view, at most every 2 minutes per tab, only while a 🔀 without a hand-off shows).
 import { hc, shared, setShared, exec, panes, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
-import { agents, snapShared } from "./parked.js";
+import { agents, snapShared, awayOf } from "./parked.js";
 import { setting } from "./config.js";
 import { progressStep, keepAddresses } from "./progress.js";
 import * as sidecar from "./sidecar.js";
@@ -379,6 +379,8 @@ export function backgroundWork(screen) {
   const foot = lines.slice(end + 1);
   let shells = 0, agents = 0;
   for (const l of foot) {
+    // Newer Claude Code says "· 2 background tasks ·" for its background commands (#34, owner 12-07: a tab waiting
+    // on its review round's command read "Finished"); running agents are not in that count (their ◯ rows are).
     const m = /(?:^|·)\s*(\d{1,3})\s+(?:(?:background\s+)?shells?|background\s+tasks?)\b/.exec(l);
     if (m) shells = Math.max(shells, Number(m[1]));
     if (/^\s*[○◯]\s+\S+\s{2,}\S/.test(l)) agents++;
@@ -603,7 +605,9 @@ export function nowWait(address) {
   // is code work as often as a merge watch; an ended turn's reply reads it (endedWait, above).
   return MERGE_NOW.test(t) ? "merge" : CI_WAIT.test(t) ? "ci" : REVIEW_WAIT.test(t) ? "review" : null;
 }
-export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? null : null);
+// A tab on another machine this computer has no Now line for: the one that machine's Flockbook wrote (#11), unless
+// About lines are off here (ai.js aboutTick then stops reading them).
+export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? (setting("about_line") === "off" ? null : awayOf(address)?.now) ?? null : null);
 
 // The PR a tab's 🔀 is about, and what GitHub said of it: { pr, repo, state? } or null.
 export const prOf = (address) => (address ? shared(KEY_PRS)?.[address] ?? null : null);

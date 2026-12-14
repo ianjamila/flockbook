@@ -61,7 +61,8 @@ eq("gh count: an hour with none", asks.ghCounts(), { now: 0, last: 0 });
   eq("overview: strip, then pause banners, then auto-pause line", /\.children\(this\.sinceStrip\(t\)\)\s*\.children\(this\.pauseBanners\(t\)\)\s*\.children\(this\.autoPauseLine\(t\)\)/.test(ov), true);
   eq("overview: Copy copies copyText(v) of the shown view", /write_to_clipboard\(copyText\(v\)\)/.test(ov), true);
   eq("needs: waiting age on the row", /waitingFor\(a\.address\)/.test(nd), true);
-  eq("settings: pause row in OVERVIEW", /\["OVERVIEW", \["about_line", "about_pause", "about_cap", "accounts_info"\]\]/.test(se), true);
+  // Owner 12-13 regroup: the About lines (with the pause row) moved to Tabs → ABOUT LINES; accounts to System.
+  eq("settings: pause row in ABOUT LINES", /\["ABOUT LINES", \["about_line", "about_pause", "about_cap"\]\]/.test(se), true);
   eq("settings: usage + GitHub line", /usageLines\(\)/.test(se) && /GitHub checks/.test(se), true);
   eq("top: history timer", /every\(HISTORY_TICK_MS, \(\) => historyTick\(\)\)/.test(tp), true);
 }
