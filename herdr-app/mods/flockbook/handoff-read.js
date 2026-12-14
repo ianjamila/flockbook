@@ -6,7 +6,8 @@ import { emptyFeed, applyFeed } from "./feedstate.js";
 import { replyHandoff } from "./blocks.js";
 import { readFullPrompt } from "./where.js";
 
-// { prompt, file, seen, at, problem }: prompt null when the newest reply gives none; file null when it names no
+// { prompt, file, done, seen, at, problem }: done = the reply's "What was done" lines (blocks.js whatWasDone) or null;
+// prompt null when the newest reply gives none; file null when it names no
 // ~/claude-notes/handoffs/… file; seen { agent, path }: the agent and log the chat read (as chat.js builds the composer's
 // `seen`; Clear & re-enter sends only when the log is still that one); problem: why the chat could not be read (prompt
 // and file null then, seen empty). at: the time (ms) of the chat's newest assistant reply, from the feed's row time (the
@@ -20,7 +21,7 @@ export async function readHandoff(address) {
     const h = replyHandoff(f.rows);
     const last = [...f.rows].reverse().find((r) => r.k === "assistant");
     const at = Number.isFinite(last?.ts) ? Math.round(last.ts) : null;
-    return { prompt: h?.prompt ?? null, file: h?.file ?? null, seen: { agent: f.agent ?? null, path: f.path ?? null }, at, problem: null };
+    return { prompt: h?.prompt ?? null, file: h?.file ?? null, done: h?.done ?? null, seen: { agent: f.agent ?? null, path: f.path ?? null }, at, problem: null };
   } catch (e) {
     return { prompt: null, file: null, seen: { agent: null, path: null }, at: null, problem: String(e?.message ?? e) };
   }

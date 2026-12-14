@@ -18,13 +18,13 @@
 //   apart from the last try (triedAt / error), so a failed refresh never makes an old line look new.
 // - "Rewrite About line" (hover link, tab menu) → KEY_REDO → done by the same one-copy tick, never alongside it.
 // - Tabs idle or done for IDLE_MS are left alone once they have a line.
-import { exec, hc, home, appHome, terminals, shared, setShared, readTextFile } from "herdr";
+import { exec, hc, home, appHome, terminals, shared, setShared } from "herdr";
 import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
-import { agents, spaces, snapShared, awayOf, KEY_AWAY } from "./parked.js";
+import { agents, spaces, snapShared } from "./parked.js";
 import { setting } from "./config.js";
 import { sessionTopic, setNameReader } from "./state.js";
 import { accountOf, accountName, claudeRun, loginCommand } from "./accounts.js";
-import { claudeMachine, localWindows, machineOf, terminalOf, machineHome, connected, NEEDS_MACHINE } from "./where.js";
+import { claudeMachine, localWindows, machineOf, NEEDS_MACHINE } from "./where.js";
 export { accountOf, accountName };
 
 const FLAGS = ["-p", "--model", "haiku", "--setting-sources", "local", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence"];
@@ -400,15 +400,7 @@ export async function screenOf(address, lines) {
   try { const r = await hc(["read", address, "--lines", String(lines)]); return r.code === 0 ? r.stdout : null; } catch { return null; }
 }
 
-// A tab on another machine with no About line of this computer's own: the one that machine's Flockbook wrote (#11),
-// unless About lines are off here (the tick then stops reading them, so they would go stale).
-export function aboutEntry(address) {
-  if (!address) return null;
-  const own = snapShared(KEY_ABOUT)?.[address] ?? null;
-  if (own?.text) return own;
-  const away = setting("about_line") === "off" ? null : awayOf(address)?.about;
-  return away?.text ? away : own;
-}
+export const aboutEntry = (address) => (address ? snapShared(KEY_ABOUT)?.[address] ?? null : null);
 export const aboutOf = (address) => aboutEntry(address)?.text ?? null;
 export const aboutMore = (address) => aboutEntry(address)?.more ?? null;
 // The tab name state.js agentName shows (owner 12-04, item 8): the AI name written for the current title; none with
@@ -441,69 +433,6 @@ export function aboutSupported(address) {
 }
 const UNSUPPORTED = "Rewrite works only for tabs running on this computer (not helper agents or tabs on other machines).";
 const putEntry = (address, entry) => setShared(KEY_ABOUT, { ...(shared(KEY_ABOUT) ?? {}), [address]: entry });
-
-// <away-pure>
-// #11 (owner 11-29: the PC's Overview had no ⓘ for a tab running on the Mac): a tab on another machine gets the About
-// and Now lines the Flockbook THERE wrote for it, read from that machine's shared state, never a second model call
-// from here. Herdr keeps a Mac's or Linux box's shared state in this file under its home.
-export const awayFile = (homeDir) => `${homeDir}/.config/herdr-app/shared.json`;
-const str = (x) => (typeof x === "string" && x ? x : null);
-const strs = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === "string") : []);
-// The lines in `text` (that machine's shared state) for `addresses` on `machine` ("mac/t9f" is "t9f" there):
-// { [address]: { about, now, machine } }, the shown fields only; an address with neither is left out. null: unreadable.
-export function pickAway(machine, text, addresses) {
-  let d;
-  try { d = JSON.parse(text); } catch { return null; }
-  if (!d || typeof d !== "object") return null;
-  const abouts = d[KEY_ABOUT] ?? {}, nows = d["flockbook.now"] ?? {}, out = {};
-  for (const addr of addresses) {
-    const t = terminalOf(addr), e = abouts[t], n = nows[t];
-    const about = str(e?.text) ? { text: e.text, more: str(e.more), name: str(e.name), wroteAt: Number(e.wroteAt) || null, wroteTitle: str(e.wroteTitle),
-      title: str(e.title), account: str(e.account), from: machine } : null;
-    const now = str(n?.now) ? { now: n.now, steps: strs(n.steps), helpers: strs(n.helpers) } : null;
-    if (about || now) out[addr] = { about, now, machine };
-  }
-  return out;
-}
-// </away-pure>
-
-// A machine whose file is missing or unreadable (no Flockbook there, e.g. a WSL box; a cut-off read): not asked again
-// for AWAY_MISS_MS. A read that fails (it threw or took over AWAY_READ_MS) is tried next tick. A machine's last lines
-// stay through failed reads (no flicker) for AWAY_KEEP_MS after its last good read, then leave.
-const AWAY_MISS_MS = 10 * 60_000;
-const AWAY_READ_MS = 15_000;
-const AWAY_KEEP_MS = 30 * 60_000;
-const awayMiss = new Map(), awayGood = new Map();
-const TIMED_OUT = Symbol("timed out");
-const within = (p, ms) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(() => r(TIMED_OUT), ms); })]).finally(() => clearTimeout(t)); };
-// Reads the lines for the live tabs on other machines (one file read per connected machine) into KEY_AWAY; tabs gone
-// from `live` leave. `mine`: the tick still holds its lock (checked before each read and before the write). Tabs
-// onThisComputer (the PC's WSL tabs) are left out: no Flockbook runs in that WSL box to have written lines.
-async function awayTick(live, mine, now = Date.now()) {
-  const byMachine = new Map();
-  for (const addr of live) {
-    const m = machineOf(addr);
-    if (!m || onThisComputer(addr) || !connected(m)) continue;
-    if (!byMachine.has(m)) byMachine.set(m, []);
-    byMachine.get(m).push(addr);
-  }
-  const old = shared(KEY_AWAY) ?? {}, next = {};
-  for (const [m, list] of byMachine) {
-    let got = null;
-    if (mine() && !(now - (awayMiss.get(m) ?? -Infinity) < AWAY_MISS_MS)) {
-      const h = await machineHome(m);
-      let text;
-      if (h) { try { text = await within(readTextFile(awayFile(h), { on: m }), AWAY_READ_MS); } catch { text = undefined; } }
-      if (text === TIMED_OUT) text = undefined;
-      got = typeof text === "string" && text ? pickAway(m, text, list) : null;
-      if (got) { awayMiss.delete(m); awayGood.set(m, now); } else if (text !== undefined) awayMiss.set(m, now);
-    }
-    if (!awayGood.has(m)) awayGood.set(m, now);   // after a reload: the clock starts now
-    const keep = !got && now - awayGood.get(m) < AWAY_KEEP_MS;
-    for (const addr of list) { const e = got ? got[addr] : keep ? old[addr] : null; if (e) next[addr] = e; }
-  }
-  if (mine() && JSON.stringify(next) !== JSON.stringify(old)) setShared(KEY_AWAY, next);
-}
 
 // How long the tab has sat idle or done (0 while working or waiting, or when unknown).
 function idleFor(a, now) {
@@ -602,7 +531,5 @@ export async function aboutTick({ soon = false } = {}) {
       const s = await screenOf(a.address, 40);
       if (s) sendAccount(a.address, s);
     }
-    // Tabs on other machines: the lines their own Flockbook wrote (#11; a file read each, no model call).
-    if (mine()) await awayTick(live, mine);
   } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
 }

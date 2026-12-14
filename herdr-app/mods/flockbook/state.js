@@ -219,8 +219,11 @@ export function setNameReader(fn) { nameReader = fn; }
 const programName = (a) => a.program?.name ?? a.app ?? "Agent";
 // s41: Herdr's + menu names a new tab after the entry picked: the program ("Claude Code") or a launcher of it in
 // programs.json ("Claude Code (Work)", one per account). Either way nobody named it.
+// 12-13: "tab 2", "tab 14" … too — a placeholder that got saved as a real name, which resume then re-applied on
+// every restart, so 12 tabs showed "tab N" instead of their session's title.
 const launchNamed = (name, a) => {
   const p = programName(a);
+  if (/^tab \d+$/i.test(String(name ?? "").trim())) return true;
   return name === p || (String(name ?? "").startsWith(`${p} `) && /^\([^()]+\)$/.test(name.slice(p.length + 1)));
 };
 

@@ -12,7 +12,7 @@
 // GitHub says (gh pr view, at most every 2 minutes per tab, only while a 🔀 without a hand-off shows).
 import { hc, shared, setShared, exec, panes, home, appHome, readTextFile, writeTextFile } from "herdr";
 import { quietGet, quietSet } from "./quiet.js";   // locks and last-ran times: no redraw (owner 12-04 lag)
-import { agents, snapShared, awayOf } from "./parked.js";
+import { agents, snapShared } from "./parked.js";
 import { setting } from "./config.js";
 import { progressStep, keepAddresses } from "./progress.js";
 import * as sidecar from "./sidecar.js";
@@ -39,7 +39,10 @@ const ANY_REPLY = /\b(?:reply|type|say)\s+(?:with\s+)?anything\b/i;
 const WORTH = /^\s*(?:⏺\s*)?(?:\*\*)?(?:also\s+)?worth\s+considering\b/i;
 const SAY = /\b(?:say|reply|type|answer)\s*(?:with\s+)?:?\s*(?:"([^"\n]{1,60})"|“([^”\n]{1,60})”|'([^'\n]{1,60})'|`([^`\n]{1,60})`)/gi;
 // Just before a SAY match: "you'll", "you will", "you'd", "you would" — the reply tells a later step, it asks nothing now.
-const LATER = /\byou(?:['’]ll|['’]d|\s+will|\s+would)\s+$/i;
+// Owner 12-13 ("why is this in Needs you if it doesn't need me?"): also "you'll need to type …" and "I'll ask you to
+// say "merge" when it's ready" / "we will then ask you to reply …" / "I'm going to ask you to …": a step announced for
+// later while a background build still runs, not an ask now. "Say "merge" when you're ready" still asks.
+const LATER = /(?:\byou(?:['’]ll|['’]d|\s+will|\s+would)(?:\s+(?:then|later|just))?(?:\s+(?:need|want|have|get|be\s+asked)\s+to)?|\b(?:I|we)(?:['’]ll|['’]d|\s+will|\s+would|\s+am\s+going\s+to|['’]m\s+going\s+to|\s+are\s+going\s+to|['’]re\s+going\s+to)(?:\s+(?:then|later|also|just))?\s+(?:ask|need|want|get|have)\s+you\s+to|\bthen\s+(?:I|we)(?:['’]ll|\s+will)\s+ask\s+you\s+to)\s+$/i;
 // "filed as issue #2695: should …", "Filed idea #12: could …": the words after the colon are that issue's title.
 const FILED_TITLE = /\b(?:filed|issue|idea|follow-?up)\b[^.!?]*#\d+\s*:/i;
 // A merge that happened: "#1821 is merged", "#1821 was merged", "merged #1821", "#1821 merged".
@@ -143,6 +146,11 @@ export function handoffGiven(screen) {
   // files (ctrl+o …) and its ⎿ lines, up to the next line at column 0) may show a hand-off file read: a session that
   // only RECEIVED a re-entry prompt read "hand-off given" and so "Finished" while its own wait still ran.
   if (from > 0) while (from < top && !/^\S/.test(lines[from])) from++;
+  // Owner 12-13: a reply that asks with a click (AskUserQuestion: "Ready to merge … say merge", with the re-entry
+  // prompts above it) goes on in the SAME turn once the owner answers ("⏺ Answered Claude's questions:"), e.g. into a
+  // merge-queue wait. Only what Claude said after the last answer counts, so a hand-off given before the click no
+  // longer reads as "Finished · hand-off given" while the merge still runs.
+  for (let i = top - 1; i >= from; i--) if (/^⏺ (?:User )?answered Claude's questions/i.test(lines[i])) { from = i; break; }
   const said = [];
   let skip = false;
   for (const l of lines.slice(from, top)) {
@@ -371,8 +379,6 @@ export function backgroundWork(screen) {
   const foot = lines.slice(end + 1);
   let shells = 0, agents = 0;
   for (const l of foot) {
-    // Newer Claude Code says "· 2 background tasks ·" for its background commands (#34, owner 12-07: a tab waiting
-    // on its review round's command read "Finished"); running agents are not in that count (their ◯ rows are).
     const m = /(?:^|·)\s*(\d{1,3})\s+(?:(?:background\s+)?shells?|background\s+tasks?)\b/.exec(l);
     if (m) shells = Math.max(shells, Number(m[1]));
     if (/^\s*[○◯]\s+\S+\s{2,}\S/.test(l)) agents++;
@@ -597,9 +603,7 @@ export function nowWait(address) {
   // is code work as often as a merge watch; an ended turn's reply reads it (endedWait, above).
   return MERGE_NOW.test(t) ? "merge" : CI_WAIT.test(t) ? "ci" : REVIEW_WAIT.test(t) ? "review" : null;
 }
-// A tab on another machine this computer has no Now line for: the one that machine's Flockbook wrote (#11), unless
-// About lines are off here (ai.js aboutTick then stops reading them).
-export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? (setting("about_line") === "off" ? null : awayOf(address)?.now) ?? null : null);
+export const nowOf = (address) => (address ? snapShared(KEY_NOW)?.[address] ?? null : null);
 
 // The PR a tab's 🔀 is about, and what GitHub said of it: { pr, repo, state? } or null.
 export const prOf = (address) => (address ? shared(KEY_PRS)?.[address] ?? null : null);

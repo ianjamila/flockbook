@@ -14,7 +14,7 @@ import { askOf, nowOf, handoffOf } from "./asks.js";
 import { readHandoff, readFull } from "./handoff-read.js";
 import { aboutOf, aboutMore, cooledAccounts, agentsOn, pauseWords, accountName, clockText, localOffset, autoPausedUntil, resumeAuto } from "./ai.js";
 import { sinceView, copyText, markSeen } from "./history.js";
-import { offer, resumeOne, resumeAll, dismissOffer, opening } from "./resume.js";
+import { offer, resumeOne, resumeAll, dismissOffer, opening, savedName } from "./resume.js";
 import { statusMark, startTop, overBar, barOver, barRoom, noteScreenHeight } from "./top.js";
 
 export const KEY_GROUP = "flockbook.overview.group";   // "status" | "space"
@@ -463,7 +463,7 @@ export class OverviewView {
         .child(link("ov-resume-dismiss", "Dismiss", () => dismissOffer())))
       .children(o.tabs.map((x) => h_flex().id(`ov-resume-${x.sid}`).gap(10).items_center().pl(25)
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground)
-          .child(`${x.name || x.title || "Untitled session"} · ${x.spaceName ?? "?"} · ${where(x.cwd)} · ${accountName(x.account)}`))
+          .child(`${savedName(x) || x.title || "Untitled session"} · ${x.spaceName ?? "?"} · ${where(x.cwd)} · ${accountName(x.account)}`))
         .when(n > 1, (el) => el.child(opening(x, now) ? busy(`ov-resume-one-${x.sid}`) : link(`ov-resume-one-${x.sid}`, "Resume", () => resumeOne(x.sid))))))];
   }
 

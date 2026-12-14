@@ -32,7 +32,7 @@ export function projectList(v, homeOf) {
   return v.map((p) => {
     const machine = p.machine ?? null, h = typeof homeOf === "function" ? homeOf(machine) : homeOf;
     const f = String(p.folder), folder = /^~(\/|$)/.test(f) && !h ? null : expandHome(f, h).replace(/\/+$/, "");
-    return { name: p.workspace, folder, title: p.title ? new RegExp(p.title, "i") : null, suggestOnly: p.suggest_only === true, machine };
+    return { name: p.workspace, folder, title: p.title ? new RegExp(p.title, "i") : null, repo: p.repo ?? null, suggestOnly: p.suggest_only === true, machine };
   });
 }
 // The projects of one machine (null: this computer).
@@ -66,6 +66,18 @@ export const projectSpace = (p, list = spaces()) => list.find((s) => (s.machine 
 export function titleProject(title, list = projects()) {
   const hits = list.filter((p) => p.title?.test(title ?? ""));
   return hits.length === 1 ? hits[0] : null;
+}
+// Owner 12-13: the words of the title that matched, for the suggestion's "why" ("its title says “Claude-pipeline”").
+export const titleWords = (p, title) => (p?.title ? (p.title.exec(title ?? "")?.[0] ?? "").trim() : "");
+// Owner 12-13 (Codex suggestion): the project whose GitHub repo the session's commands name (`gh … -R owner/name`,
+// `--repo`), from scores[REPO + name]. At least MIN_HITS lines and RATIO times every other project's — measured on
+// 11 live sessions: claude-pipeline ones 5–16 lines and 0 for eaglewatch-app; Eaglewatch ones 0 for claude-pipeline.
+export const REPO = "repo:";
+export function repoProject(scores, list = projects()) {
+  const ranked = list.filter((p) => p.repo).map((p) => ({ p, n: scores?.[REPO + p.name] ?? 0 })).sort((a, b) => b.n - a.n);
+  const [best, ...rest] = ranked;
+  if (!best || best.n < MIN_HITS) return null;
+  return rest.every((x) => x.n * RATIO <= best.n) ? best.p : null;
 }
 // The project the log scores point to, else null. `scores`: { name: lines, [ALL]: lines with any folder }.
 // The project's folder must hold most of the log's folder lines: work mostly elsewhere ("~", notes) stays put.
@@ -115,6 +127,8 @@ async function scores(address, projs = projectsOn(projects(), machineOf(address)
   const out = {};
   for (const p of projs) out[p.name] = p.folder ? await count(`"(cwd|file_path)":"${escapeRe(p.folder)}(/|")`) : 0;
   out[ALL] = await count(`"(cwd|file_path)":"/`);
+  // gh commands aimed at a project's repo (repoProject): a different key, so logProject's folder counts are unchanged.
+  for (const p of projs) if (p.repo) out[REPO + p.name] = await count(`(-R|--repo)[ =]+${escapeRe(p.repo)}([^A-Za-z0-9_./-]|$)`);
   return out;
 }
 
@@ -200,7 +214,17 @@ export function suggestion(s, topic, here, entry, list, projs = projects()) {
   projs = projs.filter((p) => (p.machine ?? null) === (here.machine ?? null));
   const inProject = projs.some((p) => p.name.toLowerCase() === here.name.toLowerCase());
   let p = s ? logProject(s, projs) : null, why = p ? `its work is in the ${p.name} folder` : null;
-  if (!p && !inProject) { p = titleProject(topic, projs); why = p ? "its title names it" : null; }
+  const saysTitle = (x) => (titleWords(x, topic) ? `its title says “${titleWords(x, topic)}”` : "its title names it");
+  if (!p && !inProject) { p = titleProject(topic, projs); why = p ? saysTitle(p) : null; }
+  // Owner 12-13: in a project workspace a title naming exactly one OTHER project suggests it too, when the log points
+  // nowhere else (claude-pipeline sessions run from the Eaglewatch folder, so their logs always say "here"); failing
+  // that, its gh commands aimed at exactly one other project's repo (repoProject).
+  const isHere = (x) => x.name.toLowerCase() === here.name.toLowerCase();
+  if (inProject && (!p || isHere(p))) {
+    const tp = titleProject(topic, projs), rp = s ? repoProject(s, projs) : null;
+    if (tp && !isHere(tp)) { p = tp; why = saysTitle(tp); }
+    else if (rp && !isHere(rp)) { p = rp; why = `its GitHub commands work on ${rp.repo}`; }
+  }
   const target = p ? projectSpace(p, list) : null;
   if (!target || target.id === here.id || (entry?.noSuggest ?? []).includes(target.name)) return null;
   return { space: target.id, name: target.name, why };

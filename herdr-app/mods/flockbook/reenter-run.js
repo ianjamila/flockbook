@@ -77,14 +77,17 @@ export function runPrompt(address) {
 
 // The click's synchronous part: a run already on in this tab → nothing; else the prompt and log the screen shows (`read`,
 // else the run's own) are taken, and the tab's run and its lock (which holds the chat's Send) are set before any await.
-export function begin(address, read) {
+// `extra` (owner 12-14, "Clear & re-enter + do all optional"): a line typed after the prompt; the prompt itself is still
+// what the reply is checked against.
+export const ALL_OPTIONAL = "Also do all the optional items above.";
+export function begin(address, read, extra = null) {
   if (isRunning(address)) return null;
   const r = read ?? runPrompt(address);
   if (!r?.prompt || !r.seen?.path) return null;
   const id = ++runs;
-  const shown = { prompt: r.prompt, path: r.seen.path };
+  const shown = { prompt: r.prompt, path: r.seen.path, text: extra ? `${r.prompt}\n${extra}` : r.prompt };
   // `file`: the full-prompt file that prompt names, for Copy full once the tab shows its new conversation (#5).
-  reenterRuns.set(address, { id, state: "running", prompt: shown.prompt, file: r.file ?? null, seen: r.seen, at: Date.now() });
+  reenterRuns.set(address, { id, state: "running", prompt: shown.prompt, text: shown.text, extra: extra ?? null, file: r.file ?? null, seen: r.seen, at: Date.now() });
   reentering.add(address);
   return { id, shown, seen: r.seen };
 }
@@ -134,12 +137,12 @@ export async function reenter(cx, address, started, clip, o) {
       return;
     }
     let answer;
-    try { answer = await o.reenterer(address, shown.prompt, seen); } catch { answer = null; }
+    try { answer = await o.reenterer(address, shown.text ?? shown.prompt, seen); } catch { answer = null; }
     const a = readAnswer(answer);
     let text = a.lead, copyFailed = false;
     if (a.tail) {
       // A key may have gone: the prompt goes on the clipboard whatever else happens (the owner pastes it).
-      try { clip.write_to_clipboard(shown.prompt); text = joinNote(a.lead, a.tail, a.result); }
+      try { clip.write_to_clipboard(shown.text ?? shown.prompt); text = joinNote(a.lead, a.tail, a.result); }
       catch { copyFailed = true; text = failNote(a.lead); }
     }
     const line = (answer?.lines ?? []).find((l) => l?.type === "done") ?? answer?.error ?? null;
