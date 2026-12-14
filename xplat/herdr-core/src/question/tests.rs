@@ -1038,6 +1038,13 @@ fn claude_hook_exact() {
     assert!(!claude_review_exact(&two, &answers, &review_screen.replace("  2. Cancel", "❯ 2. Cancel")), "hookB review: two marks -> no match");
     assert!(!claude_review_exact(&two, &answers, &review_screen.replace("1. Submit answers", "1. Cancel")), "hookB review: rows swapped -> no match");
     assert!(!shows_review(&two, &review_screen, None), "hookB review: a hooked request without the answers never matches");
+    // Claude Code 2.1.332 (owner 12-13: a #99/#101 merge pick from the side bar stopped on this screen) draws the
+    // review without "Ready to submit your answers?": the rows follow the last answer directly.
+    let review_332 = review_screen.replace("Ready to submit your answers?\n\n", "");
+    assert!(!review_332.contains("Ready to submit"), "test setup: the 2.1.332 layout has no Ready line");
+    assert!(claude_review_exact(&two, &answers, &review_332), "hookB review: the 2.1.332 review (no Ready line) of the hub's answers");
+    assert!(!claude_review_exact(&two, &[ans(&[0]), answers[1].clone()], &review_332), "hookB review 2.1.332: other answers -> no match");
+    assert!(!claude_review_exact(&two, &answers, &review_332.replace("  2. Cancel", "❯ 2. Cancel")), "hookB review 2.1.332: two marks -> no match");
 }
 
 /// checksClaudeHook: answering end to end against the live layout.

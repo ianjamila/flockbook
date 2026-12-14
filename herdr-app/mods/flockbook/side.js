@@ -97,7 +97,7 @@ export class SideView {
       .when(Boolean(extra), (el) => el.child(extra));
 
     const awake = awakeBlock(t);
-    const spend = spendBlock(t);
+    const spend = setting("ci_spend") === "off" ? null : spendBlock(t);   // Flockbook settings → System → Side bar
     const update = updateLine(t, this);
     // Drawn in the open sidebar (docked or floating): seen, so the top bar's dot goes (once per version).
     if (update && (this.floating || sidebarShown())) updateSeen();

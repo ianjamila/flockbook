@@ -221,3 +221,28 @@ test("replyHandoff: the newest reply's prompt and the file it (or its reply) nam
   assert.equal(replyHandoff([r("u", "user", "go"), r("a", "assistant", "No prompt; ~/claude-notes/handoffs/v.md exists.")]), null, "no prompt, no hand-off");
   assert.deepEqual(replyHandoff([r("u", "user", "go"), r("a", "assistant", short), r("f", "footer", "1"), r("u2", "user", "x")], 2).file, "~/claude-notes/handoffs/w.md", "an explicit end");
 });
+
+// Owner 12-13 (#88 and #97 tabs read "hand-off given" but the Finished screen said "No re-entry prompt"): CLAUDE.md
+// gives each prompt in its own UNLABELLED fence, the short one naming "Full prompt: …/handoffs/<topic>.md".
+test("replyHandoff: an unlabelled fence with a Full prompt line is the prompt; the last such block wins", async () => {
+  const { replyHandoff } = await import("../mods/flockbook/blocks.js");
+  const long = "Objective: finish the thing.\nState: draft.\nFull prompt: ~/claude-notes/handoffs/topic.md";
+  const short = "Finish the thing.\nFull prompt: ~/claude-notes/handoffs/topic.md\nSTART HERE: run the tests";
+  const text = `Done.\n\n\`\`\`\n${long}\n\`\`\`\n\n\`\`\`\n${short}\n\`\`\``;
+  const h = replyHandoff([{ id: "u", k: "user", text: "go" }, { id: "a", k: "assistant", text }]);
+  assert.equal(h?.prompt, short);
+  assert.equal(h.file, "~/claude-notes/handoffs/topic.md");
+  const code = "Here is the code:\n\n```\nconst handoffs = '/handoffs/';\n```";
+  assert.equal(replyHandoff([{ id: "u", k: "user", text: "go" }, { id: "a", k: "assistant", text: code }]), null, "a plain code block is no prompt");
+});
+
+// Owner 12-14 (Finished screen "What was done" box): the bullets under the task-end block's first item.
+test("whatWasDone: the bullets under the label, in each label shape; stops at the next item; null when absent", async () => {
+  const { whatWasDone, replyHandoff } = await import("../mods/flockbook/blocks.js");
+  assert.equal(whatWasDone("**What was done**\n- Fixed the list.\n- Added a button.\n\n**Next step** — merge."), "- Fixed the list.\n- Added a button.");
+  assert.equal(whatWasDone("## What was done\n\n- One thing.\n\nSome closing words."), "- One thing.");
+  assert.equal(whatWasDone("1. **What was done**\n   - One.\n   - Two.\n2. **Next step** — merge."), "- One.\n- Two.");
+  assert.equal(whatWasDone("Nothing like that here.\n- a bullet"), null);
+  const text = "**What was done**\n- Ported the edits.\n\n```\nGo on.\nFull prompt: ~/claude-notes/handoffs/t.md\n```";
+  assert.equal(replyHandoff([{ id: "u", k: "user", text: "go" }, { id: "a", k: "assistant", text }])?.done, "- Ported the edits.");
+});

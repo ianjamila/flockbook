@@ -186,4 +186,9 @@ const WC = `  Done.\n\n  Also worth considering\n  - Dark mode: want it next?\n\
 eq("worth on: suggestion list asks nothing", pendingAsk(WC, { pipeline: true, worth: true }), null);
 eq("worth off: the list's question is an ask", pendingAsk(WC, { pipeline: true, worth: false })?.kind, "question");
 eq("defaults: both on", pendingAsk(`${ROUND}\n\n${box()}`, {}), { kind: "round", pr: 1803, round: 6 });
+// Owner 12-13: a step announced for later while a build still runs asks nothing now.
+for (const t of [`I'll ask you to say "merge" when it's ready.`, `We will then ask you to reply "go".`, `You'll need to type "merge" once CI is green.`, `I'm going to ask you to say "ok" after the run.`])
+  eq(`later: ${t}`, pendingAsk(`  The build runs in the background.\n\n  ${t}\n\n${box()}`), null);
+eq("say \"merge\" when you're ready still asks", pendingAsk(`  Say "merge" when you're ready.\n\n${box()}`)?.words, ["merge"]);
+
 process.exit(bad ? 1 : 0);

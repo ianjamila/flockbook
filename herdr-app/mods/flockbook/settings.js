@@ -64,6 +64,9 @@ export const SETTINGS = [
     about: "A reply ending with “🔁 Extra review round needed #N: round K · … · repo …”, “🔀 Ready to merge #N — say \"merge\"” or 'reply \"go migration N\"' is listed under Needs you, with Extra round and Merge buttons, and a tab whose title shows 🔀 is checked on GitHub (gh) until its pull request is merged." },
   { key: "handoff_marks", title: "Hand-off marks", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "A finished tab whose last reply hands the work to a fresh session (“yes, clear”, a “re-entry prompt”, “safe to /clear”) gets 🤝 and goes under Done → Hand-off given." },
+  // Owner 12-13: hidden once the owner's repos went public (their CI is free); kept to turn back on.
+  { key: "ci_spend", title: "CI spending", choices: [["on", "On", "on"], ["off", "Off", "off"]],
+    about: "The side bar's “CI spending this month” card: GitHub's bill against its $300 and the Ubicloud estimate, from the Mac's 3-hourly check. Off: the card is hidden (the check keeps running, so it is current when turned back on)." },
   { key: "progress_bars", title: "Progress bars", choices: [["on", "On", "on"], ["off", "Off", "off"]],
     about: "In the tab list, a working tab shows how far along it is and about how long is left (review rounds and plan tasks), like a progress widget. Off: the rows look as before, with the spinner." },
   { key: "worth_considering", title: "“Also worth considering” lists", choices: [["on", "On", "on"], ["off", "Off", "off"]],
@@ -122,12 +125,16 @@ export const SETTINGS = [
 ];
 
 // The sidebar's sections; `parts`: [heading, setting keys] in order.
+// Owner 12-13: regrouped by where each setting shows. General = the chat and terminal views; Tabs = the tab list and
+// its cards (look, About lines, which workspace a tab belongs in); Workflow = how replies are read; System = this
+// computer, other machines, accounts, the side bar's CI card and updates (Updates was its own one-setting page).
 export const SECTIONS = [
-  { id: "general", label: "General", icon: "sliders", parts: [["CHAT", ["open_in", "text_size", "status_row"]], ["TERMINAL", ["terminal_size"]], ["TAB LIST", ["dance"]], ["OVERVIEW", ["about_line", "about_pause", "about_cap", "accounts_info"]], ["THIS COMPUTER", ["stay_awake"]], ["OTHER MACHINES", ["remote_helper"]]] },
+  { id: "general", label: "General", icon: "sliders", parts: [["CHAT", ["open_in", "text_size", "status_row"]], ["TERMINAL", ["terminal_size"]]] },
+  { id: "tabs", label: "Tabs", icon: "tablist", parts: [["LOOK", ["dance", "progress_bars"]], ["ABOUT LINES", ["about_line", "about_pause", "about_cap"]], ["WORKSPACES", ["auto_move"]]] },
   { id: "alerts", label: "Alerts", icon: "bell", parts: [["PINGS", ["alert_needed", "alert_finished", "alert_words"]], ["NOTCH", ["notch_on", "notch_counts", "notch_glance", "notch_progress", "notch_floating"]]] },
-  { id: "workflow", label: "Workflow", icon: "tool", parts: [["NEEDS YOU", ["pipeline_asks", "worth_considering"]], ["PROGRESS", ["progress_bars"]], ["DONE", ["handoff_marks"]], ["WORKSPACES", ["auto_move"]]] },
+  { id: "workflow", label: "Workflow", icon: "tool", parts: [["NEEDS YOU", ["pipeline_asks", "worth_considering"]], ["DONE", ["handoff_marks"]]] },
   { id: "phone", label: "Phone page", icon: "phone" },
-  { id: "updates", label: "Updates", icon: "refresh", parts: [["UPDATES", ["check_updates"]]] },
+  { id: "system", label: "System", icon: "monitor", parts: [["THIS COMPUTER", ["stay_awake"]], ["SIDE BAR", ["ci_spend"]], ["ACCOUNTS", ["accounts_info"]], ["OTHER MACHINES", ["remote_helper"]], ["UPDATES", ["check_updates"]]] },
 ];
 
 const picks = (e) => e?.key === "enter" || e?.key === "space" || e?.key === " ";
@@ -238,13 +245,19 @@ export class SettingsView {
     const about = (title, line) => v_flex().flex_1().min_w(0).gap(3)
       .child(div().text_size(13.5).text_color(t.foreground).child(title))
       .child(div().text_size(12).text_color(t.muted).child(line));
-    const row = (s) => s.info
-      ? h_flex().id(`set-${s.key}`).w_full().py(14).gap(24).items_center().border_b(1).border_color(t.border).child(about(s.title, s.info()))
-      : h_flex().id(`set-${s.key}`).w_full().py(14).gap(24).items_center().border_b(1).border_color(t.border)
-      .child(about(s.title, typeof s.about === "function" ? s.about() : s.about))
-      .child(s.act
-        ? seg(s.key, s.choices(), (v, cx) => { const r = s.act(v); cx?.notify?.(); if (typeof r?.then === "function") r.then(() => cx?.notify?.(), () => cx?.notify?.()); }, s.current(), false)
-        : seg(s.key, typeof s.choices === "function" ? s.choices() : s.choices, (v, cx) => this.choose(s.key, v, cx)));
+    // Owner 12-13: a wide choice bar (4+ choices: terminal size, About cap) squeezed its description into a narrow
+    // column; those rows put the bar under the description instead, left-aligned.
+    const row = (s) => {
+      if (s.info) return h_flex().id(`set-${s.key}`).w_full().py(14).gap(24).items_center().border_b(1).border_color(t.border).child(about(s.title, s.info()));
+      const choices = s.act || typeof s.choices === "function" ? s.choices() : s.choices;
+      const bar = s.act
+        ? seg(s.key, choices, (v, cx) => { const r = s.act(v); cx?.notify?.(); if (typeof r?.then === "function") r.then(() => cx?.notify?.(), () => cx?.notify?.()); }, s.current(), false)
+        : seg(s.key, choices, (v, cx) => this.choose(s.key, v, cx));
+      const text = about(s.title, typeof s.about === "function" ? s.about() : s.about);
+      return choices.length >= 4
+        ? v_flex().id(`set-${s.key}`).w_full().py(14).gap(10).items_start().border_b(1).border_color(t.border).child(text).child(bar)
+        : h_flex().id(`set-${s.key}`).w_full().py(14).gap(24).items_center().border_b(1).border_color(t.border).child(text).child(bar);
+    };
     const sec = SECTIONS.find((x) => x.id === this.section) ?? SECTIONS[0];
     const body = v_flex().w_full().gap(0);
     if (bad) body.child(div().id("set-bad").mt(12).p(10).rounded(8).bg(t.raised).border(1).border_color(t.blocked)
@@ -266,7 +279,7 @@ export class SettingsView {
             .child(seg("phone", [[false, "Off", "off"], [true, "On", "on"]], (v, cx) => phoneChoose(v, cx), phoneOn(), phoneBlocked())))
           .child(phoneBody(t, this, { seg, small: smallButton(t), heading })));
     }
-    if (sec.id === "updates" && updateShown()) body.child(div().pt(16).child(updateLine(t, this, true)));
+    if (sec.id === "system" && updateShown()) body.child(div().pt(16).child(updateLine(t, this, true)));
     return v_flex().id("settings-root").size_full().overflow_y_scrollbar().px(32).pb(24).child(body);
   }
 }

@@ -84,6 +84,8 @@ export function splitBlocks(text) {
 const PROMPT_NAME = /\bre-?entry prompt\b|\bresume prompt\b|\bhand-?off prompt\b|\bprompt for (?:a |the )?(?:fresh|new|next) session\b/i;
 const PROMPT_AFTER = /\bprompt\b.*\b(?:paste|ready|copy|fresh|new session|re-?entry|resume)|\bpaste (?:it|this|that)\b.*\b(?:session|terminal|claude)/i;
 const PROMPT_START = /^(?:\*\*)?(?:continue|resume|pick up|finish)\s+[a-z]/i;
+// A line of a block that names the full prompt's file: "Full prompt: ~/claude-notes/handoffs/<topic>.md — read it first".
+const FULL_LINE = /^\s*(?:\*\*)?full prompt\b(?:\*\*)?\W{0,4}[~/]\S*\/handoffs\/[\w.-]+\.md/im;
 // Owner 11-28: "▎" (the terminal's quote bar, copied into a reply) is a quote mark too.
 const QUOTED = /^\s{0,3}(?:>|▎)/;
 const BAR = /^\s{0,3}▎ ?/;
@@ -158,7 +160,11 @@ export function reentryPrompt(text, ask = null) {
     const named = above != null && !QUOTED.test(above) && (PROMPT_NAME.test(above) || YES_CLEAR.test(above) || introduces(above));
     const after = below != null && !QUOTED.test(below) && PROMPT_AFTER.test(below);
     const looks = PROMPT_START.test(b.body) && b.body.length >= 200;
-    if (b.body && (named || after || looks || asked)) found = b.body;
+    // Owner 12-13 (#88 and #97 tabs: "hand-off given" but no Clear & re-enter): CLAUDE.md's own format is each prompt
+    // in its own unlabelled fence, the short one naming its file ("Full prompt: ~/claude-notes/handoffs/<topic>.md").
+    // Such a block is a prompt by itself; the last one (the short prompt) wins, as for any other shape here.
+    const filed = FULL_LINE.test(b.body) && handoffFile(b.body) != null;
+    if (b.body && (named || after || looks || asked || filed)) found = b.body;
     i = Math.max(i, b.end - 1);
   }
   return found ?? afterRule(lines);
@@ -211,9 +217,20 @@ export function replyHandoff(rows, end = null) {
     if (r.k === "assistant") {
       const p = reentryPrompt(r.text, ask);
       // The prompt's own file; else the reply's, only when it names one file (s28 Fable: with two, which is meant?).
-      if (p) return { prompt: p, file: handoffFile(p) ?? onlyHandoffFile(r.text) };
+      if (p) { const done = replyDone(rows, j); return { prompt: p, file: handoffFile(p) ?? onlyHandoffFile(r.text), ...(done ? { done } : {}) }; }
       still ||= STILL.test(r.text ?? "");
     }
+  }
+  return null;
+}
+
+// The "What was done" of the reply whose prompt is in row `j`: that row's text, else an earlier assistant row of the
+// same reply (back to the owner's message or a footer).
+function replyDone(rows, j) {
+  for (let k = j; k >= 0; k--) {
+    const r = rows[k];
+    if (r.k === "footer" || (r.k === "user" && r.from == null)) return null;
+    if (r.k === "assistant") { const d = whatWasDone(r.text); if (d) return d; }
   }
   return null;
 }
@@ -241,3 +258,36 @@ function onlyHandoffFile(text) {
 // `p` with a leading ~ read as `home` (null when it has one and no home is known).
 export const expandHome = (p, home) => (p.startsWith("~/") ? (home ? `${home}${p.slice(1)}` : null) : p);
 
+
+// Owner 12-14 (Finished screen): the "What was done" bullets of a finished reply (CLAUDE.md task-end block item 1:
+// "**What was done**" as a heading, a bold label or a numbered item, then plain bullets). Its lines, bullets kept, or null
+// when the reply has none. Stops at a blank line before a non-bullet, a heading, the next numbered item, a rule or a fence.
+const DONE_LABEL = /^\s*(?:#{1,6}\s+|\d+[.)]\s+|[-*]\s+)?(?:\*\*|__)?\s*what (?:was|got|i) done\b\s*(?:\*\*|__)?\s*[:—–-]?\s*(?:\*\*|__)?\s*(.*)$/i;
+const DONE_BULLET = /^\s*(?:[-*•+]|\d+[.)])\s+/;
+export function whatWasDone(text) {
+  const lines = String(text ?? "").replace(/\r/g, "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = DONE_LABEL.exec(lines[i]);
+    if (!m || QUOTED.test(lines[i])) continue;
+    const indent = lines[i].match(/^\s*/)[0].length;
+    const out = [];
+    if (m[1].trim()) out.push(m[1].trim());
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (!l.trim()) {
+        const next = lines.slice(j + 1).find((x) => x.trim());
+        if (out.length && !(next && DONE_BULLET.test(next) && next.match(/^\s*/)[0].length > indent)) break;
+        continue;
+      }
+      if (ENDS_PARA.test(l) || /^\s*(?:```|~~~)/.test(l)) break;
+      const lead = l.match(/^\s*/)[0].length;
+      // The next item of the same list ("2. **Next step**") or a new bold label ends it.
+      if (lead <= indent && /^\s*(?:\d+[.)]\s+)?(?:\*\*|__)[^*_]+(?:\*\*|__)/.test(l)) break;
+      if (lead <= indent && /^\s*\d+[.)]\s+/.test(l) && indent === 0 && /^\s*\d+[.)]/.test(lines[i])) break;
+      out.push(l.trim());
+    }
+    const body = out.join("\n").trim();
+    if (body) return body;
+  }
+  return null;
+}

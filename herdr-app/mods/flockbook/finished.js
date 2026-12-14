@@ -10,7 +10,7 @@ import { finished, agentName, openAgent, icon, watchEdge, reenterRuns, tablistSh
 import { agents } from "./parked.js";
 import * as sidecar from "./sidecar.js";
 import { readHandoff, readFull } from "./handoff-read.js";
-import { readAnswer, joinNote, begin, runPrompt, reenter, canReenterRead, DROP_MS, CHANGED, COPY_FAILED } from "./reenter-run.js";
+import { readAnswer, joinNote, begin, runPrompt, reenter, canReenterRead, DROP_MS, CHANGED, COPY_FAILED, ALL_OPTIONAL } from "./reenter-run.js";
 import { startTop, overBar, barOver, barRoom, noteScreenHeight } from "./top.js";
 import { withSnapshot } from "./parked.js";
 import { aboutBox, DETAIL_W } from "./needs.js";
@@ -23,6 +23,9 @@ export { DROP_MS };
 export { readAnswer, joinNote };
 
 const HINT = "Types /clear in this tab, then the prompt above. If the tab's box has text in it, nothing is typed.";
+const HINT_OPTIONAL = `"+ do all optional" also types a last line: "${ALL_OPTIONAL}"`;
+// Owner 12-14: the second button shows only for a prompt that lists optional items ("Top 3 optional").
+const HAS_OPTIONAL = /\boptional\b/i;
 
 export class FinishedView {
   constructor(cx) {
@@ -144,7 +147,7 @@ export class FinishedView {
     // A tab whose run typed keys shows the new conversation now: a re-read finds no prompt, so its own prompt is copied.
     const run = this.runs.get(address);
     if (run?.state === "done" && run.keys !== "none" && run.prompt) {
-      cx.write_to_clipboard(run.prompt);
+      cx.write_to_clipboard(run.text ?? run.prompt);
       notify({ title: "Re-entry prompt copied to the clipboard", level: "info", timeout: 2000 });
       this.flashCopied(cx, address, "copy"); cx.notify?.();
       return;
@@ -195,8 +198,8 @@ export class FinishedView {
 
   // Clear & re-enter. The click's synchronous part: a run already on in this tab → nothing; else the prompt and log the
   // screen shows are taken, and the tab's run and its lock (which holds the chat's Send) are set before any await.
-  begin(address) {
-    const s = begin(address, this.read.get(address));
+  begin(address, extra = null) {
+    const s = begin(address, this.read.get(address), extra);
     if (!s) return null;
     this.picked = address;
     this.note = null;
@@ -231,7 +234,7 @@ export class FinishedView {
     const run = this.runs.get(address);
     if (!run?.prompt) return;
     try {
-      cx.write_to_clipboard(run.prompt);
+      cx.write_to_clipboard(run.text ?? run.prompt);
       notify({ title: "Re-entry prompt copied to the clipboard", level: "info", timeout: 2000 });
       run.note = joinNote(run.lead, run.tail, run.result); run.copyFailed = false;
       this.flashCopied(cx, address, "again");
@@ -294,6 +297,18 @@ export class FinishedView {
     const typed = run?.state === "done" && run.keys !== "none";
     const canRe = canReenterRead(r, run, this.canReenter);
     const copied = (what) => this.copied?.address === addr && this.copied.what === what;
+    const running = run?.state === "running";
+    const optional = HAS_OPTIONAL.test(r?.prompt ?? "");
+    // Clear & re-enter, with `extra` typed as a last line after the prompt (null: the prompt alone).
+    const startRun = (extra) => (_e, cx) => {
+      if (typeof cx?.write_to_clipboard !== "function") { notify({ title: "Couldn't re-enter: no clipboard here. Open the tab and use Copy all.", level: "warning", timeout: 3000 }); return; }
+      const s = this.begin(addr, extra);
+      if (s) cx.spawn((cx2) => this.reenter(cx2, addr, s, typeof cx2?.write_to_clipboard === "function" ? cx2 : cx));
+    };
+    // Owner 12-14: the reply's "What was done" bullets, between the About box and the prompt.
+    const done = r?.done ? v_flex().id("fin-done").gap(3).p(12).rounded(8).bg(t.raised).border(1).border_color(t.border)
+      .child(div().text_size(11.5).font_semibold().text_color(t.muted).child("What was done"))
+      .child(div().whitespace_normal().text_size(13).line_height("19px").text_color(t.foreground).child(r.done)) : null;
     let body;
     if (!r) body = div().text_size(13).text_color(t.muted).child("Reading its re-entry prompt…");
     else if (r.problem) body = div().id("fin-problem").text_size(13).text_color(t.blocked).child(`Couldn't read its chat: ${r.problem}`);
@@ -313,21 +328,18 @@ export class FinishedView {
         .child(div().text_size(18).font_semibold().text_color(t.foreground).child(agentName(cur)))
         .child(div().text_size(13).text_color(t.muted).child(cur.title || `${cur.space_name} · ${cur.tab_name}`))
         .when(Boolean(about), (el) => el.child(about))
+        .when(Boolean(done), (el) => el.child(done))
         .child(body)
         .child(h_flex().gap(8).items_center()
-          .when(canRe, (el) => el.child(this.button("fin-reenter", run?.state === "running" ? "Re-entering…" : "Clear & re-enter", true, t,
-            (_e, cx) => {
-              if (typeof cx?.write_to_clipboard !== "function") { notify({ title: "Couldn't re-enter: no clipboard here. Open the tab and use Copy all.", level: "warning", timeout: 3000 }); return; }
-              const s = this.begin(addr);
-              if (s) cx.spawn((cx2) => this.reenter(cx2, addr, s, typeof cx2?.write_to_clipboard === "function" ? cx2 : cx));
-            })))
+          .when(canRe, (el) => el.child(this.button("fin-reenter", running && !run.extra ? "Re-entering…" : "Clear & re-enter", true, t, startRun(null))))
+          .when(canRe && optional, (el) => el.child(this.button("fin-reenter-all", running && run.extra ? "Re-entering…" : "Clear & re-enter + do all optional", false, t, startRun(ALL_OPTIONAL))))
           .when(hasPrompt, (el) => el.child(this.button("fin-copy", this.busy?.address === addr && this.busy.what === "copy" ? "Copying…" : copied("copy") ? "Copied" : "Copy prompt", !canRe, t,
             (_e, cx) => { if (this.busy?.address !== addr) cx.spawn((cx2) => this.copy(cx2, addr)); })))
           .when(hasPrompt && Boolean(r?.file), (el) => el.child(this.button("fin-full", this.busy?.address === addr && this.busy.what === "full" ? "Copying…" : copied("full") ? "Copied" : "Copy full", false, t,
             (_e, cx) => { if (this.busy?.address !== addr) cx.spawn((cx2) => this.copyFull(cx2, addr)); })))
           .when(run?.copyFailed, (el) => el.child(this.button("fin-copy-again", copied("again") ? "Copied" : "Copy again", false, t, (_e, cx2) => this.copyAgain(cx2, addr))))
           .child(this.button("fin-open", "Open tab", false, t, () => openAgent(addr))))
-        .when(hasPrompt && !(typed && run.note), (el) => el.child(div().id("fin-hint").text_size(12).text_color(t.muted).child(canRe ? HINT : "Then type /clear in the tab and paste.")))
+        .when(hasPrompt && !(typed && run.note), (el) => el.child(div().id("fin-hint").text_size(12).text_color(t.muted).child(canRe ? (optional ? `${HINT} ${HINT_OPTIONAL}` : HINT) : "Then type /clear in the tab and paste.")))
         .when(Boolean(run?.note), (el) => el.child(div().id("fin-note").whitespace_normal().text_size(13).text_color(run.bad ? t.blocked : t.foreground).child(run.note)))
         .when(this.note?.address === addr, (el) => el.child(div().id("fin-changed").whitespace_normal().text_size(13).text_color(t.blocked).child(this.note.text))));
   }

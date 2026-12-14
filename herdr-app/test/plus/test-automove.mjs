@@ -12,7 +12,7 @@ const pure = src.slice(pa, pb).replaceAll("export ", "");
 const ex = src.indexOf("export const ALL"), ey = src.indexOf("async function loadDone");
 const logic = src.slice(src.indexOf("export const TICK_MS"), ey).replaceAll("export ", "");
 const expandHome = (p, h) => (typeof p === "string" && (p === "~" || p.startsWith("~/")) && h ? h + p.slice(1) : p);
-const { projectList, escapeRe, logProject, titleProject, ALL } = new Function("expandHome", "projects", "spaces", "appHome", pure + logic + "; return { projectList, escapeRe, logProject, titleProject, ALL };")(expandHome, () => [], () => [], () => "");
+const { projectList, escapeRe, logProject, titleProject, repoProject, REPO, ALL } = new Function("expandHome", "projects", "spaces", "appHome", pure + logic + "; return { projectList, escapeRe, logProject, titleProject, repoProject, REPO, ALL };")(expandHome, () => [], () => [], () => "");
 let bad = 0;
 const eq = (n, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", n, ok ? "" : `→ ${JSON.stringify(got)} want ${JSON.stringify(want)}`); };
 const name = (p) => p?.name ?? null;
@@ -67,7 +67,10 @@ eq("moved by hand → none", sg(dr, "x", SP[1], { manual: true }), null);
 eq("owner said keep it here → none", sg(dr, "x", SP[1], { noSuggest: ["tools"] }), null);
 eq("tools work in ~ → suggested (never auto-moved)", sg({ webshop: 0, tools: 30, [ALL]: 40 }, "x", SP[0], null), "tools");
 eq("title alone, in ~ → suggested", sg(null, "tools wrap-up", SP[0], null), "tools");
-eq("title alone, in a project space → none", sg(null, "tools wrap-up", SP[1], null), null);
+// Owner 12-13: a title naming exactly one OTHER project suggests it inside a project space too (one project's
+// sessions may run from another's folder, so their logs always say "here"); a title naming this space's own does not.
+eq("title alone, in a project space → suggested", sg(null, "tools wrap-up", SP[1], null), "tools");
+eq("title naming this space's own project → none", sg(null, "webshop wrap-up", SP[1], null), null);
 eq("mixed work → none", sg({ webshop: 20, tools: 20, [ALL]: 60 }, "x", SP[0], null), null);
 eq("other machine → none", sgName(suggestion(dr, "x", { ...SP[1], machine: "box" }, null, SP, LIST)), null);
 eq("no projects set → none", sgName(suggestion(dr, "tools wrap-up", SP[0], null, SP, [])), null);
@@ -116,4 +119,12 @@ if (log && fs.existsSync(log)) {
               tools: count('"(cwd|file_path)":"/Users/you/code/tools(/|")'), [ALL]: count('"(cwd|file_path)":"/') };
   console.log("log", JSON.stringify(s), "→", name(logProject(s, LIST)) ?? "stays");
 }
+// Owner 12-13: sessions of one project run from another's folder, so their log folders always say "here"; repeated
+// `gh -R owner/name` lines pick the project whose repo they name (>= 5 lines and 4x every other project's).
+const RP = [{ name: "shop", repo: "acme/webshop" }, { name: "tools", repo: "acme/tools" }, { name: "plain" }];
+eq("repoProject: 6 lines on one repo, none elsewhere", name(repoProject({ [REPO + "shop"]: 6 }, RP)), "shop");
+eq("repoProject: under 5 lines is no evidence", name(repoProject({ [REPO + "shop"]: 4 }, RP)), null);
+eq("repoProject: not 4x the next repo", name(repoProject({ [REPO + "shop"]: 8, [REPO + "tools"]: 3 }, RP)), null);
+eq("repoProject: no project carries a repo", name(repoProject({ [REPO + "plain"]: 9 }, [{ name: "plain" }])), null);
+
 process.exit(bad ? 1 : 0);

@@ -37,4 +37,10 @@ eq("title symbols stay in front", agentName({ ...a("Claude Code", "🔍 ✅ Fix 
 eq("no AI name: the title", agentName(a("Claude Code (Work)", "Fix login bug")), "Fix login bug");
 eq("a given name beats the AI name", agentName({ ...a("201 report"), ai: "#12 Login fix" }), "201 report");
 setNameReader(() => null);
+// 12-13: "tab N" was saved as a real name and re-applied on every restart, so 12 tabs showed "tab N" instead of
+// their session's title. A placeholder follows the topic; a bare number other than its place stays a chosen name.
+eq("tab N placeholder: follows the topic", agentName(a("tab 14")), "Fix login bug");
+eq("autoNamed: tab N placeholder", autoNamed(tab("Tab 2"), ag), true);
+eq("a name with tab in it stays", agentName(a("tab 2 notes")), "tab 2 notes");
+
 process.exit(bad ? 1 : 0);

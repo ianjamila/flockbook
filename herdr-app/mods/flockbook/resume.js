@@ -46,9 +46,15 @@ export function lostSessions(saved, live, gap) {
 export function ownName(a) {
   const n = String(a?.tab_name ?? "").trim(), p = a?.program?.name;
   const launcher = Boolean(p) && n.startsWith(`${p} `) && /^\([^()]+\)$/.test(n.slice(p.length + 1));
-  if (!n || n === p || launcher || n === String((a?.tab_index ?? -2) + 1)) return null;
+  // 12-13: "tab N" is a placeholder whatever the tab's place now (state.js launchNamed), so it is never saved and
+  // re-applied as a fixed name. A bare number other than its place ("42") stays a chosen name (Codex 12-13 P2).
+  if (!n || n === p || launcher || n === String((a?.tab_index ?? -2) + 1) || PLACEHOLDER.test(n)) return null;
   return n;
 }
+const PLACEHOLDER = /^tab \d+$/i;
+// A saved record's name for display and restore: records saved before 12-13 can still hold "tab N" (Codex 12-13 P3),
+// which would come back as a fixed Herdr name; those restore unnamed and follow their session.
+export const savedName = (rec) => (rec?.name && !PLACEHOLDER.test(String(rec.name).trim()) ? rec.name : null);
 // A title without the marks in front (✳, spinners, 🔀 …).
 export const plainTitle = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}#~/]+/u, "").trim();
 // s31 (owner 11-14): the session a helper cache entry names: its log, else — a Claude tab before its first message, or
@@ -367,8 +373,9 @@ export async function resumeOne(sid, { quiet = false, made = null } = {}) {
     const space = all.find((s) => s.id === rec.space && sameMachine(s.machine, rec.machine))
       ?? all.find((s) => s.name === "~" && sameMachine(s.machine, rec.machine))
       ?? (rec.machine ? null : all.find((s) => s.active && !s.machine));
-    if (space) run("tab.new", { space: space.id, folder: rec.cwd, argv, ...(rec.name ? { name: rec.name } : {}) });
-    else { run("space.new", { machine: rec.machine ?? "", name: "~", folder: rec.cwd, argv, ...(rec.name ? { tab: rec.name } : {}) }); made?.add(rec.machine ?? ""); }
+    const name = savedName(rec);
+    if (space) run("tab.new", { space: space.id, folder: rec.cwd, argv, ...(name ? { name } : {}) });
+    else { run("space.new", { machine: rec.machine ?? "", name: "~", folder: rec.cwd, argv, ...(name ? { tab: name } : {}) }); made?.add(rec.machine ?? ""); }
     noteOpened(rec.machine ?? null, sid);
   }
   markHandled([sid]); dropFromOffer(sid);

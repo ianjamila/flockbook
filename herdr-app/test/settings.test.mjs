@@ -137,7 +137,7 @@ test("the screen: three settings, each with its two choices, reachable with the 
   await loadConfig();
   const v = new SettingsView(fakeCx());
   const stops = [];
-  for (const [sec, k, a, b] of [["updates", "check_updates", "on", "off"], ["general", "status_row", "show", "hide"], ["general", "remote_helper", "ask", "never"]]) {
+  for (const [sec, k, a, b] of [["system", "check_updates", "on", "off"], ["general", "status_row", "show", "hide"], ["system", "remote_helper", "ask", "never"]]) {
     v.section = sec;
     const el = v.render(fakeCx());
     assert.match(textOf(el), new RegExp(SETTINGS.find((s) => s.key === k).title));
@@ -151,7 +151,7 @@ test("the screen: three settings, each with its two choices, reachable with the 
   }
   assert.deepEqual([...stops].sort((x, y) => x - y), stops, "Tab goes top to bottom");
   // Space on Off.
-  v.section = "updates";
+  v.section = "system";
   const o = opt(v.render(fakeCx()), "check_updates", "off");
   const cx = fakeCx();
   o._h.on_key_down({ key: "space", modifiers: {} }, cx);
@@ -161,11 +161,11 @@ test("the screen: three settings, each with its two choices, reachable with the 
 
 // Laid out as Herdr's own Settings: sections in a sidebar on the left, the chosen one filled; on the right
 // UPPERCASE headings, and rows with the title and one line about it on the left, the control on the right.
-// plus build: a Workflow section (Needs you / Done / Workspaces switches) between General and Phone page.
-const NAV = [["general", "General"], ["alerts", "Alerts"], ["workflow", "Workflow"], ["phone", "Phone page"], ["updates", "Updates"]];
+// plus build (owner 12-13): General · Tabs · Alerts · Workflow · Phone page · System; System took in Updates.
+const NAV = [["general", "General"], ["tabs", "Tabs"], ["alerts", "Alerts"], ["workflow", "Workflow"], ["phone", "Phone page"], ["system", "System"]];
 const nodes = (el) => { const all = []; (function walk(n) { if (!n || typeof n !== "object") return; all.push(n); (n.kids ?? []).forEach(walk); })(el); return all; };
 
-test("settings layout: a sidebar with General, Phone page and Updates; General is chosen first", async () => {
+test("settings layout: a sidebar with General, Tabs, Alerts, Workflow, Phone page and System; General is chosen first", async () => {
   await loadConfig();
   const el = new SettingsView(fakeCx()).render(fakeCx());
   const side = byId(el, "set-nav");
@@ -180,12 +180,13 @@ test("settings layout: a sidebar with General, Phone page and Updates; General i
     assert.equal(r._a.bg, id === "general" ? "#selected" : undefined, `${id}: only the chosen row is filled`);
     assert.equal(typeof r._a.tab_index, "number"); stops.push(r._a.tab_index);
   }
-  assert.deepEqual(stops, [1, 2, 3, 4, 5],"the sidebar comes first with Tab");
+  assert.deepEqual(stops, [1, 2, 3, 4, 5, 6], "the sidebar comes first with Tab");
   const pane = byId(el, "settings-root");
-  assert.ok(byId(pane, "set-status_row") && byId(pane, "set-remote_helper"));
+  assert.ok(byId(pane, "set-status_row") && byId(pane, "set-terminal_size"));
   assert.equal(byId(pane, "set-phone"), null);
   assert.equal(byId(pane, "set-check_updates"), null);
-  for (const h of ["CHAT", "OTHER MACHINES"]) assert.ok(nodes(pane).some((n) => n.kids?.[0] === h), `heading ${h}`);
+  assert.equal(byId(pane, "set-remote_helper"), null);
+  for (const h of ["CHAT", "TERMINAL"]) assert.ok(nodes(pane).some((n) => n.kids?.[0] === h), `heading ${h}`);
 });
 
 test("settings layout: a click, Enter or Space on a section shows it; every setting is in one section", async () => {
@@ -194,7 +195,7 @@ test("settings layout: a click, Enter or Space on a section shows it; every sett
   const where = {};
   for (const [id] of NAV) {
     const cx = fakeCx();
-    if (id === "updates") byId(v.render(cx), `set-nav-${id}`)._h.on_key_down({ key: "enter", modifiers: {} }, cx);
+    if (id === "system") byId(v.render(cx), `set-nav-${id}`)._h.on_key_down({ key: "enter", modifiers: {} }, cx);
     else byId(v.render(cx), `set-nav-${id}`)._h.on_click({}, cx);
     assert.equal(v.section, id);
     const el = v.render(fakeCx());
@@ -203,13 +204,13 @@ test("settings layout: a click, Enter or Space on a section shows it; every sett
   }
   // plus build: more settings (auto_move, about_*, terminal_size, ...) sit in sections too; upstream's keep their sections, and every setting is in exactly one.
   const upstream = ["text_size", "status_row", "remote_helper", "phone", "check_updates"];
-  assert.deepEqual(Object.fromEntries(upstream.map((k) => [k, where[k]])), { text_size: ["general"], status_row: ["general"], remote_helper: ["general"], phone: ["phone"], check_updates: ["updates"] });
+  assert.deepEqual(Object.fromEntries(upstream.map((k) => [k, where[k]])), { text_size: ["general"], status_row: ["general"], remote_helper: ["system"], phone: ["phone"], check_updates: ["system"] });
   for (const [k, sections] of Object.entries(where)) assert.equal(sections.length, 1, `${k} is in one section`);
 });
 
 test("settings layout: a row is the title and its line on the left, the control on the right", async () => {
   await loadConfig();
-  const v = new SettingsView(fakeCx()); v.section = "updates";
+  const v = new SettingsView(fakeCx()); v.section = "system";
   const row = byId(v.render(fakeCx()), "set-check_updates");
   assert.equal(row.tag, "h");
   const [text, control] = row.kids;
@@ -282,7 +283,7 @@ test("update line: a newer release shows one line in the sidebar, Copy puts the 
   byId(line, "update-copy")._h.on_click({}, cx);
   assert.equal(copied, PLUS_UPDATE);
   // The settings dialog shows the command itself too.
-  const sv = new SettingsView(fakeCx()); sv.section = "updates";
+  const sv = new SettingsView(fakeCx()); sv.section = "system";
   assert.match(textOf(sv.render(fakeCx())), /git pull && \.\/install\.sh/);
 });
 
@@ -474,7 +475,7 @@ test("a notch problem shows under NOTCH", async () => {
 test("progress switches exist and default on", async () => {
   await loadConfig();
   for (const k of ["progress_bars", "notch_progress"]) { assert.equal(DEFAULTS[k], "on", k); assert.equal(setting(k), "on", k); }
-  const v = new SettingsView(fakeCx()); v.section = "workflow";
+  const v = new SettingsView(fakeCx()); v.section = "tabs";
   assert.ok(byId(byId(v.render(fakeCx()), "settings-root"), "set-progress_bars-off"));
   v.section = "alerts";
   assert.ok(byId(byId(v.render(fakeCx()), "settings-root"), "set-notch_progress-off"));
