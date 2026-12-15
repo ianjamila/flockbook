@@ -307,8 +307,10 @@ export function overlays(a) {
     if (ch === "🔀" && askOf(a?.address)?.kind !== "merge") {
       // GitHub says the PR is merged (or closed): the work is over, and every symbol left is stale.
       const p = prOf(a?.address);
-      if (p?.state === "MERGED") return [{ glyph: ch, group: "merged", word: `merged #${p.pr}`, tip: `#${p.pr} is merged` }];
-      if (p?.state === "CLOSED") return [{ glyph: ch, group: "closed", word: `closed #${p.pr}`, tip: `#${p.pr} was closed without merging` }];
+      // A finished turn that also gave a hand-off keeps the 🤝 overlay: it is Finished (12-15, t16h "🔀 … #1413 and PR #1405").
+      const over = a && st !== "working" && st !== "blocked" && handoffOf(a.address) ? [handoffOverlay()] : [];
+      if (p?.state === "MERGED") return [{ glyph: ch, group: "merged", word: `merged #${p.pr}`, tip: `#${p.pr} is merged` }, ...over];
+      if (p?.state === "CLOSED") return [{ glyph: ch, group: "closed", word: `closed #${p.pr}`, tip: `#${p.pr} was closed without merging` }, ...over];
       // A shell still running behind the finished turn is the merge watch (owner 11-12 22:15: "its still merging"):
       // working, so the tab stays under "CI / Final Review / Merging", not Done, until the merge lands. Not after a
       // hand-off: that turn is over for good (the owner clears it), so its shells are leftovers (owner 11-12 16:45).
@@ -363,9 +365,11 @@ export function overlays(a) {
   // Finished with a hand-off (asks.js handoffGiven), nothing running behind it: the Overview's "Hand-off given".
   // An agent still running behind it is a leftover too, as its shells are (owner 12-03, the licence tab: an implementer
   // "waiting on 8 shells" under the hand-off; was "Merging", 11-15 s36).
-  if (a && st !== "working" && st !== "blocked" && !out.some((o) => o.wait) && handoffOf(a.address)) out.push({ glyph: "🤝", group: "handoff", word: "hand-off given", tip: "it finished and gave a hand-off: start a fresh session with its re-entry prompt (or /clear there and paste it)" });
+  if (a && st !== "working" && st !== "blocked" && !out.some((o) => o.wait) && handoffOf(a.address)) out.push(handoffOverlay());
   return out;
 }
+// The 🤝 "Hand-off given" overlay, shared by the end of overlays() and its merged / closed early return.
+const handoffOverlay = () => ({ glyph: "🤝", group: "handoff", word: "hand-off given", tip: "it finished and gave a hand-off: start a fresh session with its re-entry prompt (or /clear there and paste it)" });
 // Whether the shells behind a finished turn are leftovers, not work (overlays): the turn was handed to the owner, or
 // the merge they watch is over.
 function leftoverShells(a, b) {
