@@ -96,7 +96,7 @@ export function command(c, cx = null) {
   // "Keep it in <here>" for a wrong-workspace suggestion: "keep-here:<terminal>:<workspace name>" (menu.js).
   // "Rewrite About line" (hover link, tab menu): queued for the one-copy About tick (ai.js), which the timer below runs soon.
   if (typeof c === "string" && c.startsWith("about-redo:")) return requestRewrite(c.slice("about-redo:".length));
-  // A hand-off tab's menu rows (menu-handoff.js): "handoff-copy|handoff-full|handoff-reenter:<terminal>".
+  // A hand-off tab's menu rows (menu-handoff.js): "handoff-copy|handoff-reenter:<terminal>".
   if (handoffCommand(c, cx)) return;
   if (typeof c === "string" && c.startsWith("keep-here:")) { const [, address, ...name] = c.split(":"); return keepHere(address, name.join(":")); }
   // ⌘⇧M: the tab menu's "Move to …" rows for the shown tab.

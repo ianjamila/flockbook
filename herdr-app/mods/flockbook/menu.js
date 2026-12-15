@@ -47,7 +47,7 @@ export function act(item) {
     case "move-to": return run(`flockbook.move-to:${a.address}:${a.space}`);
     // "Keep it in <here>" for a wrong-workspace suggestion (automove.js keepHere, via the bar as move-to is).
     case "keep-here": return run(`flockbook.keep-here:${a.address}:${a.name}`);
-    // A hand-off tab's Copy prompt / Copy full prompt / Clear & re-enter (menu-handoff.js), through the bar as move-to is.
+    // A hand-off tab's Copy prompt / Clear & re-enter (menu-handoff.js), through the bar as move-to is.
     case "handoff": return run(`flockbook.${a.cmd}:${a.address}`);
     case "copy": return null;   // handled in the view: the clipboard needs cx
     // Flockbook's rename box with the current name in it (owner 12-04, item 7: Herdr's own box starts empty).

@@ -11,7 +11,7 @@ import { begin, reenter, release, canReenterRead, dropStale, isRunning, HelperCa
 import { openMenu, tabItems, suggestBadge } from "./menu.js";
 import { movedBadge, badgeTip } from "./automove.js";
 import { askOf, nowOf, handoffOf } from "./asks.js";
-import { readHandoff, readFull } from "./handoff-read.js";
+import { readHandoff } from "./handoff-read.js";
 import { aboutOf, aboutMore, cooledAccounts, agentsOn, pauseWords, accountName, clockText, localOffset, autoPausedUntil, resumeAuto } from "./ai.js";
 import { sinceView, copyText, markSeen } from "./history.js";
 import { offer, resumeOne, resumeAll, dismissOffer, opening, savedName } from "./resume.js";
@@ -212,9 +212,9 @@ export class OverviewView {
     } catch { release(address, started.id); cx.notify?.(); }   // the task never started: nothing was typed, the tab is free again
   }
   // The button: "Clear & re-enter" when the card's read allows it, "Re-entering…" (nothing to press) while a run is on in
-  // this tab, wherever it started; null otherwise. It is the last and widest of a hand-off row's three buttons, so it may
+  // this tab, wherever it started; null otherwise. It is the last and widest of a hand-off row's two buttons, so it may
   // shrink, its label shortened with "…": in a narrow card its box stays whole instead of being cut off by the card's edge
-  // (#38: a 3-column grid's card has ~247 px for the ~265 px row). Copy prompt and Copy full keep their size.
+  // (#38: a 3-column grid's card has ~247 px for the ~265 px row). Copy prompt keeps its size.
   reenterButton(id, address, t) {
     const run = reenterRuns.get(address);
     const busy = run?.state === "running";
@@ -249,43 +249,6 @@ export class OverviewView {
       cx.timer?.after?.(2000, (cx2) => { if (this.copiedHandoff === address) { this.copiedHandoff = null; cx2?.notify?.(); } });
     }
     cx.notify?.();
-  }
-  // s27 "Copy full": the hand-off file its newest prompt names (blocks.js replyHandoff), read on the tab's machine.
-  async copyFullHandoff(cx, address) {
-    if (typeof cx?.write_to_clipboard !== "function") { notify({ title: "Couldn't copy: no clipboard here. Open the tab and use Copy full prompt.", level: "warning", timeout: 3000 }); return; }
-    if (this.copyingFull) return;
-    this.copyingFull = address; cx.notify?.();
-    let text = null, problem = null;
-    try {
-      const h = await readHandoff(address);
-      if (h.problem) problem = `Couldn't read its chat: ${h.problem}`;
-      else {
-        if (!h.prompt) problem = "No re-entry prompt in its last reply. Open the tab to see it.";
-        else if (!h.file) problem = "Its re-entry prompt names no full-prompt file (~/claude-notes/handoffs/…). Copy prompt copies it.";
-        else {
-          const r = await readFull(address, h.file);
-          if (r.text) text = r.text; else problem = `Couldn't read the full prompt (${h.file}): ${r.problem}`;
-        }
-      }
-    } catch (e) { problem = String(e?.message ?? e); } finally { this.copyingFull = null; }
-    if (!text) notify({ title: problem, level: "warning", timeout: 5000 });
-    else {
-      cx.write_to_clipboard(text);
-      notify({ title: "Full re-entry prompt copied to the clipboard", level: "info", timeout: 2000 });
-      this.copiedFull = address;
-      cx.timer?.after?.(2000, (cx2) => { if (this.copiedFull === address) { this.copiedFull = null; cx2?.notify?.(); } });
-    }
-    cx.notify?.();
-  }
-  fullButton(id, address, t) {
-    const busy = this.copyingFull === address, done = this.copiedFull === address;
-    return div().id(id).flex_none().h(22).px(8).flex().items_center().rounded(6).text_size(11.5)
-      .bg(t.chrome).border(1).border_color(t.border).text_color(done ? t.done : t.foreground)
-      .tooltip("Copy the full re-entry prompt (the hand-off file its last reply names) without opening the tab")
-      .when(!busy, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation?.(); if (!busy) cx.spawn((cx2) => this.copyFullHandoff(cx2, address)); })
-      .child(busy ? "Copying…" : done ? "Copied" : "Copy full");
   }
   // The small button on a hand-off card (a click on it does not open the tab, as the card's own click does).
   copyButton(id, address, t) {
@@ -345,7 +308,6 @@ export class OverviewView {
         // and ran past the card's edge). A click on one does not open the tab, as the card's own click does.
         .when(acts, (el) => el.child(h_flex().id(`ov-acts-${tab.id}`).w_full().min_w(0).overflow_hidden().pt(4).gap(6).items_center()
           .child(this.copyButton(`ov-copy-${tab.id}`, a.address, t))
-          .child(this.fullButton(`ov-full-${tab.id}`, a.address, t))
           .when(Boolean(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t)), (e2) => e2.child(this.reenterButton(`ov-reenter-${tab.id}`, a.address, t))))));
     // The hover (hover.js): what it's about, needs you, now, steps, helpers, freshness, Summarize / Rewrite.
     return card;
@@ -419,7 +381,6 @@ export class OverviewView {
         // a half-screen window, squeezed the tab's name to nothing and ran them past the row).
         .when(Boolean(open) && handoffOf(it.addr), (el) => el.child(h_flex().id(`${id}-acts`).w_full().min_w(0).overflow_hidden().gap(6).items_center()
           .child(this.copyButton(`${id}-copy`, it.addr, t))
-          .child(this.fullButton(`${id}-full`, it.addr, t))
           .when(Boolean(this.reenterButton(`${id}-reenter`, it.addr, t)), (e2) => e2.child(this.reenterButton(`${id}-reenter`, it.addr, t)))));
     };
     const group = (g) => {
