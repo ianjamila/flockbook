@@ -1,6 +1,6 @@
 // The "finished" view (owner 11-27: "a new tab after Needs you titled Finished … completed terminals with re-entry
 // prompts"): the tabs the Overview files under "Hand-off given" on the left (state.js finished()), the picked one's
-// re-entry prompt on the right with Clear & re-enter / Copy prompt / Copy full / Open tab. Clear & re-enter has the helper
+// re-entry prompt on the right with Clear & re-enter / Copy prompt / Open tab (12-15: no Copy full; the prompt names its file). Clear & re-enter has the helper
 // where the tab runs type /clear and then the prompt (sidecar.reenter: every check and key happens there); without it
 // (an older helper, another agent) the owner types /clear in that tab and pastes. The tab's new turn takes it off the list.
 import { div, svg, image } from "gpui-kit";
@@ -9,7 +9,7 @@ import { theme, notify, shared } from "herdr";
 import { finished, agentName, openAgent, icon, watchEdge, reenterRuns, tablistShown, newerPick, noteShownOn, KEY_PICK } from "./state.js";
 import { agents } from "./parked.js";
 import * as sidecar from "./sidecar.js";
-import { readHandoff, readFull } from "./handoff-read.js";
+import { readHandoff } from "./handoff-read.js";
 import { readAnswer, joinNote, begin, runPrompt, reenter, canReenterRead, DROP_MS, CHANGED, COPY_FAILED, ALL_OPTIONAL } from "./reenter-run.js";
 import { startTop, overBar, barOver, barRoom, noteScreenHeight } from "./top.js";
 import { withSnapshot } from "./parked.js";
@@ -39,13 +39,12 @@ export class FinishedView {
     this.runSig = "";           // the shown tab's run (id, state, result) at the last tick
     this.read = new Map();      // address → { prompt, file, problem }, read once when it is shown (not every tick)
     this.reading = new Set();   // addresses whose read is under way
-    this.busy = null;           // { address, what: "copy" | "full" } while a copy runs (only that tab's buttons show it)
+    this.busy = null;           // { address, what: "copy" } while a copy runs (only that tab's buttons show it)
     this.readNo = 0;            // read numbers: each read takes the next when it starts
     this.storedNo = new Map();  // address → the number of the read whose result is stored (an older one is dropped)
     this.startedNo = new Map(); // address → the number of the newest read started
     this.copied = null;         // { address, what } for 2 s after a copy
     this.reader = readHandoff;  // how a tab's prompt is read (tests hand in a fake)
-    this.fullReader = readFull;
     this.reenterer = sidecar.reenter;   // how Clear & re-enter runs (tests hand in a fake)
     this.hasCommand = sidecar.hasCommand;
     this.runs = reenterRuns;    // address → the tab's Clear & re-enter run (state.js; a rebuilt view keeps them)
@@ -161,37 +160,6 @@ export class FinishedView {
       cx.write_to_clipboard(r.prompt);
       notify({ title: "Re-entry prompt copied to the clipboard", level: "info", timeout: 2000 });
       this.flashCopied(cx, address, "copy");
-    }
-    cx.notify?.();
-  }
-
-  // Copy full: the hand-off file the newest prompt names, read on the tab's own machine.
-  async copyFull(cx, address) {
-    if (typeof cx?.write_to_clipboard !== "function") { notify({ title: "Couldn't copy: no clipboard here. Open the tab and use Copy full prompt.", level: "warning", timeout: 3000 }); return; }
-    if (this.busy?.address === address) return;
-    const mine = this.busy = { address, what: "full" }; cx.notify?.();
-    // A tab whose run typed keys shows the new conversation now: the file its own prompt named is read, never a re-read
-    // of the chat (#5).
-    const run = this.runs.get(address);
-    const typed = run?.state === "done" && run.keys !== "none" && run.prompt;
-    const n = typed ? null : this.startRead(address);
-    let text = null, problem = null;
-    try {
-      const h = typed ? { prompt: run.prompt, file: run.file ?? null, problem: null } : await this.reader(address);
-      if (h.prompt && !typed) this.store(address, n, h);
-      if (h.problem) problem = `Couldn't read its chat: ${h.problem}`;
-      else if (!h.prompt) problem = "No re-entry prompt in its last reply. Open the tab to see it.";
-      else if (!h.file) problem = "Its re-entry prompt names no full-prompt file (~/claude-notes/handoffs/…). Copy prompt copies it.";
-      else {
-        const r = await this.fullReader(address, h.file);
-        if (r.text) text = r.text; else problem = `Couldn't read the full prompt (${h.file}): ${r.problem}`;
-      }
-    } catch (e) { problem = String(e?.message ?? e); } finally { if (this.busy === mine) this.busy = null; }
-    if (!text) notify({ title: problem, level: "warning", timeout: 5000 });
-    else {
-      cx.write_to_clipboard(text);
-      notify({ title: "Full re-entry prompt copied to the clipboard", level: "info", timeout: 2000 });
-      this.flashCopied(cx, address, "full");
     }
     cx.notify?.();
   }
@@ -335,8 +303,6 @@ export class FinishedView {
           .when(canRe && optional, (el) => el.child(this.button("fin-reenter-all", running && run.extra ? "Re-entering…" : "Clear & re-enter + do all optional", false, t, startRun(ALL_OPTIONAL))))
           .when(hasPrompt, (el) => el.child(this.button("fin-copy", this.busy?.address === addr && this.busy.what === "copy" ? "Copying…" : copied("copy") ? "Copied" : "Copy prompt", !canRe, t,
             (_e, cx) => { if (this.busy?.address !== addr) cx.spawn((cx2) => this.copy(cx2, addr)); })))
-          .when(hasPrompt && Boolean(r?.file), (el) => el.child(this.button("fin-full", this.busy?.address === addr && this.busy.what === "full" ? "Copying…" : copied("full") ? "Copied" : "Copy full", false, t,
-            (_e, cx) => { if (this.busy?.address !== addr) cx.spawn((cx2) => this.copyFull(cx2, addr)); })))
           .when(run?.copyFailed, (el) => el.child(this.button("fin-copy-again", copied("again") ? "Copied" : "Copy again", false, t, (_e, cx2) => this.copyAgain(cx2, addr))))
           .child(this.button("fin-open", "Open tab", false, t, () => openAgent(addr))))
         .when(hasPrompt && !(typed && run.note), (el) => el.child(div().id("fin-hint").text_size(12).text_color(t.muted).child(canRe ? (optional ? `${HINT} ${HINT_OPTIONAL}` : HINT) : "Then type /clear in the tab and paste.")))
