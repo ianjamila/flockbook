@@ -82,7 +82,7 @@ Enter sends); the vertical tab list on the right shows each tab's program, statu
   same layout on the clipboard as text (with a "Copied" notice); **Mark seen** clears it.
 - **Finished**, under Needs you in the sidebar (with a count; shown when Settings → Workflow → hand-off marks is on):
   every tab that finished with a hand-off, from every workspace. Pick one to see its re-entry prompt, then
-  **Copy prompt** (or **Copy full** for the hand-off file it names), type `/clear` in that tab and paste. The tab
+  **Copy prompt**, type `/clear` in that tab and paste. The tab
   leaves the list once its new turn starts. **Open tab** goes to it.
 - A tab that finished with a **hand-off** ("Hand-off given") gets **Copy prompt** on its Overview card and its
   "Since you last looked" card: it copies the re-entry prompt from that tab's last reply without opening the tab.
@@ -124,9 +124,8 @@ Enter sends); the vertical tab list on the right shows each tab's program, statu
 - A reply that ends with a **re-entry prompt** (a quote or code block named "Re-entry prompt:" above it, called "ready to paste" under it, starting "Continue …", or answering a message that asked for one) gets
   **Copy all** on its footer line: one click puts the whole prompt on the clipboard, a small notice says it was
   copied, and the button says "Copied" for 2 seconds. Right-click the reply → **Copy re-entry prompt** does the same.
-- A short re-entry prompt that names its full version's file (`~/claude-notes/handoffs/<topic>.md`, any `…/handoffs/<name>.md`)
-  also gets **Copy full prompt** at the right end of that line: it copies the file, read on the tab's own machine.
-  Right-click the reply → **Copy full re-entry prompt**, and **Copy full** on a hand-off tab's Overview card, do the same.
+- There is no **Copy full** button (removed 12-15): a short re-entry prompt already names its full version's file
+  (`~/claude-notes/handoffs/<topic>.md`) and tells the new session to read it, so **Copy prompt** / **Copy all** is enough.
 - An MCP server's input request (for example Supabase's "destructive operations … Run it on project …?" before a
   migration) gets **Accept** and **Decline** on its card, with the server's name and its whole request. A press reads the
   terminal again first and sends the key only while that same request is still there with the terminal's selection on

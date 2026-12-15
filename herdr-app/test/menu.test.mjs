@@ -54,16 +54,16 @@ test("a split tab shows its panes; one pane with an agent shows the chat", () =>
   assert.equal(fake.shared["flockbook.screen"], "tab");
 });
 
-// Owner 12-03: a hand-off tab's menu offers Copy prompt / Copy full prompt / Clear & re-enter. Fails if the rows are missing
+// Owner 12-03: a hand-off tab's menu offers Copy prompt / Clear & re-enter (12-15: no Copy full prompt). Fails if the rows are missing
 // on a hand-off tab, show on any other tab, or offer a second Clear & re-enter while a run is on in that tab.
-test("a hand-off tab's menu leads with Copy prompt, Copy full prompt and Clear & re-enter", async () => {
+test("a hand-off tab's menu leads with Copy prompt and Clear & re-enter", async () => {
   const { reenterRuns, reentering } = await import("../mods/flockbook/state.js");
   reenterRuns.clear(); reentering.clear();
   const list = fake.spaces[0].tabs;
   const labels = () => tabItems(list[0], { agent: fake.agents[0], list }).filter(Boolean).map((i) => i.label);
   assert.ok(!labels().includes("Copy prompt"), "no hand-off: no rows");
   fake.shared["flockbook.handoff"] = { t1: true };
-  assert.deepEqual(labels().slice(0, 4), ["Copy prompt", "Copy full prompt", "Clear & re-enter", "Rename…"]);
+  assert.deepEqual(labels().slice(0, 3), ["Copy prompt", "Clear & re-enter", "Rename…"]);
   assert.equal(tabItems(list[0], { agent: fake.agents[0], list }).find((i) => i?.label === "Rename…").sep, true, "a line under the rows");
   reenterRuns.set("t1", { id: 1, state: "running", prompt: "Go." });
   assert.ok(labels().includes("Copy prompt") && !labels().includes("Clear & re-enter"), "a run is on: no second one");
@@ -72,7 +72,7 @@ test("a hand-off tab's menu leads with Copy prompt, Copy full prompt and Clear &
 
 // The popup closes at the click, so a row runs a mod command and the top bar (which has a task cx) does the work. Fails if
 // the click does the read in the closing popup (nothing reaches the clipboard) or the bar drops the command.
-test("Copy prompt / Copy full prompt rows copy through the top bar's command", async () => {
+test("the Copy prompt row copies through the top bar's command", async () => {
   const { command } = await import("../mods/flockbook/top.js");
   const { io } = await import("../mods/flockbook/menu-handoff.js");
   fake.shared["flockbook.handoff"] = { t1: true };
@@ -86,13 +86,10 @@ test("Copy prompt / Copy full prompt rows copy through the top bar's command", a
   const was = { ...io };
   try {
     io.reader = async () => ({ prompt: "Continue.", file: "/h/handoffs/x.md", seen: { agent: "claude", path: "/l" }, problem: null });
-    io.fullReader = async (_a, f) => (f === "/h/handoffs/x.md" ? { text: "FULL" } : { text: null, problem: "no" });
     let copied = null;
     const cx = Object.assign(fakeCx(), { write_to_clipboard: (s) => { copied = s; } });
     command("handoff-copy:t1", cx); await Promise.all(cx.tasks);
     assert.equal(copied, "Continue.");
-    command("handoff-full:t1", cx); await Promise.all(cx.tasks);
-    assert.equal(copied, "FULL");
     io.reader = async () => ({ prompt: null, file: null, seen: {}, problem: null });
     copied = null;
     command("handoff-copy:t1", cx); await Promise.all(cx.tasks);

@@ -114,6 +114,7 @@ Changed files:
 | `layouts/flockbook.json` | A top bar per screen, the tab-list column, the terminal grips; the `finished` screen (11-27). |
 | `themes/flockbook.json`, `themes/flockbook-light.json` | VS Code–style palette; a visible `selection` colour. |
 | `install.sh` | From a git checkout: builds the helper (`--build-helper`, asks in a terminal) or copies over an existing install (`--copy-only`, which backs up the mod, layout and each theme it replaces first and stops if a backup fails); switches to the layout (`--no-layout`); copies the status-line wrapper. `--dry-run` never builds. The release-zip path is unchanged. |
+| `finished.js`, `overview.js`, `chat.js`, `menu-handoff.js` (12-15, owner) | **Copy full** removed everywhere (Finished screen, Overview hand-off and Since cards, chat footer and its right-click row, tab menu): the short prompt names its hand-off file and says to read it first, so Copy prompt is enough. `handoff-read.js` `readFull` stays for the notch. Tests: `side-needs`, `chat`, `overview`, `menu` now check the button is gone. |
 | `keys.json` | ⌥⌘B tab list, ⌘⇧K keep the tab's name, ⌘⇧M its Move to … rows. |
 | `extras/` | `flockbook-statusline` (status-line wrapper) and `enable-statusline.mjs` (turns it on / off in a Claude Code settings.json). |
 | `test/stub/ui.mjs` | Fakes for `HoverCard`, `ScrollHandle`, `set_theme`. |

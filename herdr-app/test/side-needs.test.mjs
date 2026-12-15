@@ -105,7 +105,7 @@ const paint = (v) => { fake.shared["flockbook.handoff"] = marks; return v.render
 // then() (the builder API), so awaiting it would wait forever.
 const load = async (v) => { fake.shared["flockbook.handoff"] = marks; const cx = fakeCx(); v.tick(cx); await Promise.all(cx.tasks); };
 
-test("finished screen: the hand-off tabs, the picked one's prompt, Copy full only with a hand-off file", async () => {
+test("finished screen: the hand-off tabs, the picked one's prompt, and no Copy full (owner 12-15: Copy prompt names the file)", async () => {
   finishedSetup();
   const replies = { t4: "Done.\n\nRe-entry prompt:\n\n> Continue t4.\n> Full prompt: ~/claude-notes/handoffs/t4.md — read it first.", t6: "Done.\n\nRe-entry prompt:\n\n> Continue t6, no file." };
   const v = new FinishedView(fakeCx());
@@ -115,7 +115,7 @@ test("finished screen: the hand-off tabs, the picked one's prompt, Copy full onl
   assert.ok(byId(el, "fin-t4") && byId(el, "fin-t6") && !byId(el, "fin-t1"), "only the hand-off tabs, not the blocked one");
   assert.match(textOf(byId(el, "finished-detail")), /Continue t4\./);
   assert.match(textOf(byId(el, "finished-detail")), /Then type \/clear in the tab and paste\./);
-  assert.ok(byId(el, "fin-copy") && byId(el, "fin-full") && byId(el, "fin-open"));
+  assert.ok(byId(el, "fin-copy") && !byId(el, "fin-full") && byId(el, "fin-open"), "a hand-off file named: still no Copy full");
   byId(el, "fin-t6")._h.on_click({}, fakeCx());
   el = (await load(v), paint(v));
   assert.match(textOf(byId(el, "finished-detail")), /Continue t6, no file/);
@@ -717,28 +717,6 @@ test("finished screen: ffw_a_period_joins_a_bare_message_and_its_tail", async ()
   const v = await reenterView(doneLine("cleared_not_sent", { cleared: true, message: "pc did not answer in 21 s" }));
   await press(v, cx);
   assert.equal(textOf(byId(paintWith(v, cx), "fin-note")), `pc did not answer in 21 s. ${TAIL}`);
-});
-
-// Catches (#5): after a run that typed keys, Copy full re-read the chat (now the new conversation) and copied that
-// conversation's hand-off file, or none, instead of the one the owner saw.
-test("finished screen: copy_full_after_a_cleared_run_copies_the_file_its_own_prompt_named", async () => {
-  const cx = clipCx();
-  let v = await reenterView(doneLine("cleared_not_sent", { cleared: true }), { file: "~/claude-notes/handoffs/old.md" });
-  await press(v, cx);
-  cx.clip.length = 0;
-  const asked = [];
-  v.reader = async () => { throw new Error("must not re-read"); };
-  v.fullReader = async (_a, file) => { asked.push(file); return { text: `FULL ${file}` }; };
-  await press(v, cx, "fin-full");
-  assert.deepEqual([asked, cx.clip], [["~/claude-notes/handoffs/old.md"], ["FULL ~/claude-notes/handoffs/old.md"]]);
-  reenterRuns.clear(); reentering.clear();
-  v = await reenterView(doneLine("tab_busy", { keys: "none" }), { file: "~/claude-notes/handoffs/old.md" });
-  await press(v, cx);
-  cx.clip.length = 0; asked.length = 0;
-  v.reader = async () => ({ prompt: "P4 NEWER.", file: "~/claude-notes/handoffs/new.md", seen: SEEN, problem: null });
-  v.fullReader = async (_a, file) => { asked.push(file); return { text: `FULL ${file}` }; };
-  await press(v, cx, "fin-full");
-  assert.deepEqual(asked, ["~/claude-notes/handoffs/new.md"], "nothing typed: the newest read, as before");
 });
 
 // Catches (#5): the clipboard-failure and nothing-typed notes joined a bare message with no period.

@@ -1,25 +1,24 @@
-// The tab menu's hand-off rows (owner 12-03): "Copy prompt", "Copy full prompt" and "Clear & re-enter" for a tab whose last
+// The tab menu's hand-off rows (owner 12-03): "Copy prompt" and "Clear & re-enter" (12-15: no "Copy full prompt") for a tab whose last
 // reply gave a hand-off (asks.js handoffOf), without opening the tab. The popup closes at the click, so the rows run as
 // "flockbook.handoff-…:<terminal>" commands in the top bar (as "Move to …" does), whose task cx can write the clipboard.
 // The reads and the run are the Overview hand-off cards' own (handoff-read.js, reenter-run.js): one run per tab, shared
 // with the Finished screen, the Overview and the chat, and the helper checks the tab before any key goes.
 import { notify } from "herdr";
-import { readHandoff, readFull } from "./handoff-read.js";
+import { readHandoff } from "./handoff-read.js";
 import * as sidecar from "./sidecar.js";
 import { begin, reenter, canReenterRead, isRunning } from "./reenter-run.js";
 import { reenterRuns } from "./state.js";
 
-// How the prompt is read, the full prompt read, the run typed and the helper asked (tests replace them).
-export const io = { reader: readHandoff, fullReader: readFull, reenterer: sidecar.reenter, has: sidecar.hasCommand };
+// How the prompt is read, the run typed and the helper asked (tests replace them).
+export const io = { reader: readHandoff, reenterer: sidecar.reenter, has: sidecar.hasCommand };
 
-export const COMMANDS = { "handoff-copy": copyPrompt, "handoff-full": copyFull, "handoff-reenter": reenterFromMenu };
+export const COMMANDS = { "handoff-copy": copyPrompt, "handoff-reenter": reenterFromMenu };
 
 // The rows, for tabItems: none unless the tab's last reply gave a hand-off; no "Clear & re-enter" while a run is on.
 export function handoffItems(address, on) {
   if (!address || !on) return [];
   return [
     { label: "Copy prompt", act: "handoff", args: { cmd: "handoff-copy", address } },
-    { label: "Copy full prompt", act: "handoff", args: { cmd: "handoff-full", address } },
     isRunning(address) ? null : { label: "Clear & re-enter", act: "handoff", args: { cmd: "handoff-reenter", address } },
   ].filter(Boolean);
 }
@@ -53,25 +52,6 @@ export async function copyPrompt(cx, address) {
   if (!prompt) { notify({ title: problem ? `Couldn't read its chat: ${problem}` : "No re-entry prompt in its last reply. Open the tab to see it.", level: "warning", timeout: 4000 }); return; }
   cx.write_to_clipboard(prompt);
   notify({ title: "Re-entry prompt copied to the clipboard", level: "info", timeout: 2000 });
-}
-
-export async function copyFull(cx, address) {
-  if (noClip(cx, "copy")) return;
-  const run = typedRun(address);
-  let text = null, problem = null;
-  try {
-    const h = run ? { prompt: run.prompt, file: run.file ?? null, problem: null } : await io.reader(address);
-    if (h.problem) problem = `Couldn't read its chat: ${h.problem}`;
-    else if (!h.prompt) problem = "No re-entry prompt in its last reply. Open the tab to see it.";
-    else if (!h.file) problem = "Its re-entry prompt names no full-prompt file (~/claude-notes/handoffs/…). Copy prompt copies it.";
-    else {
-      const r = await io.fullReader(address, h.file);
-      if (r.text) text = r.text; else problem = `Couldn't read the full prompt (${h.file}): ${r.problem}`;
-    }
-  } catch (e) { problem = String(e?.message ?? e); }
-  if (!text) { notify({ title: problem, level: "warning", timeout: 5000 }); return; }
-  cx.write_to_clipboard(text);
-  notify({ title: "Full re-entry prompt copied to the clipboard", level: "info", timeout: 2000 });
 }
 
 // Clear & re-enter: the prompt is read at the click (the menu shows none), then the shared run reads it again and types
