@@ -40,7 +40,7 @@ let agent = { address: "t5", tab: "tb1", status: "done", title: "🔀 Webshop ch
 let bg = { shells: 1, agents: 0 }, ask = null, pr = null, handoff = false;
 const state = await loadMod("state.js", {
   herdr: { ...st, agents: () => [agent], panes: () => [], spaces: () => [], focused: () => null, appHome: () => "/x" },
-  "./asks.js": { askOf: () => ask, prOf: () => pr, bgOf: () => bg, bgWords: asks.bgWords, askMark: (k) => (k?.kind === "merge" ? { glyph: "🔀", group: "merge", word: "ready to merge", tip: "x" } : null), handoffOf: () => handoff },
+  "./asks.js": { askOf: () => ask, prOf: () => pr, bgOf: () => bg, bgWords: asks.bgWords, askMark: (k) => (k?.kind === "merge" ? { glyph: "🔀", group: "merge", word: "ready to merge", tip: "x" } : null), handoffOf: () => handoff, endedOf: () => false },
 });
 let ss = state.subStatus(tab);
 eq("🔀 after 'merge' + a shell: Merging", ss?.key, "merging");
@@ -55,6 +55,23 @@ eq("🔀 after 'merge', nothing running: Done", [ss?.key, ss?.background, state.
 bg = { shells: 1, agents: 0 }; pr = { pr: 1916, state: "MERGED" };
 ss = state.subStatus(tab);
 eq("🔀 + shell but GitHub says merged: merged, not working", [ss?.key, ss?.background], ["merged", false]);
+// 12-15: a tab whose title still has 🔀, GitHub says merged / closed, and whose last reply gave a hand-off is Finished
+// (it gave the re-entry prompt); without a hand-off it stays merged / closed only.
+const fin = () => state.finished().map((x) => x.address);
+agent = { ...agent, status: "done" }; bg = null; handoff = true; pr = { pr: 1915, state: "MERGED" };
+eq("🔀 + merged + hand-off: finished() lists it", fin(), ["t5"]);
+ss = state.subStatus(tab);
+eq("🔀 + merged + hand-off: Hand-off given, owner's, actions", [ss?.key, ss?.owner, ss?.glyphs, ss?.hint], ["handoff", true, "🔀🤝", "🔀 merged #1915 · 🤝 hand-off given"]);
+pr = { pr: 1915, state: "CLOSED" };
+eq("🔀 + closed + hand-off: finished() lists it", fin(), ["t5"]);
+handoff = false;
+eq("🔀 + closed, no hand-off: not finished", fin(), []);
+pr = { pr: 1915, state: "MERGED" };
+eq("🔀 + merged, no hand-off: not finished, only merged", [fin(), state.overlays(agent).map((o) => o.group)], [[], ["merged"]]);
+agent = { ...agent, status: "working" }; handoff = true;
+eq("🔀 + merged + hand-off but still working: only merged", state.overlays(agent).map((o) => o.group), ["merged"]);
+agent = { ...agent, status: "done" }; handoff = false; bg = { shells: 1, agents: 0 };
+
 pr = null; ask = { kind: "merge" };
 ss = state.subStatus(tab);
 eq("still asking for 'merge' + a shell: Ready to merge, owner's", [ss?.key, ss?.owner, ss?.background], ["merge", true, false]);
