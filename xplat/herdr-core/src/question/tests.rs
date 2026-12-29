@@ -2480,3 +2480,75 @@ fn claude_session_name_rule_under_picker() {
     assert!(claude_review_exact(&r, &a, &review("──────────────────── Flockbook plus PR 1 continuation ─")), "name rule review: matches");
     assert!(!claude_review_exact(&r, &a, &review("some text")), "name rule review: other text refuses");
 }
+
+/// Claude Code 2.1.332 cuts a question longer than 2000 characters (UTF-16, as JavaScript counts) after character
+/// 2000 and draws "…" there (live 2026-12-29: a merge question of 2780 characters). The log has the whole text, so
+/// every answer was refused with "The question on screen changed before the answer went in".
+#[test]
+fn claude_hook_exact_cut_question() {
+    let line = "R1-B1 · FOLLOW-UP · a finding with some words about why it was not fixed here 🙂\n";
+    let text = format!("Merge #7? (ask-1)\n\n{}Ready to merge", line.repeat(30));
+    assert!(text.encode_utf16().count() > 2000);
+    let request = |text: &str| hooked("toolu_cut", json!([{"question": text,"header":"Merge","multiSelect":false,"options":[
+        {"label":"Merge (Recommended)","description":"Approve what is shown."},{"label":"Not yet","description":"Do not merge now."}]}]));
+    // As drawn: every line behind the quote bar, wrapped at 60 columns.
+    let screen = |shown: &str| {
+        let mut s = String::from("❯ the prompt\n────────────────────\n ☐ Merge\n\n");
+        for l in shown.split('\n') {
+            let cs: Vec<char> = l.chars().collect();
+            if cs.is_empty() {
+                s.push_str("│\n");
+            }
+            for part in cs.chunks(60) {
+                s.push_str(&format!("│ {}\n", part.iter().collect::<String>()));
+            }
+        }
+        s + "\n❯ 1. Merge (Recommended)\n     Approve what is shown.\n  2. Not yet\n     Do not merge now.\n  3. Type something.\n────────────────────\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+    };
+    let first = |n: usize| String::from_utf16(&text.encode_utf16().take(n).collect::<Vec<_>>()).expect("no pair split");
+    let q = request(&text);
+    let e = |s: &str| ex(&q, 0, s, None, FieldFocus::Auto, None);
+    let cut = screen(&format!("{}…", first(2000)));
+    assert!(e(&cut), "cut question: the first 2000 characters and … match");
+    assert!(e(&screen(&text)), "cut question: the whole text still matches");
+
+    // The answer goes in: one key, "1".
+    let agent = tui_agent("claude", Some("sess-1"));
+    let live = Live::new(tui_pane(agent.clone()), &cut);
+    live.on(|_, l| l.set("● Merged."));
+    let r = answer_question(&live, "w1:p1", &q, &[ans(&[0])], Some(&gate(&agent, yes())));
+    assert!(r.is_ok() && live.sent(0) == ["1"], "cut question: the pick is typed ({:?}, {r:?})", live.sent(0));
+
+    // Still exact: only that one cut, of that one text.
+    assert!(!e(&screen(&first(2000))), "cut without … -> no match");
+    assert!(!e(&screen(&format!("{}…", first(1990)))), "cut somewhere else -> no match");
+    assert!(!e(&screen(&format!("{}…", first(2000).replace("(ask-1)", "(ask-2)")))), "another question, cut -> no match");
+    assert!(!e(&cut.replace("2. Not yet", "2. Not now")), "another option under the cut text -> no match");
+    let short = first(2000);
+    assert!(!ex(&request(&short), 0, &cut, None, FieldFocus::Auto, None), "a text of 2000 is not cut: its own screen has no …");
+
+    // Two questions alike in their first 2000 characters: the screen cannot tell which one is open, so no key.
+    let two = hooked("toolu_cut2", json!([
+        {"question": format!("{text} A"),"header":"Merge","multiSelect":false,"options":[{"label":"Yes","description":""},{"label":"No","description":""}]},
+        {"question": format!("{text} B"),"header":"Again","multiSelect":false,"options":[{"label":"Yes","description":""},{"label":"No","description":""}]}]));
+    let s = cut.replace(" ☐ Merge", "←  ☐ Merge  ☐ Again  ✔ Submit  →").replace("Merge (Recommended)", "Yes").replace("     Approve what is shown.\n", "").replace("Not yet", "No").replace("     Do not merge now.\n", "");
+    assert!(ex(&two, 0, &s, None, FieldFocus::Auto, None) && !shows_plain(&two, 0, &s), "two questions alike up to the cut: refused");
+}
+
+/// 2.1.332's review screen cuts a question's text after character 2000 too (live 2026-12-29): the picks went in, and
+/// the last key was refused, leaving the review open in the terminal.
+#[test]
+fn claude_review_cut_question() {
+    let text = format!("Test A?\n{}", "Finding: a made-up note with enough words to fill the line.\n".repeat(40));
+    let first = |n: usize| text.chars().take(n).collect::<String>();
+    let opts = json!([{"label":"Alpha","description":"a"},{"label":"Beta","description":"b"}]);
+    let q = hooked("toolu_rcut", json!([{"question":text,"header":"One","multiSelect":false,"options":opts},{"question":"Test B?","header":"Two","multiSelect":false,"options":opts}]));
+    let a = [ans(&[0]), ans(&[1])];
+    let review = |shown: &str| {
+        let body: Vec<String> = shown.split('\n').enumerate().map(|(i, l)| format!(" │ {} {l}", if i == 0 { "●" } else { " " })).collect();
+        format!("────────────────────\n←  ☒ One  ☒ Two  ✔ Submit  →\n\nReview your answers\n\n{}\n   → Alpha\n ● Test B?\n   → Beta\n\n❯ 1. Submit answers\n  2. Cancel", body.join("\n"))
+    };
+    assert!(claude_review_exact(&q, &a, &review(&format!("{}…", first(2000)))), "review: the cut text matches");
+    assert!(!claude_review_exact(&q, &a, &review(&format!("{}…", first(1990)))), "review: cut somewhere else -> no match");
+    assert!(!claude_review_exact(&q, &[ans(&[1]), ans(&[1])], &review(&format!("{}…", first(2000)))), "review: another pick -> no match");
+}
