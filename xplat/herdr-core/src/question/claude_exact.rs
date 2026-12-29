@@ -110,6 +110,29 @@ pub fn drop_quote_bar<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 }
 re!(submit_re, r"^(?:❯|\s)\s*Submit\s*$");
 
+/// How much of a question's text Claude Code 2.1.332 draws (UTF-16 units, as JavaScript counts): a longer text is
+/// cut right there, with "…" after it (live 2026-12-29: 2780 characters, cut after 2000).
+pub(crate) const TEXT_MAX: usize = 2000;
+
+/// The question text as the picker can draw it, whitespace dropped: the whole text, and for one longer than
+/// `TEXT_MAX` also its cut form. Only that exact cut: a "…" anywhere else is no match. The id of the request comes
+/// from the log, and the rows below the text are compared in full either way.
+fn shown_texts(text: &str) -> Vec<String> {
+    let mut out = vec![bare(text)];
+    let (mut units, mut end) = (0, None);
+    for (i, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > TEXT_MAX {
+            end = Some(i);
+            break;
+        }
+    }
+    if let Some(end) = end {
+        out.push(format!("{}…", bare(&text[..end])));
+    }
+    out
+}
+
 re!(name_rule_re, r"^─{3,} (.+) ─+$");
 
 /// A named session (sent to Claude Code's background service, or renamed) draws its name in a rule at the very
@@ -226,7 +249,7 @@ pub fn claude_exact(
         }
     }
     let mut r = Rows { run: Run { chars, pos: 0 }, starts, region: &region, row_lines: HashSet::new(), line_end: 0 };
-    if !r.run.take(&bare(&want.text)) {
+    if !shown_texts(&want.text).iter().any(|t| r.run.take(t)) {
         return false;
     }
     let mut marks: Vec<usize> = vec![];
@@ -385,7 +408,7 @@ pub fn claude_review_exact(q: &QuestionRequest, answers: &[QuestionAnswer], scre
     let mut run = Run { chars, pos: 0 };
     let line = |run: &mut Run, lit: &str| starts.contains(&run.pos) && run.take(lit);
     for (k, a) in q.questions.iter().zip(answers) {
-        if !(line(&mut run, "●") && run.take(&bare(&k.text)) && line(&mut run, "→")) {
+        if !(line(&mut run, "●") && shown_texts(&k.text).iter().any(|t| run.take(t)) && line(&mut run, "→")) {
             return false;
         }
         for (j, alts) in review_parts(k, a).iter().enumerate() {
