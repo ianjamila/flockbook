@@ -432,6 +432,51 @@ fn turn_started_during_checks_is_tab_busy() {
     rig.nothing_sent();
 }
 
+/// Claude's screen for a finished turn whose background shell still runs, as Claude Code 2.1.332 draws it.
+fn leftover_shell(rig: &Rig) {
+    rig.record("old", "shell");
+    rig.fake.set_terminals(vec![claude("t1", "working", "working")]);
+    let (dir, start) = (rig.sessions(), rig.start.clone());
+    // Measured on 2.1.332 and 2.1.357: the shell outlives the /clear, so the new conversation's record says `shell` too,
+    // while the core's status is idle.
+    rig.on_clear(move |_| write_record(&dir, &start, "new", "shell"));
+}
+
+/// Catches (owner 12-29, #470): "The tab is busy" on a finished tab with a hand-off because a background shell still
+/// runs (the core says `working`, the record `shell`); and a tab cleared but left without its prompt, because the
+/// record of the new conversation says `shell`, never `idle`.
+#[test]
+fn leftover_shell_is_not_busy_and_gets_its_prompt() {
+    let rig = Rig::new();
+    leftover_shell(&rig);
+    check(&rig.go(PROMPT), "sent", json!(true), "yes");
+    assert_eq!(rig.sent(), ["/clear", PROMPT]);
+    assert_eq!(rig.fake.calls("terminal.send")[1]["if"], "idle", "the prompt send is still guarded");
+}
+
+/// Catches: the leftover-shell exception letting a `/clear` into a turn that started during the checks (the record goes
+/// `busy`), or onto a question on screen (the core says `blocked`).
+#[test]
+fn leftover_shell_with_a_new_turn_or_a_question_is_tab_busy() {
+    let rig = Rig::new();
+    leftover_shell(&rig);
+    let (dir, start) = (rig.sessions(), rig.start.clone());
+    rig.fake.on_call(Some(Arc::new(move |_, st| {
+        if st.calls.iter().any(|(c, _)| c == "terminal.attach") {
+            write_record(&dir, &start, "old", "busy");
+        }
+    })));
+    refused(&rig.go(PROMPT), "tab_busy");
+    assert_eq!(rig.fake.calls("terminal.attach").len(), 1, "the paint was taken first");
+    rig.nothing_sent();
+
+    let rig = Rig::new();
+    leftover_shell(&rig);
+    rig.fake.set_terminals(vec![claude("t1", "blocked", "question")]);
+    refused(&rig.go(PROMPT), "tab_busy");
+    rig.nothing_sent();
+}
+
 /// Catches: an empty or command-like prompt typed (a `/` line runs a command, `!` a shell line, `#` a memory note),
 /// and a prompt that merely starts with `-` refused.
 #[test]

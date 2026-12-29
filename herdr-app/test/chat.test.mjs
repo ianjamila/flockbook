@@ -646,6 +646,10 @@ test("a tab's chat: no Clear & re-enter while the tab works", async () => {
   v.reenterer = async (...a) => { calls.push(a); return { lines: [{ type: "done", result: "sent", message: "m", keys: "yes" }], error: null }; };
   v.startReenter(Object.assign(fakeCx(), { write_to_clipboard: () => {} }));
   assert.equal(reenterRuns.has("t1"), false); assert.equal(calls.length, 0);
+  // Catches (owner 12-29, #470): no button on a finished tab because its background shell still runs (Herdr says "working").
+  const { KEY_ENDED } = await import("../mods/flockbook/asks.js");
+  fake.shared[KEY_ENDED] = { t1: true };
+  try { assert.match(textOf(byId(v.render(cx), "chat-reenter")), /Clear & re-enter/); } finally { delete fake.shared[KEY_ENDED]; }
   reentering.clear(); reenterRuns.clear();
 });
 

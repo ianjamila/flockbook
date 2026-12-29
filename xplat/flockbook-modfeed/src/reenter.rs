@@ -219,6 +219,23 @@ fn refresh_cache(terminal: &str, procs: &[Proc], client: &HcClient, cache: Optio
     let _ = locate::recheck(terminal, &ws, &mut resolver, Some(cache), now_s);
 }
 
+/// Whether the pid record says no turn runs: `idle`, or `shell` (the turn ended and only a background command it left
+/// still runs; the command outlives a `/clear`, so the new conversation's record says `shell` too).
+fn no_turn(record: Option<&str>) -> bool {
+    matches!(record, Some("idle" | "shell"))
+}
+
+/// Whether the tab's turn is over, by the core's status and the pid record together. The core says `working` for a
+/// finished turn whose background command still runs (Claude Code 2.1.332), so there the record decides: `shell`, never
+/// `busy`. `blocked` is always a tab that waits for an answer.
+fn turn_over(core: AgentStatus, record: Option<&str>) -> bool {
+    match core {
+        AgentStatus::Blocked => false,
+        AgentStatus::Working => record == Some("shell"),
+        _ => no_turn(record),
+    }
+}
+
 /// `run_with_need` with the time `NEED_MS` asks for.
 #[allow(clippy::too_many_arguments)]
 pub fn run(terminal: &str, found: &locate::Found, procs: &[Proc], client: &HcClient, text: &str, expect_path: &str, cache: Option<&Path>, wait: Wait, deadline: Instant) -> Answer {
@@ -266,10 +283,11 @@ pub fn run_with_need(
     if stem != Some(old.session.as_str()) || found.raw != found.path {
         return refuse("changed", CHANGED);
     }
-    // 4. The tab is idle: not working, not waiting, no approval or question on screen.
+    // 4. The turn is over: not working, not waiting, no approval or question on screen. A background command it left
+    // running is not work (`turn_over`).
     let io = Io::new(client, deadline);
     let busy = refuse("tab_busy", "The tab is busy: Claude is working or waiting for an answer.");
-    if pane.agent.as_ref().is_some_and(|a| matches!(a.status, AgentStatus::Working | AgentStatus::Blocked)) {
+    if !pane.agent.as_ref().is_some_and(|a| turn_over(a.status, old.status.as_deref())) {
         return busy;
     }
     if cards::look(pane, &io, found.path.as_deref().map(Path::new)).0.is_some() {
@@ -289,12 +307,12 @@ pub fn run_with_need(
         Boxed::Text => return refuse("box_not_empty", "The tab's box has text in it."),
         Boxed::NoBox => return refuse("no_box", "Flockbook cannot find Claude's input box on the tab's screen."),
     }
-    // 7. A10: right before the send, still idle (a turn may have started during the checks), by the agent's status
+    // 7. A10: right before the send, the turn still over (a turn may have started during the checks), by the agent's status
     // and by its own record.
     let Some(now) = keygate::fresh_agent(&Io::new(client, deadline), pane.agent.as_ref().expect("claude, checked above"), &pane.id) else {
         return from_done(cards::refused(pane));
     };
-    if matches!(now.status, AgentStatus::Working | AgentStatus::Blocked) || read_pid_record(dir, *pid, procs).is_none_or(|r| r.status.as_deref() != Some("idle")) {
+    if !read_pid_record(dir, *pid, procs).is_some_and(|r| turn_over(now.status, r.status.as_deref())) {
         return busy;
     }
     let left = deadline.saturating_duration_since(Instant::now());
@@ -335,12 +353,12 @@ fn core_settled(client: &HcClient, deadline: Instant, pane: &Pane) -> bool {
 fn after_clear(found: &locate::Found, procs: &[Proc], client: &HcClient, text: &str, wait: Wait, deadline: Instant, record: (i32, &str), old: &PidRecord) -> Answer {
     let pane = &found.pane;
     let (pid, dir) = record;
-    // The new conversation: another session, idle, in the same process (a changed start is another process), and the
+    // The new conversation: another session, no turn in it, in the same process (a changed start is another process), and the
     // core's own status for the tab Idle too (it follows the record by ~80 ms: final review I4).
     let end = (Instant::now() + wait.limit).min(deadline);
     let new = loop {
         if let Some(r) = read_pid_record(dir, pid, procs) {
-            if r.session != old.session && r.status.as_deref() == Some("idle") && r.proc_start == old.proc_start && (Instant::now() >= deadline || core_settled(client, deadline, pane)) {
+            if r.session != old.session && no_turn(r.status.as_deref()) && r.proc_start == old.proc_start && (Instant::now() >= deadline || core_settled(client, deadline, pane)) {
                 break r.session;
             }
         }

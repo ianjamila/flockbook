@@ -4,7 +4,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { theme, run, shared, settings, notify } from "herdr";
-import { currentAgent, machineOf, icon, SPIN_MS, FADE, shownScreen, watchEdge, noteWindowHeight, KEY_WIN_H, reenterRuns } from "./state.js";
+import { currentAgent, statusNow, machineOf, icon, SPIN_MS, FADE, shownScreen, watchEdge, noteWindowHeight, KEY_WIN_H, reenterRuns } from "./state.js";
 import { Appear } from "./motion.js";
 import { now, record, flush, loadTiming } from "./timing.js";
 import * as sidecar from "./sidecar.js";
@@ -347,7 +347,7 @@ export class ChatView {
   }
   startReenter(cx) {
     const address = this.address, read = this.newestRead();
-    if (!address || currentAgent()?.status === "working" || !canReenterRead(read, reenterRuns.get(address), this.reenterHelper.value)) return;
+    if (!address || statusNow(currentAgent()) === "working" || !canReenterRead(read, reenterRuns.get(address), this.reenterHelper.value)) return;
     if (typeof cx?.write_to_clipboard !== "function") { notify({ title: "Couldn't re-enter: no clipboard here. Use Copy all and paste it after /clear.", level: "warning", timeout: 3000 }); return; }
     const started = begin(address, read);
     if (!started) return;
@@ -365,8 +365,9 @@ export class ChatView {
     const address = this.address;
     if (!address) return null;
     const run = reenterRuns.get(address), busy = run?.state === "running";
-    // Not while the tab works: /clear would go into a running turn.
-    const allowed = currentAgent()?.status !== "working" && canReenterRead(this.newestRead(), run, this.reenterHelper.value);
+    // Not while the tab works: /clear would go into a running turn. A finished turn whose shell still runs is not work
+    // (statusNow; owner 12-29, #470).
+    const allowed = statusNow(currentAgent()) !== "working" && canReenterRead(this.newestRead(), run, this.reenterHelper.value);
     const note = run?.state === "done" && run.note ? run : null;
     if (!busy && !allowed && !note) return null;
     return h_flex().w_full().px(16).pt(8).justify_center().on_mouse_down("left", stop)

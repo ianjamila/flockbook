@@ -7,7 +7,7 @@
 import { randomBytes } from "crypto";
 import { exec, readTextFile, writeTextFile, shared, setShared, appHome, focused, window } from "herdr";
 import { quietGet, quietSet } from "./quiet.js";   // the writer claim and the tab in front: no redraw (owner 12-04 lag)
-import { machineOf, sessionTitle, needing, needReason, finished, overlays, shownScreen, currentAgent, reenterRuns, openAgent } from "./state.js";
+import { machineOf, statusNow, sessionTitle, needing, needReason, finished, overlays, shownScreen, currentAgent, reenterRuns, openAgent } from "./state.js";
 import { agents, withSnapshot } from "./parked.js";
 import { setting } from "./config.js";
 import { alertOn, readNotchFlag, setAlert, KEY_NOTCH_PROBLEM } from "./alerts.js";
@@ -763,7 +763,7 @@ async function reenterRun(c) {
   const [has, r] = await Promise.all([Promise.resolve().then(() => deps.hasCommand("reenter")).catch(() => false), Promise.resolve().then(() => deps.readHandoff(address)).catch(() => null)]);
   if (!fresh()) return;
   if (!clip) return say(COPY_FAILED);
-  const working = deps.agents().find((a) => a.address === address)?.status === "working";
+  const working = statusNow(deps.agents().find((a) => a.address === address)) === "working";   // not a finished turn whose shell still runs
   if (working || !r || r.problem || r.prompt !== binding.prompt || r.seen?.path !== binding.path || !canReenterRead(r, reenterRuns.get(address), has)) return say(REQUEST_CHANGED);
   if (mem.ids.get(id) !== binding) return;
   const started = begin(address, r);

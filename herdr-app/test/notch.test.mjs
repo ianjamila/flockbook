@@ -1391,6 +1391,20 @@ test("reenter refuses a tab that is working again, a helper without it, and no c
   { const { w, a, note } = await finishedScene(); const c = clickOn(w, note, "reenter"); post(w, c); await fireWith(a, w, 2000, {}); assert.equal(calls(w, "reenter").length, 0); assert.equal(a.state.mem.results.get(c.nonce).text, COPY_FAILED); }
 });
 
+// Catches (owner 12-29, #470): the Ready row's Clear & re-enter refused on a finished tab whose background shell still
+// runs (Herdr says "working" for it; asks.js KEY_ENDED says the turn is over).
+test("reenter goes from the Ready row of a finished tab whose shell still runs", async () => {
+  const { KEY_ENDED } = await import("../mods/flockbook/asks.js");
+  const { w, a, cx } = await finishedScene();
+  w.agents = [{ ...FIN, status: "working" }];
+  await fireWith(a, w, 2000, cx);
+  const go = async (t) => { const c = clickOn(w, lastState(w).glance.ready[0], "reenter"); post(w, c); await fireWith(a, w, t, cx); };
+  await go(2500);
+  assert.equal(calls(w, "reenter").length, 0, "a turn that runs: refused");
+  fakeHerdr.fake.shared[KEY_ENDED] = { t3: true };
+  try { await go(3000); assert.equal(calls(w, "reenter").length, 1); } finally { delete fakeHerdr.fake.shared[KEY_ENDED]; }
+});
+
 test("reenter while a run is already on in that tab: nothing starts", async () => {
   const { w, a, cx, note } = await finishedScene();
   reenterRuns.set("t3", { id: 99, state: "running", prompt: HAND.prompt, seen: HAND.seen });
