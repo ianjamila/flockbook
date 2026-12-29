@@ -4,7 +4,7 @@ import fs from "node:fs";
 const src = fs.readFileSync(MOD + "asks.js", "utf8");
 const a = src.indexOf("const RULE"), b = src.indexOf("const CHECK_MS");
 const shared = () => null;
-const { pendingAsk, mergedHint, backgroundWork, newQuestions, keepLog } = new Function("shared", src.slice(a, b).replaceAll("export ", "") + "; return { pendingAsk, mergedHint, backgroundWork, newQuestions, keepLog };")(shared);
+const { pendingAsk, mergedHint, nextTabPr, backgroundWork, newQuestions, keepLog } = new Function("shared", src.slice(a, b).replaceAll("export ", "") + "; return { pendingAsk, mergedHint, nextTabPr, backgroundWork, newQuestions, keepLog };")(shared);
 let bad = 0;
 const eq = (n, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", n, ok ? "" : `→ ${JSON.stringify(got)}`); };
 const R = "─".repeat(60), stat = "  you:\\~ | HOME x\n  Opus 5.5";
@@ -67,6 +67,14 @@ eq("answered: prompt after it", pendingAsk(`  Say "OK" to go.\n\n❯ OK\n\n⏺ R
 eq("merged hint", mergedHint(`  Head abc · items none · repo acme/webshop\n  🔀 Ready to merge #1821 — say "merge"\n\n❯ merge\n\n  #1821 is merged (commit b9426910f). It went through the merge queue.\n${box()}`), { pr: 1821, repo: "acme/webshop" });
 eq("merged #N", mergedHint(`  I merged #1790 a minute ago.\n${box()}`), { pr: 1790, repo: null });
 eq("no merge on screen", mergedHint(`  #1816 is ready.\n${box()}`), null);
+// Owner 12-14: after the "merge" click on #166, a "#158 merged" line in the hand-off made the tab "merged #158 · Finished".
+const ASK166 = { kind: "merge", pr: 166 };
+const pinned = nextTabPr({ pr: 158, repo: "o/r", state: "MERGED" }, ASK166, `  Head abc · items none · repo o/r\n  🔀 Ready to merge #166 — say "merge"\n${box()}`);
+eq("a merge ask replaces a PR kept from before a /clear", pinned, { pr: 166, repo: "o/r", fromAsk: true });
+eq("an older '#158 merged' line does not move a pinned PR", nextTabPr(pinned, null, `  (item 5 PR #158 merged de173a3)\n${box()}`), pinned);
+eq("'#166 is merged' keeps the pinned PR (GitHub settles it)", nextTabPr({ ...pinned, state: "OPEN" }, null, `  #166 is merged.\n${box()}`), { ...pinned, state: "OPEN" });
+eq("unpinned: a merged line still names the PR", nextTabPr(null, null, `  I merged #1790 a minute ago.\n${box()}`), { pr: 1790, repo: null });
+eq("same PR asked again keeps its GitHub state", nextTabPr({ pr: 166, repo: "o/r", state: "OPEN", checked: 1 }, ASK166, `repo o/r`), { pr: 166, repo: "o/r", state: "OPEN", checked: 1, fromAsk: true });
 
 // Work still running after the turn ended (owner 18:18): the footer under the input box.
 const FOOT = (extra) => `⏺ #1825 is first in the merge queue.\n\n✻ Brewed for 20s · done 6:17 PM · 1 shell still running\n\n${R}\n❯ \n${R}\n  you:\\~ | HOME x\n  Opus 5.5 | effort:high\n${extra}`;

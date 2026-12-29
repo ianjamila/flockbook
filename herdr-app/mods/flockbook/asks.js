@@ -491,6 +491,20 @@ export function mergedHint(screen) {
   const repo = [...s.matchAll(REPO)].pop()?.[1] ?? null;
   return { pr: Number(m[1] ?? m[2]), repo };
 }
+// The PR a 🔀 tab is about, from what was kept (`old`), the reply's pending ask and the screen. A merge ask names
+// it and pins it (`fromAsk`); after that only another merge ask moves it. A "#N merged" line elsewhere on screen
+// (an earlier PR in a hand-off or a re-entry prompt) moves only an unpinned PR (owner 12-14: after the "merge"
+// click on #166, a "#158 merged" line in the hand-off made the tab read "merged #158 · Finished" while #166 was
+// still in the merge queue; the kept PR had also outlived a /clear in the same terminal).
+export function nextTabPr(old, ask, screen) {
+  if (ask?.kind === "merge") {
+    const repo = [...String(screen ?? "").matchAll(REPO)].pop()?.[1] ?? null;
+    return old?.pr === ask.pr ? { ...old, fromAsk: true, repo: repo ?? old.repo ?? null } : { pr: ask.pr, repo, fromAsk: true };
+  }
+  const hint = mergedHint(screen);
+  if (!hint || (old && old.pr === hint.pr) || old?.fromAsk) return old ?? null;
+  return { pr: hint.pr, repo: hint.repo ?? old?.repo ?? null };
+}
 // <now>
 // What a tab works on, in plain words, for the Overview (owner 11-12: "show me in layman terms what each tab is
 // working on"; picked: a "Now:" line on each card + a hover with the last steps). From the screen the tick reads
@@ -677,8 +691,7 @@ async function tickOnce() {
       // asks on: the 🔀 is that setup's tab-title mark).
       if (!opts.pipeline || !hasMergeMark(a)) continue;
       const old = prsWas[a.address] ?? null;
-      const hint = ask?.kind === "merge" ? { pr: ask.pr, repo: [...r.stdout.matchAll(REPO)].pop()?.[1] ?? null } : r.code === 0 ? mergedHint(r.stdout) : null;
-      prs[a.address] = hint && (!old || old.pr !== hint.pr) ? { pr: hint.pr, repo: hint.repo ?? old?.repo ?? null } : old;
+      prs[a.address] = ask?.kind === "merge" || r.code === 0 ? nextTabPr(old, ask, r.stdout) : old;
       if (!prs[a.address]) { delete prs[a.address]; continue; }
       // The session's folder, for gh: only on this Mac (another machine's folders aren't here; its repo still works).
       const dir = r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null;
