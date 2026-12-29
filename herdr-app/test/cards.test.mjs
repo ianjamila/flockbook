@@ -4,7 +4,7 @@ import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { agent, space, passBlockGrace } from "./fixtures.mjs";
-import { Cards, wanted, answersFor } from "../mods/flockbook/cards.js";
+import { Cards, wanted, answersFor, questionParts } from "../mods/flockbook/cards.js";
 import { NeedsView } from "../mods/flockbook/needs.js";
 
 const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
@@ -88,6 +88,36 @@ test("question card: one question at a time; a one-choice pick goes on; Back; Se
   const i = acts[0].indexOf("--answers");
   assert.deepEqual(JSON.parse(acts[0][i + 1]), [{ picks: [1] }, { picks: [0, 2] }]);
   assert.ok(acts[0].includes("toolu_q"));
+});
+
+// Owner 12-29: "it's so long i have to scroll down a long way": a merge ask's review rulings pushed its answers off screen.
+const row = (id, decision, category, why) => `${id} · ${decision} · BLOCKING · ${category} · by arbiter · content 58d35e3f8f09 · "A title" · why: ${why}`;
+const askText = (...rows) => ["Merge #12? (ask-e96e24efade5)", "", "What was done: A fix.", "Claude recommends merge because all tests pass.", "Rulings 5cf66d1c37ce", ...rows,
+  "Areas P-path", "Head 9e1c0970b848 · items 1ec222381938 · repo a/b", "🔀 Ready to merge #12 — say \"merge\""].join("\n");
+
+test("questionParts: a merge ask's rulings fold to one line that counts them and names a sensitive one; all other text stays", () => {
+  const rows = [row("R1-B3", "FOLLOW-UP", "broken-behaviour", "one"), row("R1-B4", "REJECT", "security", "two"), row("R2-B1", "FOLLOW-UP", "bug", "three")];
+  const text = askText(...rows), parts = questionParts(text);
+  assert.deepEqual(parts.map((p) => Boolean(p.fold)), [false, true, false]);
+  assert.equal(parts[1].fold, "3 review findings not fixed here: 2 follow-up, 1 rejected · includes security");
+  assert.equal(parts.map((p) => p.text).join("\n"), text, "nothing is lost");
+  assert.match(parts[2].text, /^Areas P-path\nHead 9e1c0970b848/);
+  assert.equal(questionParts(askText(rows[0]))[1].fold, "1 review finding not fixed here: 1 follow-up");
+  // Any other shape is shown whole: a header alone, rows alone, a normal question.
+  for (const s of [askText(), rows.join("\n"), "Pick a color?", ""]) assert.deepEqual(questionParts(s), [{ text: s }]);
+});
+
+test("question card: the rulings open and close on a press; a new question starts closed", async () => {
+  const merge = (request) => ({ ...question, request, question: { ...question.question, questions: [{ header: "Merge", text: askText(row("R1-B3", "FOLLOW-UP", "bug", "the long reason")), options: [{ label: "Merge" }, { label: "Not yet" }] }] } });
+  cardNow = merge("m1");
+  const cx = fakeCx(); const c = new Cards(); await c.poll(cx, "t1", true);
+  const press = () => byId(c.view("t1", T), "card-q0-fold")._h.on_click({}, cx);
+  assert.doesNotMatch(textOf(c.view("t1", T)), /the long reason/);
+  assert.match(textOf(c.view("t1", T)), /What was done.*1 review finding not fixed here.*Head 9e1c0970b848.*Ready to merge #12.*Not yet/s);
+  press(); assert.match(textOf(c.view("t1", T)), /the long reason/);
+  press(); assert.doesNotMatch(textOf(c.view("t1", T)), /the long reason/);
+  press(); cardNow = merge("m2"); await c.poll(cx, "t1", true, true);
+  assert.doesNotMatch(textOf(c.view("t1", T)), /the long reason/);
 });
 
 test("a question with unread ones: Show all reads every question (card --all), then Send answer shows", async () => {

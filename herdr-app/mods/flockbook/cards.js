@@ -101,6 +101,30 @@ export function draftFor(question, picks, others) {
   });
 }
 
+// A question's text in parts: { text }, or { text, fold } for a part drawn as the one line `fold` until it is pressed.
+// Only a pipeline merge ask's rulings fold ("Rulings <digest>", then a "R1-B3 · FOLLOW-UP · BLOCKING · <category> · …"
+// line per finding): several long lines each, they pushed the answers off the screen (owner 12-29). The line says how
+// many there are and names the sensitive categories, so a security one is never hidden silently. Joined by new lines,
+// the parts are the whole text; any other shape is one part.
+const RULINGS_HEAD = /^\s*Rulings\s+[0-9a-f]{12}\s*$/;
+const RULINGS_ROW = /^\s*R\d+-[A-Za-z]\d+\s+·\s+([A-Z-]+)\s+·\s+\S+\s+·\s+([^·]+?)\s+·\s/;
+const SENSITIVE = new Set(["security", "auth", "permissions", "data-integrity", "data-loss"]);
+export function questionParts(text) {
+  const whole = String(text ?? ""), lines = whole.split("\n");
+  const from = lines.findIndex((l) => RULINGS_HEAD.test(l));
+  const rows = [];
+  if (from >= 0) for (let i = from + 1; i < lines.length; i++) { const m = RULINGS_ROW.exec(lines[i]); if (!m) break; rows.push(m); }
+  if (!rows.length) return [{ text: whole }];
+  const count = new Map();
+  for (const [, d] of rows) { const k = d === "REJECT" ? "rejected" : d.toLowerCase(); count.set(k, (count.get(k) ?? 0) + 1); }
+  const hot = [...new Set(rows.map((m) => m[2]).filter((k) => SENSITIVE.has(k)))];
+  const fold = `${rows.length} review finding${rows.length === 1 ? "" : "s"} not fixed here: ${[...count].map(([k, n]) => `${n} ${k}`).join(", ")}${hot.length ? ` · includes ${hot.join(", ")}` : ""}`;
+  const to = from + 1 + rows.length, part = (a, b) => ({ text: lines.slice(a, b).join("\n") });
+  return [...(from > 0 ? [part(0, from)] : []), { ...part(from, to), fold }, ...(to < lines.length ? [part(to)] : [])];
+}
+// The question text's tallest: a longer one scrolls in its own box, so the answers stay in reach below it.
+export const QUESTION_MAX_H = 340;
+
 export const MAX_QUESTIONS = 4;
 
 // Whether question `qi` has a pick or an own answer.
@@ -211,7 +235,7 @@ export class Cards {
       if (card?.unread > 0 && full?.address === address && full.card?.request === card.request) card = full.card;
       const fresh = card && card.request !== e.card?.request;
       if (JSON.stringify(card) !== JSON.stringify(e.card)) {
-        if (card?.request !== e.card?.request) { e.picks = new Map(); e.others = new Map(); e.note = null; e.step = 0; if (this.address === address) this.others.forEach((i) => i.set_value("")); }
+        if (card?.request !== e.card?.request) { e.picks = new Map(); e.others = new Map(); e.note = null; e.step = 0; e.unfolded = false; if (this.address === address) this.others.forEach((i) => i.set_value("")); }
         e.card = card; cx.notify();
       }
       // A new card takes the keyboard (1-9, Enter), unless you are typing a reply.
@@ -480,7 +504,15 @@ export class Cards {
       const picks = e.picks.get(qi) ?? new Set();
       const sec = v_flex().gap(6);
       if (qq.header) sec.child(div().text_size(11.5).text_color(t.muted).child(qq.header));
-      sec.child(div().text_size(13.5).text_color(t.foreground).child(qq.text || ""));
+      const said = (s) => div().flex_none().w_full().text_size(13.5).text_color(t.foreground).child(s);
+      sec.child(v_flex().id(`${id}-q${qi}-text`).max_h(QUESTION_MAX_H).overflow_y_scrollbar().gap(4).children(questionParts(qq.text).map((p) => !p.fold ? said(p.text)
+        : v_flex().flex_none().w_full().gap(4)
+          .child(h_flex().id(`${id}-q${qi}-fold`).px(8).py(5).gap(6).items_center().rounded(6).bg(t.background).hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => { e.unfolded = !e.unfolded; cx.notify(); })
+            .child(svg(icon(e.unfolded ? "chevron-down" : "chevron-right")).size(11).flex_none().text_color(t.muted))
+            .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(p.fold))
+            .child(div().flex_none().text_size(12).text_color(t.muted).child(e.unfolded ? "Hide" : "Show")))
+          .when(Boolean(e.unfolded), (el) => el.child(said(p.text))))));
       (qq.options ?? []).forEach((o, oi) => {
         const on = picks.has(oi);
         sec.child(h_flex().id(`${id}-q${qi}-o${oi}`).px(10).py(7).gap(10).items_center().rounded(8)
