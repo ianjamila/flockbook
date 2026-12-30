@@ -534,6 +534,7 @@ files only; no key goes to the agent. Another agent: `commands` is empty (the mo
 | `busy` | `approve` only: another press of a prompt in this terminal (another view, or a double key) was being handled at the same moment. Nothing was sent and nothing is decided. | Keeps the card and its buttons, shows `message` (press again). |
 | `opens_screen` | `send` only: the text is a screen command alone (`/model`, `/status`), and its screen would open in the terminal. Nothing was sent. `message` says what to add. | Keeps the text, shows `message`. |
 | `box_not_empty` | `send` only: the agent's own input box already has text (the text would go after it: "/" and "/status" make "//status"). Nothing was sent. `message`: "The agent's box has text in it. Clear it in the terminal first. Nothing was sent." | Keeps the text, shows `message`. |
+| `unread_drawing` | `answer` only: the question is still open and on screen, but this Claude Code version draws it in a way the helper cannot read. Nothing was sent. `message` names the version. | Keeps the card, shows `message` with **Answer in terminal**. |
 | `failed` | It did not go out. `message` says why. | Keeps the text or the card, shows `message`. |
 
 `send` reads the screen right before it types. Where it finds the agent's input box and the box has text, it sends

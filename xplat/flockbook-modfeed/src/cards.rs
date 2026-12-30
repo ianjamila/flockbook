@@ -60,7 +60,7 @@ pub struct Done {
     pub t: &'static str,
     /// "sent", "unconfirmed", "changed", "no-identity", "answered", "failed", "opens_screen" (`send`: a screen
     /// command sent bare; nothing was sent), "box_not_empty" (`send`: the agent's input box has text; nothing was
-    /// sent).
+    /// sent), "unread_drawing" (`answer`: the question is on screen in a drawing not known here; nothing was sent).
     pub result: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -415,6 +415,26 @@ pub fn parse_answers(json: &str) -> Option<Vec<QuestionAnswer>> {
     Some(out)
 }
 
+/// The Claude Code version that wrote the end of `log` (each of its lines names it).
+fn claude_version(log: Option<&Path>) -> Option<String> {
+    let lines = tail::read(log?, None, tail::BYTES).ok()?.lines;
+    lines.iter().rev().filter(|l| l.contains("\"version\"")).find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        v["version"].as_str().filter(|s| s.len() <= 24 && s.starts_with(|c: char| c.is_ascii_digit())).map(String::from)
+    })
+}
+
+/// The question is still open, but Claude Code draws it in a way not known here (issue #53: after an update every
+/// answer said "changed", though nothing had).
+fn unread_drawing(log: Option<&Path>) -> Done {
+    let who = claude_version(log).map_or("This Claude Code version".to_string(), |v| format!("Claude Code {v}"));
+    Done::new(
+        "unread_drawing",
+        Some(&format!("{who} draws questions in a way Flockbook cannot read yet. Nothing was sent. Answer in the terminal.")),
+    )
+    .no_keys()
+}
+
 pub fn answer<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Path>, request: &str, answers: &[QuestionAnswer]) -> Done {
     let Some(Current::Question(mut q)) = current(pane, screen, log) else {
         return Done::new("changed", Some("the question on screen is not the one shown")).no_keys();
@@ -440,7 +460,15 @@ pub fn answer<S: PaneScreen + ?Sized>(pane: &Pane, screen: &S, log: Option<&Path
         Ok(Some(d)) => d,
         Ok(None) => Done::new("sent", None),
         Err(e @ (HerdrError::KeyGateStop | HerdrError::ScreenStop { .. })) => answer_stop(pane, &e),
-        Err(HerdrError::Question(QuestionFailure::NotOnScreen)) => Done::new("changed", Some("the question is not on screen")),
+        Err(HerdrError::Question(QuestionFailure::NotOnScreen)) => {
+            // Only for the log's question (`answer_question` errs so before any key). Read again after a pause, so a
+            // picker still being drawn is not taken for a new drawing.
+            screen.pause(300);
+            if !request.starts_with("screen-") && screen.visible_text(&pane.id).is_ok_and(|s| question::drawn_unread(&q, &s)) {
+                return unread_drawing(log);
+            }
+            Done::new("changed", Some("the question is not on screen"))
+        }
         Err(e) => Done::new("failed", Some(&e.to_string())),
     }
 }

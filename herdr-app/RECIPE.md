@@ -142,6 +142,8 @@ per 900 ms, as Herdr's own); done is a check
 - **Question card**: 1-9 picks an option (a one-choice pick moves on); the number after the
   options moves the keyboard into the own-answer box; Enter goes on or sends. With more questions
   behind the first: **Show all N questions** reads them all from the agent's picker.
+  "Claude Code 2.1.x draws questions in a way Flockbook cannot read yet." with **Answer in terminal**
+  after a Claude Code update changed how questions look: the helper needs an update too.
 - **Flockbook settings** (the Flockbook row, or ⌘⇧,): saved in `<herdr-app home>/flockbook/config.json`
   as `{"check_updates": true, "status_row": "show", "remote_helper": "ask"}`. The install never
   creates the file; a missing file or key is the default, and so is a value that is not one of the

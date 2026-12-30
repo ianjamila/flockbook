@@ -241,3 +241,32 @@ fn approve_and_answer_say_keys_none_only_when_nothing_went() {
     fake.keys_delay(0.0);
     assert!(held.result == "unconfirmed" && keys(&held).is_none(), "approve, unconfirmed ({held:?})");
 }
+
+/// #53: a Claude Code update draws the open question in a new way. Every Send answer said "It changed on screen",
+/// though nothing had: the reply must name the version and send no key. A question that did leave still says "changed".
+#[test]
+fn answer_names_a_claude_version_it_cannot_read() {
+    let fake = FakeHc::start();
+    fake.set_terminals(vec![claude("t1", "blocked", "question")]);
+    let hc = HcClient::new(HcSession::new(&fake.path), 10, 60);
+    let pane = pane_of(&hc, "t1");
+    let log = std::env::temp_dir().join(format!("fb-unread-drawing-{}.jsonl", std::process::id()));
+    let line = serde_json::json!({"type": "assistant", "uuid": "u1", "version": "2.1.400", "timestamp": "2026-12-30T06:00:00.000Z",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_q", "name": "AskUserQuestion", "input": {"questions": [
+            {"question": "Pick a color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cool"}]}]}}]}});
+    std::fs::write(&log, format!("{line}\n")).unwrap();
+    let pick = [QuestionAnswer { picks: vec![1], other: None }];
+
+    fake.set_screen("t1", "❯ Ask me.\n\n  Question: Color\n\n  Pick a color?\n  > Red\n      warm\n    Blue\n      cool\n    Something else\n\n  arrows to move, enter to pick");
+    let card = cards::card(&pane, &hc, Some(&log), false, None);
+    assert_eq!(card.request.as_deref(), Some("toolu_q"), "the log's question is the card ({card:?})");
+    let d = cards::answer(&pane, &hc, Some(&log), "toolu_q", &pick);
+    let m = d.message.clone().unwrap_or_default();
+    assert!(d.result == "unread_drawing" && d.keys == Some("none") && m.contains("Claude Code 2.1.400") && m.contains("Nothing was sent"), "{d:?}");
+
+    fake.set_screen("t1", "⏺ User answered Claude's questions:\n  ⎿  · Pick a color? → Blue\n❯ ");
+    let gone = cards::answer(&pane, &hc, Some(&log), "toolu_q", &pick);
+    assert_eq!(gone.result, "changed", "the question left the screen ({gone:?})");
+    assert!(fake.keys().is_empty(), "no key in either case");
+    let _ = std::fs::remove_file(&log);
+}

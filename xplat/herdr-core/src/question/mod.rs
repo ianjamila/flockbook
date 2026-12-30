@@ -792,6 +792,30 @@ pub fn picker_shown(q: &QuestionRequest, screen: &str) -> bool {
     picker_region(&q.agent, screen).is_some() || (q.agent == "claude" && ask_waits_for_draft(screen))
 }
 
+/// A question of `q` (Claude) is on screen with its options under it, but in no drawing known here: a Claude Code
+/// update draws its picker in a new way. For a message only, never for keys. The question's first or last words,
+/// then every option on a line of its own below them, in order (an answered question's line names its answers
+/// behind the question, on one line).
+pub fn drawn_unread(q: &QuestionRequest, screen: &str) -> bool {
+    if q.agent != "claude" || q.delivery != Delivery::Picker || picker_shown(q, screen) {
+        return false;
+    }
+    let lines: Vec<&str> = screen.split('\n').map(|l| trim_ws(l).strip_prefix('│').unwrap_or(l)).collect();
+    let under = |words: &str, options: &[QOption]| {
+        let Some(at) = (0..lines.len()).rev().find(|&i| flat(&lines[i..].join("\n")).contains(words)) else { return false };
+        let mut below = lines[at + 1..].iter().map(|l| flat(l));
+        options.iter().all(|o| {
+            let label: String = flat(&o.label).graphemes(true).take(24).collect();
+            below.any(|l| l.contains(trim_ws(&label)))
+        })
+    };
+    q.questions.iter().any(|x| {
+        let text = flat(&x.text);
+        let last: String = text.graphemes(true).skip(gcount(&text).saturating_sub(24)).collect();
+        !text.is_empty() && !x.options.is_empty() && [needle(x).as_str(), trim_ws(&last)].iter().any(|w| under(w, &x.options))
+    })
+}
+
 /// The picker is open and shows the first question.
 pub fn screen_shows(q: &QuestionRequest, screen: &str) -> bool {
     let Some(first) = q.questions.first() else { return false };
