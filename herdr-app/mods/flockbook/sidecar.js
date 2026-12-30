@@ -41,17 +41,17 @@ export async function call(cmd, args = []) {
   return a;
 }
 
-// The commands this sidecar has (its `version` line), asked once. A failed ask is asked again next time.
-// Older helpers have fewer: the mod hides what a missing command would do.
+// The commands this sidecar has (its `version` line), kept once known. A failed ask is asked again next time.
+// Older helpers have fewer: the mod hides what a missing command would do. Only an answer is kept, never the ask itself
+// (owner 12-30): a screen that closed while it asked left an ask that never ended, and every other screen waited on it.
 let known = null;
-export function hasCommand(name) {
+export async function hasCommand(name) {
   if (!known) {
-    known = call("version").then((r) => {
-      if (r.error) { known = null; return null; }
-      return new Set(r.lines.find((l) => l.type === "version")?.commands ?? []);
-    });
+    const r = await call("version");
+    if (r.error) return false;
+    known = new Set(r.lines.find((l) => l.type === "version")?.commands ?? []);
   }
-  return known.then((set) => Boolean(set?.has(name)));
+  return known.has(name);
 }
 // For tests: forget the answer.
 export const forgetCommands = () => { known = null; };

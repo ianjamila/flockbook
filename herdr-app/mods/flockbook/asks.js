@@ -26,6 +26,13 @@ const KEY_AT = "flockbook.asks.at";
 export const TICK_MS = 15_000;
 
 const RULE = /^\s*─{20,}\s*$/;
+// A named session (/rename, or a branch + resume) draws its name in the box's top line ("──── name ─"); a long name fills
+// the line and leaves no ─ in front of it (owner 12-30: such a tab never reached Finished). Same rule in accounts.js,
+// composer.js boxOf and the helper's queue.rs box_edges: change them together.
+const NAMED = /\S ─+\s*$/;
+// Whether line i is the input box's "❯" row: a rule above it, or the name, which counts only right above a "❯" at the left
+// edge (a picker's rows are indented).
+const boxRow = (lines, i) => /^\s*❯/.test(lines[i]) && (RULE.test(lines[i - 1]) || (/^❯/.test(lines[i]) && NAMED.test(lines[i - 1])));
 // Each must END the reply (its last line, or the last two when the terminal wrapped it).
 // Claude Code may draw a dim hint after the last line ("(disable recaps in /config)", 11-12 19:02: a merge ask
 // showed as a plain reply, without its Merge button): allowed after either line.
@@ -62,7 +69,7 @@ export function pendingAsk(screen, { pipeline = true, worth = true } = {}) {
   // The input box: the last "❯" row with a rule above it; the reply ends above that rule.
   let top = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { top = i - 1; break; }
+    if (boxRow(lines, i)) { top = i - 1; break; }
   }
   if (top < 0) return null;
   for (let i = top - 1; i >= 0; i--) {
@@ -131,13 +138,14 @@ export function pendingAsk(screen, { pipeline = true, worth = true } = {}) {
 // re-entry prompt. Read on the screen from just above the input box back to the last prompt (❯ / > at the left
 // edge: an older turn's hand-off doesn't count once you typed after it). Not an ask: nothing to answer here.
 // Owner 11-29: also a short prompt's "Full prompt: ~/claude-notes/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts");
-// 12-30: with words before the path too, as blocks.js FULL_LINE (which finds the prompt itself) reads it.
-const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b|\bfull prompt\b(?:\W{0,4}|\s*(?:\([^)]{0,40}\))?(?:\*\*)?:[^~/]{0,80})[~/]\S*\/handoffs\/[\w.-]+\.md/i;
+// 12-30: with words before the path too, and with the path split after a "/" (its lines are joined by a space here), as
+// blocks.js FULL_LINE and `whole` (which find the prompt itself) read it.
+const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b|\bfull prompt\b(?:\W{0,4}|\s*(?:\([^)]{0,40}\))?(?:\*\*)?:[^~/]{0,80})[~/]\S*\/ ?handoffs\/ ?[\w.-]+\.md/i;
 export function handoffGiven(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let top = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { top = i - 1; break; }
+    if (boxRow(lines, i)) { top = i - 1; break; }
   }
   if (top < 0) return false;
   let from = 0;
@@ -164,6 +172,42 @@ export function handoffGiven(screen) {
 // A tool's call line in the transcript: "⏺ Bash(…)", "⏺ Web Search(…)", "⏺ claude.ai Claude Docs - create (MCP)(…)",
 // "⏺ Read 2 files (ctrl+o to expand)". A ⎿ line alone does not end a reply (a Stop hook's ⎿ note sits under one).
 const TOOL_CALL = /^⏺ (?:[\w-]+(?: [A-Z][\w-]*)?\(|.+? - \S+ \(MCP\)\(|.*\(ctrl\+o to expand\))/;
+
+// A tab that is scrolled up shows older text above its box, so its ask and its hand-off are not on the screen (owner
+// 12-30: a finished tab never got its 🤝). Claude Code then draws a hint at the end of the last line above the box:
+// "Jump to bottom (click) ↓" ("… · fn+↓ to scroll" outside a window tab), or "1 new message …" when the reply came after
+// the scroll (2.1.357). A reply that ends in such words only costs a read of the log.
+const HINT = /(?:^|\s{2})(?:Jump to bottom|\d{1,4} new messages?)(?:\s*[(·↓].{0,30})?$/;
+export function scrolledUp(screen) {
+  const lines = String(screen ?? "").split(/\r?\n/);
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (!boxRow(lines, i)) continue;
+    let j = i - 2;
+    while (j > 0 && !lines[j].trim()) j--;
+    return j >= 0 && HINT.test(lines[j]);
+  }
+  return false;
+}
+// That screen as it reads at the bottom: the newest reply from the chat log (`rows`, the helper's feed) drawn as Claude
+// Code draws it, over the box as it is, so every rule here reads it like any other screen. No reply in the log: `screen`.
+export function logScreen(screen, rows) {
+  const lines = String(screen ?? "").split(/\r?\n/);
+  let top = -1;
+  for (let i = lines.length - 1; i > 0; i--) if (boxRow(lines, i)) { top = i - 1; break; }
+  let from = rows.length - 1;
+  while (from >= 0 && rows[from].k !== "user") from--;
+  const reply = rows.slice(from + 1);
+  if (top < 0 || !reply.some((r) => r.k === "assistant")) return screen;
+  const out = ["❯ …", ""];
+  for (const r of reply) {
+    if (r.k === "assistant") {
+      const text = String(r.text ?? "").split(/\r?\n/).filter((l) => !/^\s*(?:```|~~~)/.test(l)).map((l) => l.replace(/\*\*|`/g, "").trimEnd());
+      out.push(...text.map((l, i) => (i === 0 ? `⏺ ${l}` : l && `  ${l}`)), "");
+    } else if (r.k === "question" && r.question?.state === "answered") out.push("⏺ Answered Claude's questions:", "  ⎿  …", "");
+    else if (r.k === "tools" || r.k === "question" || r.k === "perm") out.push("⏺ Tool(…)", "  ⎿  …", "");
+  }
+  return [...out, ...lines.slice(top)].join("\n");
+}
 
 // The "question" kind (a reply ending with "?") may also catch a rhetorical ending ("Why does this matter?"),
 // so each new one is logged for the owner to judge (11-11 s6): QUESTION_LOG keeps the last QUESTION_KEEP.
@@ -301,7 +345,7 @@ function elicitLoose(screen) {
     if (/(?:^|[\s❯>│[])Accept\b/.test(lines[i]) && lines.slice(i, i + 3).some((x) => /\bDecline\b/.test(x))) { btn = i; break; }
   }
   if (btn < 0) return null;
-  if (lines.slice(btn + 1).some((x, k, l) => /^\s*❯/.test(x) && /^\s*─{20,}\s*$/.test(l[k - 1] ?? lines[btn] ?? ""))) return null;
+  if (lines.some((_, i) => i > btn && boxRow(lines, i))) return null;
   return { lines, top, btn };
 }
 // { server, text, full, answerable } or null: `full` is the whole request as the screen shows it (what an Accept /
@@ -372,7 +416,7 @@ export function backgroundWork(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+    if (boxRow(lines, i)) { box = i; break; }
   }
   if (box < 0) return null;
   let end = box + 1;
@@ -442,7 +486,7 @@ export function turnEnded(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+    if (boxRow(lines, i)) { box = i; break; }
   }
   for (let i = box - 2; i >= 0 && i >= box - 30; i--) {
     const l = lines[i];
@@ -468,7 +512,7 @@ export function footerFolder(screen, homeDir) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+    if (boxRow(lines, i)) { box = i; break; }
   }
   if (box < 0) return null;
   let end = box + 1;
@@ -576,7 +620,7 @@ export function plainStep(line) {
 export function nowDoing(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
-  for (let i = lines.length - 1; i > 0; i--) if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i - 1; break; }
+  for (let i = lines.length - 1; i > 0; i--) if (boxRow(lines, i)) { box = i - 1; break; }
   const end = box < 0 ? lines.length : box;
   // Helpers: the footer's running sub-agents ("◯ implementer  Running …   1m 33s · ↓ 61.5k tokens").
   const helpers = [];
@@ -711,8 +755,13 @@ async function tickOnce() {
       continue;
     }
     try {
-      const r = await hc(["read", a.address]);
+      let r = await hc(["read", a.address]);
       if (r.code === 0) await captureElicit(a.address, r.stdout);
+      // Scrolled up, its turn over: the newest reply is read from the chat log (one local read of some ms).
+      if (r.code === 0 && a.status !== "working" && scrolledUp(r.stdout)) {
+        const f = await sidecar.feed(a.address);
+        if (f && !f.error) r = { code: 0, stdout: logScreen(r.stdout, f.lines.filter((l) => l.type === "row")) };
+      }
       const ask = r.code === 0 ? pendingAsk(r.stdout, opts) : null;
       if (ask) out[a.address] = ask;
       // Herdr says "working" for a turn that ended with a shell still running (owner 12-03): it is read as the finished

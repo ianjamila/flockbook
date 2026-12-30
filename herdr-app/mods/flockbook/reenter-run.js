@@ -149,6 +149,7 @@ export async function reenter(cx, address, started, clip, o) {
     if (!again.prompt || again.problem || again.prompt !== shown.prompt || again.seen?.path !== shown.path) {
       release(address, id);   // first: a callback that throws must not leave the run on
       try { o.changed?.(again, token); } catch { /* the view is gone or broken: the notice below still goes */ }
+      void logRun({ tab: address, what: "reenter", result: "prompt_changed", keys: "none", message: again.problem ? String(again.problem) : !again.prompt ? "no prompt now" : again.prompt !== shown.prompt ? "another prompt" : "another log" });
       notify({ title: CHANGED, level: "warning", timeout: 4000 });
       return;
     }

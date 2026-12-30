@@ -28,6 +28,9 @@ pub struct State {
     /// Per `terminal.send`, in order: `Some(kind)` answers an error reply whose `data.kind` is `kind`; nothing is taken
     /// (no `on_send`), as the core refuses `status_mismatch` or `blocked`.
     pub send_refuse: Vec<Option<String>>,
+    /// Per `terminal.send`, in order: true holds it: no answer and nothing taken (no `on_send`), as the core does while a
+    /// person uses the tab; the caller's hang-up withdraws it.
+    pub send_hold: Vec<bool>,
     /// Seconds a watch-only attach waits before it gives its paint.
     pub paint_delay: f64,
     /// Seconds `terminal.send` takes before it answers (0: at once; negative: never).
@@ -134,6 +137,9 @@ impl FakeHc {
     }
     pub fn send_refuse(&self, v: Vec<Option<&str>>) {
         self.state.lock().unwrap().send_refuse = v.into_iter().map(|k| k.map(String::from)).collect();
+    }
+    pub fn send_hold(&self, v: Vec<bool>) {
+        self.state.lock().unwrap().send_hold = v;
     }
     pub fn paint_delay(&self, secs: f64) {
         self.state.lock().unwrap().paint_delay = secs;
@@ -317,7 +323,7 @@ fn serve(mut s: std::os::unix::net::UnixStream, st: Arc<Mutex<State>>) {
                     let d = g.send_delay;
                     if let Some(Some(kind)) = g.send_refuse.get(nth).cloned() {
                         Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "refused", "data": {"kind": kind}}}))
-                    } else if d < 0.0 {
+                    } else if d < 0.0 || g.send_hold.get(nth).copied().unwrap_or(false) {
                         None
                     } else {
                         if let Some(cb) = g.on_send.clone() {

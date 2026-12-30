@@ -18,6 +18,9 @@ pub enum SendOutcome {
     Sent,
     NotSent,
     Maybe,
+    /// No reply within `timeout`: a `Maybe` whose likely story is known. The core was holding the send for a person, and
+    /// the hang-up withdrew it; the caller must look at the tab to be sure.
+    TimedOut,
 }
 
 pub struct HcClient {
@@ -148,12 +151,14 @@ impl HcClient {
     /// (`terminal.send` param `"if"`, omitted when None), else it refuses.
     ///
     /// Measured on the core: it holds a send while a person's unsent draft is in the input box, and pastes it onto
-    /// the draft only 60 s after their last key; closing the connection withdraws a held send. So a `timeout` well
-    /// under 60 s means a held send never lands glued to a draft, but a timeout is still `Maybe` (not proven).
+    /// the draft only 60 s after their last key; closing the connection withdraws a held send. It also holds one
+    /// until ~2.5 s after a person's last input without a draft: a key, a scroll, or the mouse moving over the tab
+    /// (12-31). So a `timeout` well under 60 s means a held send never lands glued to a draft; a timeout is `TimedOut`
+    /// (most likely withdrawn, not proven).
     ///
     /// `NotSent` only when nothing can have been dispatched: a bad address, a connect error (before any byte was
     /// written), or the core's refusals made before dispatch (`status_mismatch`, `blocked`). `Maybe` for a write
-    /// error, a read error, `Closed`, a timeout and any other error reply. `Sent` for a result reply.
+    /// error, a read error, `Closed` and any other error reply. `Sent` for a result reply.
     pub fn send_sure(&self, text: &str, pane_id: &str, timeout: Duration, if_status: Option<&str>) -> SendOutcome {
         let Ok(address) = Self::address(pane_id) else { return SendOutcome::NotSent };
         let mut params = json!({"terminal": address, "text": text});
@@ -164,6 +169,7 @@ impl HcClient {
             Ok(_) => SendOutcome::Sent,
             Err((true, _)) => SendOutcome::NotSent,
             Err((false, HerdrError::Server { code, .. })) if code == "status_mismatch" || code == "blocked" => SendOutcome::NotSent,
+            Err((false, HerdrError::Timeout(_))) => SendOutcome::TimedOut,
             Err(_) => SendOutcome::Maybe,
         }
     }
@@ -438,13 +444,13 @@ mod socket_tests {
 
     /// Catches: a held send (the core waits for the person's draft) counted as not sent.
     #[test]
-    fn send_sure_timeout_is_maybe() {
+    fn send_sure_timeout_is_timed_out() {
         let (c, _seen, _d) = raw_core(|_, s| {
             std::thread::sleep(Duration::from_secs(2)); // holds the connection past the caller's timeout
             drop(s);
         });
         let t = std::time::Instant::now();
-        assert_eq!(c.send_sure("hi", "hc:t1", Duration::from_millis(150), None), SendOutcome::Maybe);
+        assert_eq!(c.send_sure("hi", "hc:t1", Duration::from_millis(150), None), SendOutcome::TimedOut);
         assert!(t.elapsed() < Duration::from_secs(2), "the explicit timeout was used, not the 2 s call timeout");
     }
 

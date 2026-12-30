@@ -13,9 +13,9 @@ const screen = (last, footer = "  you:~/webshop | WORK") => ["❯ do the thing",
 const ROUND = "🔁 Extra review round needed #99999: round 3 · items abc123 · repo demo-org/demo-repo";
 const MERGE = "🔀 Ready to merge #4242 — say \"merge\"";
 
-async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null }) {
+async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null, feeds = {} }) {
   const st = fakeShared({});
-  const reads = [], sent = [];
+  const reads = [], sent = [], fed = [];
   const herdr = {
     ...st,
     agents: () => list,
@@ -30,13 +30,24 @@ async function setup({ screens, sendResult = { lines: [{ type: "done", result: "
   const q = fakeQuiet();
   const m = await loadMod("asks.js", { "./quiet.js": q,
     herdr,
-    "./sidecar.js": { send: async (t, words) => { sent.push([t, words]); return sendResult; } },
+    "./sidecar.js": { send: async (t, words) => { sent.push([t, words]); return sendResult; }, feed: async (t) => { fed.push(t); return feeds[t] ?? { lines: [], error: { code: "x" } }; } },
     "./config.js": { setting: () => "on" },
   });
-  return { m, st, q, reads, sent };
+  return { m, st, q, reads, sent, fed };
 }
 
 const agent = (address, status = "idle", title = "Webshop") => ({ address, status, title, app: "claude-code", tab: `tab-${address}`, space: "sp" });
+
+{
+  // 12-30: only a finished tab that is scrolled up costs a log read, and a log that cannot be read changes nothing.
+  const up = screen("older words").replace("  older words", `  older words${" ".repeat(20)}Jump to bottom (click) ↓`).replace(/✻.*\n/, "");
+  const feed = { error: null, lines: [{ type: "log" }, { type: "splice", at: 0 }, { type: "row", k: "user", text: "go" }, { type: "row", k: "assistant", text: "Done.\n\nFull prompt: ~/claude-notes/handoffs/t.md" }] };
+  const { m, st, fed } = await setup({ list: [agent("t1"), agent("t2"), agent("t3", "working"), agent("t4")], feeds: { t1: feed, t3: feed },
+    screens: { t1: up, t2: screen("All done."), t3: up, t4: up } });
+  await m.asksTick();
+  eq("scrolled up: only finished, scrolled tabs read their log", fed, ["t1", "t4"]);
+  eq("scrolled up: the hand-off is marked", st.data["flockbook.handoff"], { t1: true });
+}
 
 {
   const list = [agent("t1"), agent("pc-wsl/t3")];

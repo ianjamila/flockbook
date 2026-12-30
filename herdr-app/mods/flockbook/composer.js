@@ -112,7 +112,9 @@ function boxOf(screen) {
   const lines = String(screen ?? "").split("\n");
   let bottom = -1, top = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (!BOX_EDGE(lines[i])) continue;
+    // A long name leaves no ─ in front of it: then the top edge is the line right above the "❯" row (asks.js boxRow).
+    const named = bottom >= 0 && /\S ─+\s*$/.test(lines[i]) && /^❯/.test(lines[i + 1]);
+    if (!BOX_EDGE(lines[i]) && !named) continue;
     if (bottom < 0) bottom = i; else { top = i; break; }
   }
   return top < 0 ? null : { rows: lines.slice(top + 1, bottom), above: lines.slice(Math.max(0, top - 2), top) };

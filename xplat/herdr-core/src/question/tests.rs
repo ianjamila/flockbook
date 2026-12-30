@@ -2729,6 +2729,22 @@ fn claude_ask_exact() {
     assert!(!ex(&multi, 0, &sm, None, FieldFocus::Submit, Some(&[0])), "other boxes ticked -> no match");
 }
 
+/// A session name that fills the line leaves no ─ in front of it (live 2026-12-30): every answer in such a tab was
+/// refused as a drawing nobody can read. Only a line exactly as wide as the picker's rule is that name.
+#[test]
+fn claude_ask_under_a_name_that_fills_the_line() {
+    let (one, two) = (ask_one(), ask_two());
+    let name = |n: usize| format!(" {}… (Branch) ─", "Shop fixes: ship the cart and more ".repeat(5).chars().take(n - 13).collect::<String>());
+    assert_eq!(name(128).chars().count(), 128);
+    let e = |under: &str| ex(&one, 0, &ask_screen(&format!("{ASK_ONE}{under}")), None, FieldFocus::Auto, None);
+    assert!(e(&name(128)), "the name that fills the line");
+    assert!(!e(&name(127)) && !e(&name(129)), "another width -> no match");
+    assert!(!e(&name(128).replace(" ─", "──")), "no gap before the last dash -> no match");
+    assert!(!e(&format!("{}\n{}", name(128), name(128))), "one name only");
+    let review = ask_screen(&format!("{ASK_REVIEW}{}", name(128)));
+    assert!(claude_review_exact(&two, &[ans(&[1]), other(&[0, 2], "hi")], &review), "the review too");
+}
+
 /// 2.1.357's review names the headers, not the questions. The last key goes only when it shows these answers.
 #[test]
 fn claude_ask_review_exact() {

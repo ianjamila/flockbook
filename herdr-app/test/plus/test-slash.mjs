@@ -12,6 +12,7 @@ const slash = [
   ["placeholder Try", `${E}\n❯ Try "create a util logging.py that..."\n${E}\n${stat}`, null],
   ["empty box", `${E}\n❯ \n${E}\n${stat}`, null],
   ["title border + /compact", `x\n${T}\n❯ /compact\n${E}\n${stat}`, "/compact"],
+  ["a name that fills the top line + /compact", `x\n${E}\nchat\n Shop fixes, a name so long it fills it (Branch) ─\n❯ /compact\n${E}\n${stat}`, "/compact"],
   ["typed with argument", `${E}\n❯ /model opus\n${E}\n${stat}`, null],
   ["two-line box", `${E}\n❯ /clear\n  more text\n${E}\n${stat}`, null],
   ["no box", `just text`, null],
