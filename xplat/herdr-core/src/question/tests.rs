@@ -2786,3 +2786,19 @@ fn claude_ask_waits_for_a_draft() {
     assert!(matches!(&r, Err(HerdrError::Question(QuestionFailure::Unsupported(m))) if m.contains("message box")), "the reason is named ({r:?})");
     assert!(picker_shown(&ask_one(), &s), "the question is still open");
 }
+
+/// A later Claude Code draws questions in yet another way: the card must say that, not "It changed on screen" (#53).
+/// A known drawing, a draft in the message box, an answered question or another question must not say it.
+#[test]
+fn claude_unknown_drawing_is_named() {
+    let (one, two) = (ask_one(), ask_two());
+    let new = |s: &str| ask_screen(s).replace("Ask", "Question").replace("to navigate", "to move");
+    let (n1, n2) = (new(ASK_ONE), new(ASK_TWO));
+    assert!(!picker_shown(&one, &n1) && drawn_unread(&one, &n1), "one question, a new drawing");
+    assert!(!picker_shown(&two, &n2) && drawn_unread(&two, &n2), "a long question behind the quote bar, a new drawing");
+    assert!(!drawn_unread(&one, &ask_screen(ASK_ONE)), "the known drawing");
+    let draft = ask_screen(ASK_ONE).replace("↑/↓ to navigate · enter to select · esc to cancel", "Send or clear your message to answer");
+    assert!(!drawn_unread(&one, &draft), "waits for a draft");
+    assert!(!drawn_unread(&one, "⏺ User answered Claude's questions:\n  ⎿  · Which colour should the test box use? → Red, Blue, Green\n❯ "), "answered");
+    assert!(!drawn_unread(&ask_multi(), &n1), "another question");
+}

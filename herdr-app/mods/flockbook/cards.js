@@ -39,6 +39,8 @@ export function untypeable(others = new Map(), q = null) {
 export const UNTYPEABLE = (chars) => `Herdr can't type ${[...chars].map((c) => c === " " ? "space" : c === "\n" ? "a new line" : `“${c}”`).join(" ")} yet, so this answer can't go from here. Reword it (letters, digits, spaces and ' , . ; / - = [ ] \\ \` only), or answer in the terminal.`;
 // The sidecar's own refusal of such an answer, for a card that was sent anyway (an older check here, a race).
 export const cannotType = (note) => /cannot type/i.test(String(note ?? ""));
+// The sidecar's "unread_drawing": a Claude Code update draws questions in a way it can't read (issue #53).
+export const cannotRead = (note) => /cannot read yet/i.test(String(note ?? ""));
 // The sidecar's review check (herdr-core question/claude_exact.rs review_ambiguous): a Claude question asked through
 // its tool (not on screen only) with 2+ questions, or a multi-choice last one, ends on Claude's review screen, which
 // lists the picks joined by commas. An option name with a comma or a review mark (● →), two names alike (spaces
@@ -443,8 +445,9 @@ export class Cards {
       if (shared(KEY_TERM)) openTerminal(null);
       openTerminal(a);
     };
-    // The note of the last press; the sidecar refusing a typed answer it can't type also gets the terminal button.
-    const said = () => !e.note ? null : cannotType(e.note)
+    // The note of the last press; a typed answer the sidecar can't type, or a question it can't read, also gets the
+    // terminal button.
+    const said = () => !e.note ? null : cannotType(e.note) || cannotRead(e.note)
       ? h_flex().id(`${id}-note`).gap(10).items_center()
         .child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(e.note))
         .child(button("note-terminal", "Answer in terminal", true, toTerminal))

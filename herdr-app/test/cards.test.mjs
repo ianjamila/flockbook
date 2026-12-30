@@ -319,6 +319,22 @@ test("a question the review cannot show: Send off from the start, the reason, an
   assert.match(JSON.stringify(log.overlays[0]), /"terminal":"t1"/);
 });
 
+// Issue #53: a Claude Code update changed how questions look; "It changed on screen" sent the owner looking for a change.
+test("a question the helper cannot read: its message with the version, and Answer in terminal", async () => {
+  cardNow = question; fake.result = "unread_drawing";
+  fake.message = "Claude Code 2.1.400 draws questions in a way Flockbook cannot read yet. Nothing was sent. Answer in the terminal.";
+  const cx = fakeCx(); const c = new Cards(cx); await c.poll(cx, "t1", true);
+  byId(c.view("t1", T), "card-q0-o1")._h.on_click({}, cx);
+  byId(c.view("t1", T), "card-q1-o0")._h.on_click({}, cx);
+  byId(c.view("t1", T), "card-answer")._h.on_click({}, cx); await cx.settle();
+  fake.result = undefined; fake.message = undefined;
+  const el = c.view("t1", T);
+  assert.match(textOf(byId(el, "card-note")), /Claude Code 2\.1\.400 draws questions/);
+  const shown = log.overlays.length;
+  byId(el, "card-note-terminal")._h.on_click({}, cx); await cx.settle();
+  assert.equal(log.overlays.length, shown + 1, "the terminal opens");
+});
+
 test("an own answer the review cannot show: checked again as it changes, Send off until it is fine", async () => {
   cardNow = question;
   const cards = [];
