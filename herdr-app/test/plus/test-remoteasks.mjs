@@ -13,7 +13,7 @@ const screen = (last, footer = "  you:~/webshop | WORK") => ["❯ do the thing",
 const ROUND = "🔁 Extra review round needed #99999: round 3 · items abc123 · repo demo-org/demo-repo";
 const MERGE = "🔀 Ready to merge #4242 — say \"merge\"";
 
-async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null, feeds = {} }) {
+async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null, feeds = {}, bars = null }) {
   const st = fakeShared({});
   const reads = [], sent = [], fed = [];
   const herdr = {
@@ -32,6 +32,7 @@ async function setup({ screens, sendResult = { lines: [{ type: "done", result: "
     herdr,
     "./sidecar.js": { send: async (t, words) => { sent.push([t, words]); return sendResult; }, feed: async (t) => { fed.push(t); return feeds[t] ?? { lines: [], error: { code: "x" } }; } },
     "./config.js": { setting: () => "on" },
+    ...(bars ? { "./progress.js": { progressStep: bars, keepAddresses: (blocked, asks) => [...blocked, ...Object.keys(asks)] } } : {}),
   });
   return { m, st, q, reads, sent, fed };
 }
@@ -99,6 +100,27 @@ const agent = (address, status = "idle", title = "Webshop") => ({ address, statu
   void m.asksTick();
   await new Promise((r) => setTimeout(r, 30));
   eq("and the next tick runs", reads.length > n, true);
+}
+
+// 12-31: a check took 39 s on a busy Mac, 24 of them after the tabs were read: the progress bars held every mark back.
+{
+  const HO = "Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/x.md";
+  const rounds = [], ends = [];
+  const bars = (busy, keep) => { rounds.push([busy.map((b) => b.address), keep]); return new Promise((r) => ends.push(r)); };
+  const { m, st, q, reads } = await setup({ list: [agent("t1"), agent("t2"), agent("t3", "blocked")], screens: { t1: screen(HO), t2: screen(MERGE), t3: screen("Waiting.") }, bars });
+  const tick = async () => { q.quietSet("flockbook.asks.at", 0); void m.asksTick(); await new Promise((r) => setTimeout(r, 30)); };
+  await tick();
+  eq("progress bars that hang: the hand-off is already there", st.data["flockbook.handoff"]?.t1, true);
+  eq("and so is the ask", st.data["flockbook.asks"]?.t2?.kind, "merge");
+  eq("the bars got the open tabs, and the blocked and asking ones to keep", rounds, [[["t1", "t2"], ["t3", "t2"]]]);
+  const n = reads.length;
+  await tick();
+  eq("the next tick runs", reads.length > n, true);
+  eq("but starts no second round of bars beside the first", rounds.length, 1);
+  ends[0]();
+  await new Promise((r) => setTimeout(r, 30));
+  await tick();
+  eq("once it is done, the next tick's bars run", rounds.length, 2);
 }
 
 // #6 (11-28): a reload cut off a running tick and left its lock: no tick ran for 5 minutes, so Needs you kept a fixed

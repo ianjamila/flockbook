@@ -693,8 +693,28 @@ export async function asksTick() {
   quietSet(KEY_AT, now);
   quietSet(KEY_BUSY, { at: now, token });
   // Only this tick's own lock is cleared (a copy loaded later may hold a newer one).
-  try { await tickOnce(); } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
-  await checkPrs();
+  let bars = null;
+  try { bars = await tickOnce(); } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
+  await Promise.all([stepBars(bars), checkPrs()]);
+}
+// The progress bars, after the tick and outside its lock, as the GitHub lookups below (12-31: a tick took 39 s on a busy
+// Mac, 24 of them after the tabs were read, and every Finished mark and ask waited for them). Its own lock keeps them to
+// one round at a time: a tick that finds one running leaves its bars to the next.
+const KEY_BARS_BUSY = "flockbook.asks.bars.busy";
+async function stepBars({ busy, keep }) {
+  const start = Date.now();
+  if (!asksLockFree(quietGet(KEY_BARS_BUSY), start)) return;
+  const token = `${start}-${Math.random().toString(36).slice(2, 10)}`;
+  quietSet(KEY_BARS_BUSY, { at: start, token });
+  let shellMs = 0;   // its one shell command (the folders' stat); the rest is reading records
+  const timed = async (...args) => { const t = Date.now(); try { return await exec(...args); } finally { shellMs += Date.now() - t; } };
+  try {
+    await progressStep(busy, keep, { exec: timed, readTextFile, shared, setShared, now: start });
+  } catch { /* the bars are optional */ } finally {
+    if (quietGet(KEY_BARS_BUSY)?.token === token) quietSet(KEY_BARS_BUSY, null);
+    const ms = Date.now() - start;
+    if (ms >= SLOW_MS) await logSlow({ what: "bars", ms, shell_ms: shellMs, tabs: busy.length });
+  }
 }
 // GitHub's word on the 🔀 tabs' PRs, after the tick and outside its lock (12-30: Finished tabs showed up minutes late;
 // each lookup can take 20 s, one after the other, and every tab's state waited for the last one and kept the next ticks
@@ -790,7 +810,7 @@ async function tickOnce() {
   }
   lap(null);
   const readsMs = Date.now() - t0;
-  try { await progressStep(busy, keepAddresses(blocked, out), { exec, readTextFile, shared, setShared, now: Date.now() }); } catch { /* the bars are optional */ }
+  const keep = keepAddresses(blocked, out);   // before the answered ones leave `out`: their bar stays this round
   if (JSON.stringify(shared(KEY_ELICIT) ?? {}) !== JSON.stringify(elicit)) setShared(KEY_ELICIT, elicit);
   if (JSON.stringify(shared(KEY_NOW) ?? {}) !== JSON.stringify(now)) setShared(KEY_NOW, now);
   // The asks first: Needs you must not wait for GitHub. One the owner just answered stays out (answered()).
@@ -799,8 +819,6 @@ async function tickOnce() {
   for (const k of Object.keys(out)) if (!(k in kept.out)) delete out[k];
   if (JSON.stringify(ans) !== JSON.stringify(kept.answered)) setShared(KEY_ANSWERED, kept.answered);
   if (JSON.stringify(was) !== JSON.stringify(out)) setShared(KEY_ASKS, out);
-  const fresh = newQuestions(was, out);
-  if (fresh.length) await logQuestions(fresh, agents());
   // What GitHub says of each 🔀 tab's PR comes after the tick (checkPrs); an answer that came during this one is kept.
   const prsNow = shared(KEY_PRS) ?? {};
   for (const [k, p] of Object.entries(prs)) { const e = prsNow[k]; if (e && e.pr === p.pr && (e.repo ?? null) === (p.repo ?? null) && (e.checked ?? 0) > (p.checked ?? 0)) prs[k] = { ...p, checked: e.checked, state: e.state }; }
@@ -808,8 +826,11 @@ async function tickOnce() {
   if (JSON.stringify(shared(KEY_BG) ?? {}) !== JSON.stringify(bg)) setShared(KEY_BG, bg);
   if (JSON.stringify(shared(KEY_HANDOFF) ?? {}) !== JSON.stringify(handoff)) setShared(KEY_HANDOFF, handoff);
   if (JSON.stringify(shared(KEY_ENDED) ?? {}) !== JSON.stringify(ended)) setShared(KEY_ENDED, ended);
+  const fresh = newQuestions(was, out);
+  if (fresh.length) await logQuestions(fresh, agents());
   const ms = Date.now() - t0;
   if (ms >= SLOW_MS) await logSlow({ what: "tick", ms, reads_ms: readsMs, tabs: agents().length, slowest_tab: slowest.tab, slowest_ms: slowest.ms });
+  return { busy, keep };
 }
 
 // "OPEN", "MERGED" or "CLOSED" from gh, or null (no gh, no network, no repo to ask). In the repo it names, else in
