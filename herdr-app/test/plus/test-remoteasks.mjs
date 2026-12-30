@@ -13,7 +13,7 @@ const screen = (last, footer = "  you:~/webshop | WORK") => ["❯ do the thing",
 const ROUND = "🔁 Extra review round needed #99999: round 3 · items abc123 · repo demo-org/demo-repo";
 const MERGE = "🔀 Ready to merge #4242 — say \"merge\"";
 
-async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null, feeds = {}, bars = null }) {
+async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null, feeds = {}, bars = null, wait = null }) {
   const st = fakeShared({});
   const reads = [], sent = [], fed = [];
   const herdr = {
@@ -25,7 +25,7 @@ async function setup({ screens, sendResult = { lines: [{ type: "done", result: "
     readTextFile: async () => null,
     writeTextFile: async () => null,
     exec: async (cmd) => (gh && /gh$/.test(cmd) ? gh() : { code: 1, stdout: "", stderr: "" }),
-    hc: async (args) => { if (args[0] === "read") { reads.push(args[1]); return screens[args[1]] != null ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }; } return { code: 1, stdout: "" }; },
+    hc: async (args) => { if (args[0] === "read") { reads.push(args[1]); if (wait) await wait(args[1]); return screens[args[1]] != null ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }; } return { code: 1, stdout: "" }; },
   };
   const q = fakeQuiet();
   const m = await loadMod("asks.js", { "./quiet.js": q,
@@ -121,6 +121,26 @@ const agent = (address, status = "idle", title = "Webshop") => ({ address, statu
   await new Promise((r) => setTimeout(r, 30));
   await tick();
   eq("once it is done, the next tick's bars run", rounds.length, 2);
+}
+
+// #59 (12-31): the tabs were read one after the other, so one slow tab held all the others back (13 to 15 s on a busy Mac).
+{
+  const HO = "Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/x.md";
+  const ids = ["t1", "t2", "t3", "t4", "t5", "t6"], open = {};
+  let most = 0;
+  const wait = (id) => new Promise((r) => { open[id] = r; most = Math.max(most, Object.keys(open).length); });
+  const end = async (id) => { const r = open[id]; delete open[id]; r(); await new Promise((f) => setTimeout(f, 5)); };
+  const { m, st, reads } = await setup({ list: ids.map((id) => agent(id)), screens: Object.fromEntries(ids.map((id) => [id, screen(HO)])), wait });
+  const tick = m.asksTick();
+  await new Promise((r) => setTimeout(r, 5));
+  eq("three tabs are read at once", reads, ["t1", "t2", "t3"]);
+  for (const id of ["t3", "t2", "t4", "t6", "t5"]) await end(id);
+  eq("a slow tab does not hold the others back", reads, ids);
+  await end("t1");
+  await tick;
+  eq("never more than three at once", most, 3);
+  // Stored in the tabs' own order, whichever read ended first: another order is a change, and every change redraws.
+  eq("every mark is there, in the tabs' order", Object.keys(st.data["flockbook.handoff"]), ids);
 }
 
 // #6 (11-28): a reload cut off a running tick and left its lock: no tick ran for 5 minutes, so Needs you kept a fixed

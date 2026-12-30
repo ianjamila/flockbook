@@ -752,6 +752,33 @@ async function logSlow(entry) {
     await writeTextFile(slowLog(), keepLog(was, [JSON.stringify({ at: new Date().toISOString(), ...entry })]), was);
   } catch { /* the next slow one writes again */ }
 }
+// Every tab's screen, READS at a time (#59, 12-31: one after the other, a slow tab held all the others back, 13 to 15 s on
+// a busy Mac). Three: with 20 tabs at load 60 that halved the round, and more at once only made each read slower.
+// `screens` has no entry for a tab whose read failed (gone meanwhile).
+const READS = 3;
+async function readTabs(tabs) {
+  const screens = new Map(), slowest = { tab: null, ms: 0 };
+  let next = 0;
+  const lane = async () => {
+    while (next < tabs.length) {
+      const a = tabs[next++], start = Date.now();
+      try {
+        let r = await hc(["read", a.address]);
+        if (r.code === 0) await captureElicit(a.address, r.stdout);
+        // Scrolled up, its turn over: the newest reply is read from the chat log (one local read of some ms).
+        if (r.code === 0 && a.status !== "working" && a.status !== "blocked" && scrolledUp(r.stdout)) {
+          const f = await sidecar.feed(a.address);
+          if (f && !f.error) r = { code: 0, stdout: logScreen(r.stdout, f.lines.filter((l) => l.type === "row")) };
+        }
+        screens.set(a.address, r);
+      } catch { /* gone meanwhile */ }
+      const ms = Date.now() - start;
+      if (ms > slowest.ms) Object.assign(slowest, { tab: a.address, ms });
+    }
+  };
+  await Promise.all(Array.from({ length: READS }, lane));
+  return { screens, slowest };
+}
 async function tickOnce() {
   const out = {};
   // Every agent, on this Mac and on other machines (owner 11-14: a PC tab's address has its machine in front,
@@ -761,27 +788,20 @@ async function tickOnce() {
   const opts = { pipeline: setting("pipeline_asks") === "on", worth: setting("worth_considering") === "on" };
   const handoffs = setting("handoff_marks") === "on";
   const busy = [], blocked = [];   // for the progress bars: the tabs not blocked, with their folder, and the tabs waiting on the owner
-  const t0 = Date.now(), slowest = { tab: null, ms: 0 };
-  let last = null, lastAt = t0;
-  const lap = (next) => { const n = Date.now(); if (last && n - lastAt > slowest.ms) Object.assign(slowest, { tab: last, ms: n - lastAt }); last = next; lastAt = n; };
-  for (const a of agents()) {
-    if (!a.address) continue;
-    lap(a.address);
-    const remote = a.address.includes("/");
+  const t0 = Date.now(), tabs = agents().filter((a) => a.address);
+  const { screens, slowest } = await readTabs(tabs);
+  const readsMs = Date.now() - t0;
+  // In the tabs' own order, whichever read ended first: the lists below are compared as text, and a change redraws.
+  for (const a of tabs) {
+    const remote = a.address.includes("/"), r = screens.get(a.address);
     // Blocked: only whether it is an MCP server's input request (the sidebar's 🔌).
     if (a.status === "blocked") {
       blocked.push(a.address);
-      try { const r = await hc(["read", a.address]); const el = r.code === 0 ? elicitation(r.stdout) : null; if (el) elicit[a.address] = el; const n = r.code === 0 ? nowDoing(r.stdout) : null; if (n) now[a.address] = n; if (r.code === 0) await captureElicit(a.address, r.stdout); } catch { /* gone meanwhile */ }
+      try { const el = r?.code === 0 ? elicitation(r.stdout) : null; if (el) elicit[a.address] = el; const n = r?.code === 0 ? nowDoing(r.stdout) : null; if (n) now[a.address] = n; } catch { /* a screen it cannot read */ }
       continue;
     }
+    if (!r) continue;   // gone meanwhile
     try {
-      let r = await hc(["read", a.address]);
-      if (r.code === 0) await captureElicit(a.address, r.stdout);
-      // Scrolled up, its turn over: the newest reply is read from the chat log (one local read of some ms).
-      if (r.code === 0 && a.status !== "working" && scrolledUp(r.stdout)) {
-        const f = await sidecar.feed(a.address);
-        if (f && !f.error) r = { code: 0, stdout: logScreen(r.stdout, f.lines.filter((l) => l.type === "row")) };
-      }
       const ask = r.code === 0 ? pendingAsk(r.stdout, opts) : null;
       if (ask) out[a.address] = ask;
       // Herdr says "working" for a turn that ended with a shell still running (owner 12-03): it is read as the finished
@@ -806,10 +826,8 @@ async function tickOnce() {
       // The session's folder, for gh: only on this Mac (another machine's folders aren't here; its repo still works).
       const dir = r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null;
       if (dir && !prs[a.address].dir) prs[a.address] = { ...prs[a.address], dir };
-    } catch { /* gone meanwhile */ }
+    } catch { /* a screen it cannot read */ }
   }
-  lap(null);
-  const readsMs = Date.now() - t0;
   const keep = keepAddresses(blocked, out);   // before the answered ones leave `out`: their bar stays this round
   if (JSON.stringify(shared(KEY_ELICIT) ?? {}) !== JSON.stringify(elicit)) setShared(KEY_ELICIT, elicit);
   if (JSON.stringify(shared(KEY_NOW) ?? {}) !== JSON.stringify(now)) setShared(KEY_NOW, now);
