@@ -302,9 +302,69 @@ struct Sim {
     typed: Vec<Option<String>>,
     above: String,
     single: std::collections::HashMap<usize, usize>,
+    /// Drawn and driven as Claude Code 2.1.357 does (`ask`).
+    ask: bool,
 }
 
 impl Sim {
+    /// The same picker in Claude Code 2.1.357: other drawing, and one multi-choice question has no review screen
+    /// (Tab goes to Submit, Enter there sends).
+    fn new_ask(qs: Vec<SimQ>) -> Sim {
+        Sim { ask: true, ..Sim::new(qs) }
+    }
+
+    fn picked(&self, k: usize) -> String {
+        let q = &self.qs[k];
+        match self.single.get(&k) {
+            Some(&i) => q.options[i].0.clone(),
+            None if q.multi => {
+                let own = |i: usize| q.options.get(i).map(|o| o.0.clone()).unwrap_or(self.typed[k].clone().unwrap_or_default());
+                self.checks[k].iter().map(|&i| own(i)).collect::<Vec<_>>().join(", ")
+            }
+            None => self.typed[k].clone().unwrap_or_default(),
+        }
+    }
+
+    fn render_ask(&self) -> String {
+        let several = self.qs.len() > 1;
+        let head = if several {
+            let tabs: Vec<String> = (0..self.qs.len()).map(|k| format!("{}{}", self.qs[k].header, if self.answered(k) { " ✔" } else { "" })).collect();
+            format!("  Ask  {}   Submit", tabs.join("   "))
+        } else {
+            format!("  Ask · {}", self.qs[0].header)
+        };
+        let mut l = vec![self.above.clone(), head, "".into()];
+        if self.review {
+            l.extend((0..self.qs.len()).map(|k| format!("  {}:  {}", self.qs[k].header, self.picked(k))));
+            l.extend(["", "  ❯ 1. Submit answers", "    2. Cancel", "", "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"].map(String::from));
+            return l.join("\n");
+        }
+        let q = &self.qs[self.at];
+        let n = q.options.len();
+        let quote = q.text.chars().count() >= QUOTE_MIN;
+        l.push(format!("  {}{}", if quote { "│ " } else { "" }, q.text));
+        let mark = |i: usize| if self.focus == i { "❯" } else { " " };
+        let tick = |i: usize| if !q.multi { "" } else if self.checks[self.at].contains(&i) { "[✔] " } else { "[ ] " };
+        for (i, o) in q.options.iter().enumerate() {
+            l.push(format!("  {} {}. {}{}", mark(i), i + 1, tick(i), o.0));
+            if !o.1.is_empty() {
+                l.push(format!("{}{}", if q.multi { "           " } else { "       " }, o.1));
+            }
+        }
+        l.push(format!("  {} {}. {}{}", mark(n), n + 1, tick(n), self.typed[self.at].clone().unwrap_or("Type something else".into())));
+        if q.multi {
+            l.push(format!("  {}    {}", mark(n + 1), if several { "Next" } else { "Submit" }));
+        }
+        l.push("".into());
+        l.push(match self.focus {
+            f if f == n && q.multi => "  ↑/↓ to navigate · enter to confirm · ctrl+g to edit in VS Code · esc to cancel".into(),
+            f if f == n => "  ↑/↓ to navigate · enter to submit · ctrl+g to edit in VS Code · esc to cancel".into(),
+            f if f > n => "  ↑/↓ to navigate · enter to confirm · esc to cancel".into(),
+            _ => format!("  ↑/↓ to navigate{} · {} · esc to cancel", if several { " · ←/→ to switch" } else { "" }, if q.multi { "space to toggle" } else { "enter to select" }),
+        });
+        l.join("\n")
+    }
+
     fn new(qs: Vec<SimQ>) -> Sim {
         let n = qs.len();
         Sim {
@@ -318,6 +378,7 @@ impl Sim {
             typed: vec![None; n],
             above: "❯ Use AskUserQuestion\n────────────────────────────────────────".into(),
             single: Default::default(),
+            ask: false,
         }
     }
 
@@ -338,6 +399,9 @@ impl Sim {
     fn render(&self) -> String {
         if self.done {
             return format!("{}\n⏺ User answered Claude's questions:\n❯ ", self.above);
+        }
+        if self.ask {
+            return self.render_ask();
         }
         if self.review {
             let mut l = vec![self.above.clone(), self.bar(), "".into(), "Review your answers".into(), "".into()];
@@ -391,7 +455,7 @@ impl Sim {
         self.typing = false;
         if self.at + 1 < self.qs.len() {
             self.at += 1;
-        } else if self.qs.len() > 1 || self.qs[self.at].multi {
+        } else if self.qs.len() > 1 || (self.qs[self.at].multi && !self.ask) {
             self.review = true;
         } else {
             self.done = true;
@@ -456,7 +520,7 @@ impl Sim {
         match k {
             "Down" => self.focus = (self.focus + 1).min(if multi { n + 1 } else { n }),
             "Tab" => {
-                if multi && self.focus == n && self.typed[self.at].is_some() {
+                if multi && ((self.focus == n && self.typed[self.at].is_some()) || (self.ask && self.qs.len() == 1)) {
                     self.focus = n + 1;
                 } else {
                     self.next();
@@ -2551,4 +2615,174 @@ fn claude_review_cut_question() {
     assert!(claude_review_exact(&q, &a, &review(&format!("{}…", first(2000)))), "review: the cut text matches");
     assert!(!claude_review_exact(&q, &a, &review(&format!("{}…", first(1990)))), "review: cut somewhere else -> no match");
     assert!(!claude_review_exact(&q, &[ans(&[1]), ans(&[1])], &review(&format!("{}…", first(2000)))), "review: another pick -> no match");
+}
+
+// MARK: Claude Code 2.1.357's picker ("Ask · Header"), as captured live 2026-12-30
+
+/// The rule over the picker and `body`, each line as drawn.
+fn ask_screen(body: &str) -> String {
+    format!("❯ Ask me.\n\n⏺ One question.\n\n{}\n{body}", "─".repeat(128))
+}
+fn ask_one() -> QuestionRequest {
+    hooked("toolu_ask1", json!([{"question":"Which colour should the test box use?","header":"Colour","multiSelect":false,"options":[
+        {"label":"Red (Recommended)","description":"A warm colour that is easy to see from far away."},{"label":"Blue","description":"A cool colour."},{"label":"Green","description":"The colour of grass."}]}]))
+}
+const ASK_ONE: &str = "  Ask · Colour
+
+  Which colour should the test box use?
+  ❯ 1. Red (Recommended)
+       A warm colour that is easy to see from far away.
+    2. Blue
+       A cool colour.
+    3. Green
+       The colour of grass.
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+";
+fn ask_multi() -> QuestionRequest {
+    hooked("toolu_ask2", json!([{"question":"Which fruits go in the test basket?","header":"Fruits","multiSelect":true,"options":[
+        {"label":"Apple","description":"Red and round."},{"label":"Pear","description":"Green."},{"label":"Plum","description":"Purple."}]}]))
+}
+const ASK_MULTI: &str = "  Ask · Fruits
+
+  Which fruits go in the test basket?
+    1. [✔] Apple
+           Red and round.
+    2. [✔] Pear
+           Green.
+    3. [ ] Plum
+           Purple.
+    4. [ ] Type something else
+  ❯    Submit
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel
+";
+fn ask_two() -> QuestionRequest {
+    hooked("toolu_ask3", json!([
+        {"question":"Which colour should the test box use, given that it has to be seen from far away by people walking past the gate in the rain?","header":"Colour","multiSelect":false,"options":[
+            {"label":"Red (Recommended)","description":"A warm colour."},{"label":"Blue","description":"A cool colour."}]},
+        {"question":"Which fruits go in the test basket?","header":"Fruits","multiSelect":true,"options":[
+            {"label":"Apple","description":"Red and round."},{"label":"Pear","description":"Green."},{"label":"Plum","description":"Purple."}]}]))
+}
+const ASK_TWO: &str = "  Ask  Colour   Fruits   Submit
+
+  │ Which colour should the test box use, given that it has to be seen from far
+  │ away by people walking past the gate in the rain?
+  ❯ 1. Red (Recommended)
+       A warm colour.
+    2. Blue
+       A cool colour.
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+";
+const ASK_TWO_OWN: &str = "  Ask  Colour ✔   Fruits ✔   Submit
+
+  Which fruits go in the test basket?
+    1. [✔] Apple
+           Red and round.
+    2. [ ] Pear
+           Green.
+    3. [✔] Plum
+           Purple.
+  ❯ 4. [✔] hi
+       Next
+
+  ↑/↓ to navigate · enter to confirm · ctrl+g to edit in VS Code · esc to cancel
+";
+const ASK_REVIEW: &str = "  Ask  Colour ✔   Fruits ✔   Submit
+
+  Colour:  Blue
+  Fruits:  Apple, Plum, hi
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+";
+
+/// Every answer from the side bar was refused with "It changed on screen" after Claude Code updated itself to
+/// 2.1.357: none of its new drawing was read. The captured screens match their request, and only it.
+#[test]
+fn claude_ask_exact() {
+    let (one, multi, two) = (ask_one(), ask_multi(), ask_two());
+    let (s1, sm, s2, own) = (ask_screen(ASK_ONE), ask_screen(ASK_MULTI), ask_screen(ASK_TWO), ask_screen(ASK_TWO_OWN));
+    assert!(ex(&one, 0, &s1, None, FieldFocus::Auto, None), "one choice");
+    assert!(ex(&multi, 0, &sm, None, FieldFocus::Submit, Some(&[0, 1])), "tick boxes, focus on Submit");
+    assert!(ex(&two, 0, &s2, None, FieldFocus::Auto, None), "two questions, the long one behind the quote bar");
+    assert!(ex(&two, 1, &own, Some("hi"), FieldFocus::Other, Some(&[0, 2, 3])), "own answer typed");
+    assert!(screen_shows(&one, &s1) && screen_shows(&two, &s2) && picker_shown(&one, &s1), "the picker is seen");
+    assert_eq!(claude_screen(&s2).map(|(h, q)| (h, q.options.len(), q.multi_select)), Some((vec!["Colour".to_string(), "Fruits".into()], 2, false)), "read from the screen alone");
+    assert_eq!(claude_screen(&sm).map(|(h, q)| (h, q.options.len(), q.multi_select)), Some((vec!["Fruits".to_string()], 3, true)), "read from the screen alone, tick boxes");
+
+    let no = |q: &QuestionRequest, s: String, why: &str| assert!(!ex(q, 0, &s, None, FieldFocus::Any, None), "{why} -> no match");
+    no(&one, s1.replace("2. Blue", "2. Black"), "another option");
+    no(&one, s1.replace("test box use?", "real box use?"), "another question");
+    no(&one, s1.replace("Ask · Colour", "Ask · Size"), "another header");
+    no(&one, s1.replace("A cool colour.", "A cold colour."), "another description");
+    no(&one, s1.replace("    2. Blue", "  ❯ 2. Blue"), "two focus marks");
+    no(&one, s1.replace("4. Type something else", "4. Green, please"), "someone's own text in the field");
+    no(&one, s1.replace("esc to cancel", "esc to delete"), "another key line");
+    no(&one, format!("{s1}\n❯ draft\n"), "something under the key line");
+    no(&two, s2.replace("Fruits   Submit", "Size   Submit"), "another tab");
+    assert!(!ex(&multi, 0, &sm, None, FieldFocus::Submit, Some(&[0])), "other boxes ticked -> no match");
+}
+
+/// 2.1.357's review names the headers, not the questions. The last key goes only when it shows these answers.
+#[test]
+fn claude_ask_review_exact() {
+    let (q, s) = (ask_two(), ask_screen(ASK_REVIEW));
+    let a = [ans(&[1]), other(&[0, 2], "hi")];
+    assert!(claude_review_exact(&q, &a, &s) && shows_review(&q, &s, Some(&a)), "the captured review");
+    assert!(picker_has("claude", &s, "Review your answers"), "the wait for the review ends");
+    for (b, why) in [([ans(&[0]), other(&[0, 2], "hi")], "another pick"), ([ans(&[1]), other(&[0], "hi")], "a tick missing"), ([ans(&[1]), other(&[0, 2], "ho")], "another own answer")] {
+        assert!(!claude_review_exact(&q, &b, &s), "{why} -> no match");
+    }
+    assert!(!claude_review_exact(&q, &a, &s.replace("  Fruits:  ", "  Size:  ")), "another header -> no match");
+    assert!(!claude_review_exact(&q, &a, &s.replace("    2. Cancel", "  ❯ 2. Cancel")), "two marks -> no match");
+    assert!(!claude_review_exact(&q, &a, &ask_screen(ASK_TWO_OWN)), "a question -> no review");
+}
+
+/// The keys, on a picker that behaves as 2.1.357 did live.
+#[test]
+fn claude_ask_answer() {
+    let agent = tui_agent("claude", Some("sess-1"));
+    let live = Live::new(tui_pane(agent.clone()), "");
+    let g = gate(&agent, yes());
+    let sim = |q: &QuestionRequest| {
+        let qs = q.questions.iter().map(|x| {
+            let o: Vec<(String, String)> = x.options.iter().map(|o| (format!("{}{}", o.label, if o.recommended { " (Recommended)" } else { "" }), o.detail.clone())).collect();
+            SimQ { header: x.header.clone(), text: x.text.clone(), options: o, multi: x.multi_select }
+        });
+        Rc::new(RefCell::new(Sim::new_ask(qs.collect())))
+    };
+    let run = |q: QuestionRequest, a: &[QuestionAnswer], want: &[&str], picked: &[&str]| {
+        let s = sim(&q);
+        let (keys, r) = run_sim(s.clone(), &live, &q, a, &g);
+        assert!(r.is_ok() && s.borrow().done && keys == want, "{keys:?} {r:?}");
+        let got: Vec<String> = (0..q.questions.len()).map(|k| s.borrow().picked(k)).collect();
+        assert_eq!(got, picked);
+    };
+    run(ask_one(), &[ans(&[1])], &["2"], &["Blue"]);
+    run(ask_one(), &[other(&[], "Grey")], &["4", "Grey", "Enter"], &["Grey"]);
+    // One question with tick boxes: no review screen; Enter on Submit sends.
+    run(ask_multi(), &[ans(&[0, 2])], &["1", "3", "Tab", "Enter"], &["Apple, Plum"]);
+    run(ask_multi(), &[other(&[0], "Fig")], &["1", "4", "Down", "Down", "Down", "Fig", "Tab", "Enter"], &["Apple, Fig"]);
+    run(ask_two(), &[ans(&[1]), ans(&[0, 1])], &["2", "1", "2", "Tab", "1"], &["Blue", "Apple, Pear"]);
+    run(ask_two(), &[other(&[], "Grey"), other(&[2], "Fig")], &["3", "Grey", "Enter", "3", "4", "Down", "Down", "Down", "Fig", "Tab", "Enter", "1"], &["Grey", "Plum, Fig"]);
+}
+
+/// A message half typed in the terminal when the question comes: 2.1.357 waits for it ("Send or clear your
+/// message to answer") and keys would go into that message. No key, and the reason is named.
+#[test]
+fn claude_ask_waits_for_a_draft() {
+    let agent = tui_agent("claude", Some("sess-1"));
+    let rule = "─".repeat(128);
+    let s = ask_screen(ASK_ONE).replace("  ❯ 1.", "    1.").replace("  ↑/↓ to navigate · enter to select · esc to cancel", &format!("  Send or clear your message to answer · ctrl+s to stash\n\n{rule}\n❯ half typed\n{rule}\n  ~/proj"));
+    let live = Live::new(tui_pane(agent.clone()), &s);
+    let r = answer_question(&live, "w1:p1", &ask_one(), &[ans(&[0])], Some(&gate(&agent, yes())));
+    assert!(live.sent(0).is_empty(), "nothing typed ({:?})", live.sent(0));
+    assert!(matches!(&r, Err(HerdrError::Question(QuestionFailure::Unsupported(m))) if m.contains("message box")), "the reason is named ({r:?})");
+    assert!(picker_shown(&ask_one(), &s), "the question is still open");
 }

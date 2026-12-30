@@ -25,9 +25,11 @@ macro_rules! re {
 }
 
 mod agy;
+mod claude_ask;
 mod claude_exact;
 
 pub use agy::*;
+use claude_ask::*;
 pub use claude_exact::*;
 
 // MARK: Text as Swift sees it
@@ -458,6 +460,8 @@ fn is_bar_line(l: &str) -> bool {
 /// down (agy too), Grok from the top of its "┃" block down. Text above it (the user's own prompt often repeats the
 /// question) must not count. None = no picker.
 pub fn picker_region(agent: &str, screen: &str) -> Option<String> {
+    let redrawn = if agent == "claude" { classic(screen) } else { None };
+    let screen = redrawn.as_deref().unwrap_or(screen);
     let lines: Vec<String> = screen.split('\n').map(String::from).collect();
     let start = if agent == "grok" {
         grok_block(&lines).map(|r| r.start)
@@ -478,6 +482,8 @@ pub fn picker_region(agent: &str, screen: &str) -> Option<String> {
 /// question wrapped inside its needle has the bar between the two parts. A presence check only; the keys are
 /// gated by the exact checks.
 pub(crate) fn picker_has(agent: &str, screen: &str, s: &str) -> bool {
+    let redrawn = if agent == "claude" { classic(screen) } else { None };
+    let screen = redrawn.as_deref().unwrap_or(screen);
     if picker_region(agent, screen).is_some_and(|r| r.contains(s)) {
         return true;
     }
@@ -771,6 +777,10 @@ pub fn shows_review(q: &QuestionRequest, screen: &str, answers: Option<&[Questio
     if !q.tool_use_id.starts_with("screen-") {
         return answers.is_some_and(|a| claude_review_exact(q, a, screen));
     }
+    // 2.1.357's review does not name the questions: the answers are compared.
+    if q.agent == "claude" && is_ask(screen) {
+        return answers.is_some_and(|a| ask_review_exact(q, a, screen) == Some(true));
+    }
     let Some(region) = picker_region(&q.agent, screen) else { return false };
     if !region.contains("Review your answers") {
         return false;
@@ -779,7 +789,7 @@ pub fn shows_review(q: &QuestionRequest, screen: &str, answers: Option<&[Questio
 }
 
 pub fn picker_shown(q: &QuestionRequest, screen: &str) -> bool {
-    picker_region(&q.agent, screen).is_some()
+    picker_region(&q.agent, screen).is_some() || (q.agent == "claude" && ask_waits_for_draft(screen))
 }
 
 /// The picker is open and shows the first question.
@@ -807,7 +817,7 @@ pub fn steps(q: &QuestionRequest, answers: &[QuestionAnswer]) -> Result<Vec<Step
             return Err(unsupported(format!("question {}: a control character in the text", k + 1)));
         }
         // The empty field shows these: the gate could not tell the answer from no answer.
-        if ["Add notes", "Type something.", "Type something"].contains(&flat(other).as_str()) {
+        if ["Add notes", "Type something.", "Type something", ASK_OTHER].contains(&flat(other).as_str()) {
             return Err(unsupported(format!("question {}: this text is the field's placeholder", k + 1)));
         }
         if a.picks.is_empty() && other.is_empty() {
@@ -1086,6 +1096,8 @@ re!(claude_opt_re, r"(?R)^(\s*(?:❯\s*)?)(\d+)\.\s+(\[[ ✔]\]\s+)?(.*)$");
 /// numbered row before the line above "Chat about this": "Type something." (multiSelect "Type something") when
 /// empty, else the typed text. It is never an option. No such line: None (not a layout this reads).
 pub fn claude_parse(screen: &str) -> Option<ClaudeParse> {
+    let redrawn = classic(screen); // 2.1.357's drawing
+    let screen = redrawn.as_deref().unwrap_or(screen);
     let lines: Vec<&str> = screen.split('\n').collect();
     let end = lines.iter().rposition(|l| l.contains("Chat about this"))?;
     let bar = lines[..end].iter().rposition(|l| is_bar_line(l))?;
@@ -1295,7 +1307,7 @@ pub fn answer_question<S: PaneScreen + ?Sized>(
         }
         return screen.send_text(&message_text(q, answers), pane_id); // the composer path: text + Enter
     }
-    let steps = steps(q, answers)?;
+    let mut steps = steps(q, answers)?;
     // Typed answers go key by key: refused before any key when the backend cannot type one of their characters.
     if let Some(bad) = answers.iter().filter_map(other_text).find(|t| !screen.can_type(t)) {
         let shown: String = bad.chars().filter(|c| !screen.can_type(&c.to_string())).collect::<BTreeSet<char>>().into_iter().collect();
@@ -1310,6 +1322,18 @@ pub fn answer_question<S: PaneScreen + ?Sized>(
         return Err(unsupported(REVIEW_BLOCKED));
     }
     let now = screen.visible_text(pane_id)?;
+    if q.agent == "claude" && ask_waits_for_draft(&now) {
+        return Err(unsupported("the terminal's message box has text in it: send or clear it there, then answer again"));
+    }
+    // 2.1.357, one multi-choice question: no review follows. Tab goes to Submit, and Enter there sends.
+    let direct = q.agent == "claude" && q.questions.len() == 1 && q.questions[0].multi_select && is_ask(&now);
+    if direct {
+        steps.retain(|s| !matches!(s, Step::WaitFor(_)));
+        steps.pop(); // the review's "1"
+        if other_text(&answers[0]).is_none() {
+            steps.push(keys(&["Enter"]));
+        }
+    }
     let mut sent = false; // a key of this answer went in
     if !screen_shows(q, &now) {
         // Claude: the user may have moved the picker to a later question of THIS request; go back to question 1.
@@ -1390,7 +1414,7 @@ pub fn answer_question<S: PaneScreen + ?Sized>(
                 if multi_other && !typed_in && ks.iter().all(|x| x == "Down") {
                     focus = FieldFocus::Other; // now on the row
                 }
-                if multi_other && typed_in && *ks == ["Tab"] {
+                if (direct || (multi_other && typed_in)) && *ks == ["Tab"] {
                     focus = FieldFocus::Submit;
                 }
                 // Codex: Tab on "None of the above" opens its notes, empty.
