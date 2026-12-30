@@ -198,6 +198,8 @@ pub fn claude_exact(
     }
     let want = &q.questions[k];
     let n = want.options.len();
+    let redrawn = classic(screen); // 2.1.357's drawing
+    let screen = redrawn.as_deref().unwrap_or(screen);
     let all: Vec<&str> = screen.split('\n').collect();
     let lines = above_name_rule(&all);
     let Some(foot) = lines.iter().rposition(|l| !trim_ws(l).is_empty()) else { return false };
@@ -364,6 +366,9 @@ pub fn claude_review_exact(q: &QuestionRequest, answers: &[QuestionAnswer], scre
         && q.questions.iter().zip(answers).all(|(k, a)| a.picks.iter().all(|&p| p < k.options.len())))
     {
         return false;
+    }
+    if let Some(same) = ask_review_exact(q, answers, screen) {
+        return same;
     }
     let all: Vec<&str> = screen.split('\n').collect();
     let lines = above_name_rule(&all);
