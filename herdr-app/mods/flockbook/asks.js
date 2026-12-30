@@ -130,8 +130,9 @@ export function pendingAsk(screen, { pipeline = true, worth = true } = {}) {
 // "Clear vs continue"), "safe to /clear", "start a fresh session with …", or a compaction recap naming the
 // re-entry prompt. Read on the screen from just above the input box back to the last prompt (❯ / > at the left
 // edge: an older turn's hand-off doesn't count once you typed after it). Not an ask: nothing to answer here.
-// Owner 11-29: also a short prompt's "Full prompt: ~/claude-notes/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts").
-const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b|\bfull prompt\b\W{0,4}[~/]\S*\/handoffs\/[\w.-]+\.md/i;
+// Owner 11-29: also a short prompt's "Full prompt: ~/claude-notes/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts");
+// 12-30: with words before the path too, as blocks.js FULL_LINE (which finds the prompt itself) reads it.
+const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b|\bfull prompt\b(?:\W{0,4}|\s*(?:\([^)]{0,40}\))?(?:\*\*)?:[^~/]{0,80})[~/]\S*\/handoffs\/[\w.-]+\.md/i;
 export function handoffGiven(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let top = -1;
@@ -628,8 +629,7 @@ export const prOf = (address) => (address ? shared(KEY_PRS)?.[address] ?? null :
 const CHECK_MS = 120_000;
 const hasMergeMark = (a) => (a?.title ?? "").includes("🔀");
 
-// One tick at a time across every copy: a tick still running (GitHub lookups can take 20 s each) keeps the
-// next copies out for up to BUSY_MS, so ticks don't pile up (11-12: a pending extra round never reached Needs you).
+// One tick at a time across every copy: a tick still running keeps the next copies out for up to BUSY_MS, so ticks don't pile up (11-12: a pending extra round never reached Needs you).
 // A lock taken before this copy of the module loaded was left by a tick the reload cut off: it is free at once
 // (#6, 11-28: a reload left it set and Needs you kept a fixed tab for 5 minutes). A lock is { at, token }; a bare
 // number is the old shape.
@@ -650,6 +650,43 @@ export async function asksTick() {
   quietSet(KEY_BUSY, { at: now, token });
   // Only this tick's own lock is cleared (a copy loaded later may hold a newer one).
   try { await tickOnce(); } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
+  await checkPrs();
+}
+// GitHub's word on the 🔀 tabs' PRs, after the tick and outside its lock (12-30: Finished tabs showed up minutes late;
+// each lookup can take 20 s, one after the other, and every tab's state waited for the last one and kept the next ticks
+// out). Its own lock keeps the lookups to one round at a time, the longest unasked first; a round starts none after
+// PRS_MS, the next one goes on. Each answer goes into the list as it is by then, only for the PR that was asked about.
+const KEY_PRS_BUSY = "flockbook.asks.prs.busy";
+const PRS_MS = 20_000;
+async function checkPrs() {
+  const start = Date.now();
+  if (!asksLockFree(quietGet(KEY_PRS_BUSY), start)) return;
+  const asks = shared(KEY_ASKS) ?? {};
+  const due = Object.entries(shared(KEY_PRS) ?? {}).filter(([address, p]) => asks[address]?.kind !== "merge" && p.state !== "MERGED" && p.state !== "CLOSED"
+    && !(p.checked && start - p.checked < CHECK_MS)).sort(([, a], [, b]) => (a.checked ?? 0) - (b.checked ?? 0));
+  if (!due.length) return;
+  const token = `${start}-${Math.random().toString(36).slice(2, 10)}`;
+  quietSet(KEY_PRS_BUSY, { at: start, token });
+  try {
+    for (const [address, p] of due) {
+      if (Date.now() - start >= PRS_MS) break;
+      const state = await prState(address, p);
+      const list = shared(KEY_PRS) ?? {}, e = list[address];
+      if (e && e.pr === p.pr && (e.repo ?? null) === (p.repo ?? null)) setShared(KEY_PRS, { ...list, [address]: { ...e, checked: Date.now(), state: state ?? e.state ?? null } });
+    }
+  } finally {
+    if (quietGet(KEY_PRS_BUSY)?.token === token) quietSet(KEY_PRS_BUSY, null);
+    if (Date.now() - start >= SLOW_MS) await logSlow({ what: "github", ms: Date.now() - start, due: due.length });
+  }
+}
+// A slow round leaves a line in <app home>/flockbook/asks-slow.log: which part took the time (12-30: a stall left no trace).
+const SLOW_MS = 10_000;
+const slowLog = () => `${appHome()}/flockbook/asks-slow.log`;
+async function logSlow(entry) {
+  try {
+    const was = await readTextFile(slowLog()).catch(() => null);
+    await writeTextFile(slowLog(), keepLog(was, [JSON.stringify({ at: new Date().toISOString(), ...entry })]), was);
+  } catch { /* the next slow one writes again */ }
 }
 async function tickOnce() {
   const out = {};
@@ -660,8 +697,12 @@ async function tickOnce() {
   const opts = { pipeline: setting("pipeline_asks") === "on", worth: setting("worth_considering") === "on" };
   const handoffs = setting("handoff_marks") === "on";
   const busy = [], blocked = [];   // for the progress bars: the tabs not blocked, with their folder, and the tabs waiting on the owner
+  const t0 = Date.now(), slowest = { tab: null, ms: 0 };
+  let last = null, lastAt = t0;
+  const lap = (next) => { const n = Date.now(); if (last && n - lastAt > slowest.ms) Object.assign(slowest, { tab: last, ms: n - lastAt }); last = next; lastAt = n; };
   for (const a of agents()) {
     if (!a.address) continue;
+    lap(a.address);
     const remote = a.address.includes("/");
     // Blocked: only whether it is an MCP server's input request (the sidebar's 🔌).
     if (a.status === "blocked") {
@@ -698,6 +739,8 @@ async function tickOnce() {
       if (dir && !prs[a.address].dir) prs[a.address] = { ...prs[a.address], dir };
     } catch { /* gone meanwhile */ }
   }
+  lap(null);
+  const readsMs = Date.now() - t0;
   try { await progressStep(busy, keepAddresses(blocked, out), { exec, readTextFile, shared, setShared, now: Date.now() }); } catch { /* the bars are optional */ }
   if (JSON.stringify(shared(KEY_ELICIT) ?? {}) !== JSON.stringify(elicit)) setShared(KEY_ELICIT, elicit);
   if (JSON.stringify(shared(KEY_NOW) ?? {}) !== JSON.stringify(now)) setShared(KEY_NOW, now);
@@ -709,17 +752,15 @@ async function tickOnce() {
   if (JSON.stringify(was) !== JSON.stringify(out)) setShared(KEY_ASKS, out);
   const fresh = newQuestions(was, out);
   if (fresh.length) await logQuestions(fresh, agents());
-  // GitHub, for each 🔀 with no hand-off on screen whose PR is not known to be merged or closed yet.
-  const now2 = Date.now();
-  for (const [address, p] of Object.entries(prs)) {
-    if (out[address]?.kind === "merge" || p.state === "MERGED" || p.state === "CLOSED") continue;
-    if (p.checked && now2 - p.checked < CHECK_MS) continue;
-    prs[address] = { ...p, checked: now2, state: (await prState(address, p)) ?? p.state ?? null };
-  }
-  if (JSON.stringify(prsWas) !== JSON.stringify(prs)) setShared(KEY_PRS, prs);
+  // What GitHub says of each 🔀 tab's PR comes after the tick (checkPrs); an answer that came during this one is kept.
+  const prsNow = shared(KEY_PRS) ?? {};
+  for (const [k, p] of Object.entries(prs)) { const e = prsNow[k]; if (e && e.pr === p.pr && (e.repo ?? null) === (p.repo ?? null) && (e.checked ?? 0) > (p.checked ?? 0)) prs[k] = { ...p, checked: e.checked, state: e.state }; }
+  if (JSON.stringify(prsNow) !== JSON.stringify(prs)) setShared(KEY_PRS, prs);
   if (JSON.stringify(shared(KEY_BG) ?? {}) !== JSON.stringify(bg)) setShared(KEY_BG, bg);
   if (JSON.stringify(shared(KEY_HANDOFF) ?? {}) !== JSON.stringify(handoff)) setShared(KEY_HANDOFF, handoff);
   if (JSON.stringify(shared(KEY_ENDED) ?? {}) !== JSON.stringify(ended)) setShared(KEY_ENDED, ended);
+  const ms = Date.now() - t0;
+  if (ms >= SLOW_MS) await logSlow({ what: "tick", ms, reads_ms: readsMs, tabs: agents().length, slowest_tab: slowest.tab, slowest_ms: slowest.ms });
 }
 
 // "OPEN", "MERGED" or "CLOSED" from gh, or null (no gh, no network, no repo to ask). In the repo it names, else in

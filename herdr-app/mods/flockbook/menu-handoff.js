@@ -6,16 +6,18 @@
 import { notify } from "herdr";
 import { readHandoff } from "./handoff-read.js";
 import * as sidecar from "./sidecar.js";
-import { begin, reenter, canReenterRead, isRunning } from "./reenter-run.js";
+import { begin, reenter, canReenterRead, isRunning, canPaste, pastePrompt } from "./reenter-run.js";
 import { reenterRuns } from "./state.js";
 
 // How the prompt is read, the run typed and the helper asked (tests replace them).
 export const io = { reader: readHandoff, reenterer: sidecar.reenter, has: sidecar.hasCommand };
 
-export const COMMANDS = { "handoff-copy": copyPrompt, "handoff-reenter": reenterFromMenu };
+export const COMMANDS = { "handoff-copy": copyPrompt, "handoff-reenter": reenterFromMenu, "handoff-paste": pastePrompt };
 
-// The rows, for tabItems: none unless the tab's last reply gave a hand-off; no "Clear & re-enter" while a run is on.
+// The rows, for tabItems: none unless the tab's last reply gave a hand-off; no "Clear & re-enter" while a run is on. A tab
+// whose run cleared it without typing the prompt has "Paste prompt" alone (its last reply is gone).
 export function handoffItems(address, on) {
+  if (address && canPaste(reenterRuns.get(address))) return [{ label: "Paste prompt", act: "handoff", args: { cmd: "handoff-paste", address } }];
   if (!address || !on) return [];
   return [
     { label: "Copy prompt", act: "handoff", args: { cmd: "handoff-copy", address } },
