@@ -5,7 +5,7 @@ import fs from "node:fs";
 const FIX = FIXDIR;
 const src = fs.readFileSync(MOD + "asks.js", "utf8");
 const a = src.indexOf("const RULE"), b = src.indexOf("const CHECK_MS");
-const { handoffGiven, pendingAsk } = new Function("shared", src.slice(a, b).replaceAll("export ", "") + "; return { handoffGiven, pendingAsk };")(() => null);
+const { handoffGiven, pendingAsk, scrolledUp, logScreen } = new Function("shared", src.slice(a, b).replaceAll("export ", "") + "; return { handoffGiven, pendingAsk, scrolledUp, logScreen };")(() => null);
 let bad = 0;
 const eq = (n, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", n, ok ? "" : `→ ${JSON.stringify(got)}`); };
 const R = "─".repeat(60), stat = "  you:\\~ | HOME x\n  Opus 5.5";
@@ -73,6 +73,24 @@ eq("a picker's row under text that ends in a dash is not the box", handoffGiven(
 eq("a Full prompt path split over two lines", handoffGiven(`❯ go on\n\n⏺ Short prompt:\n  Training videos: fix Module 1.\n  Full prompt: ~/claude-notes/handoffs/\n    ew-guide.md (read first)\n  Effort high, opus\n\n${box()}`), true);
 eq("split before handoffs/", handoffGiven(`❯ go on\n\n⏺ Full prompt: ~/claude-notes/\n    handoffs/ew-guide.md\n\n${box()}`), true);
 eq("the folder alone is not a hand-off", handoffGiven(`❯ go on\n\n⏺ The full prompt: see ~/claude-notes/handoffs/ for it.\n\n${box()}`), false);
+
+// 12-30 (a finished tab that was scrolled up never got its 🤝): the screen shows older text and Claude Code's hint; the
+// newest reply comes from the chat log instead, and the same rules read it. The hints are 2.1.357's, live
+// ("(click) ↓" in a window tab).
+const up = (hint, text = "  older words") => `${text}\n  more older words${" ".repeat(20)}${hint}\n\n${box()}`;
+const JUMP = "Jump to bottom · fn+↓ to scroll", NEW = "1 new message · fn+↓ to scroll";
+eq("scrolled up: each hint", [JUMP, NEW, "Jump to bottom (click) ↓", "12 new messages (click) ↓"].map((h) => scrolledUp(up(h))), [true, true, true, true]);
+eq("not scrolled: a plain reply, and one that speaks of the hint", [scrolledUp(`  Done.\n\n${box()}`), scrolledUp(`  Press the "Jump to bottom" hint, then read on.\n\n${box()}`)], [false, false]);
+const row = (k, text, more = {}) => ({ k, text, ...more });
+const FENCE = "Re-entry prompt:\n\n```\nContinue the work.\nFull prompt: ~/claude-notes/handoffs/t.md\n```";
+const log = (...rows) => logScreen(up(JUMP), [row("user", "go on"), ...rows, row("footer", "23:56 · Worked 4s")]);
+eq("scrolled up: the hand-off is read from the log", [handoffGiven(up(JUMP)), handoffGiven(log(row("assistant", `Done.\n\n${FENCE}`)))], [false, true]);
+eq("scrolled up to an older hand-off: the newest reply decides", handoffGiven(logScreen(up(JUMP, "  yes, clear."), [row("assistant", FENCE), row("user", "keep going"), row("assistant", "Sure, done.")])), false);
+eq("scrolled up: a hand-off before a click answer does not count", handoffGiven(log(row("assistant", FENCE), { k: "question", question: { state: "answered" } }, row("assistant", "Merging; waiting on the queue."))), false);
+eq("scrolled up: a prompt that was only received does not count", handoffGiven(logScreen(up(JUMP), [row("user", `Objective: x\n${FENCE}`), row("assistant", "All set.")])), false);
+eq("scrolled up: an ask under the hand-off is still an ask", pendingAsk(log(row("assistant", `${FENCE}\n\n🔀 Ready to merge **#4242** — say "merge"`))), { kind: "merge", pr: 4242 });
+eq("scrolled up: words before a tool call ask nothing", pendingAsk(log(row("assistant", "Shall I ship it?"), { k: "tools", chips: [] })), null);
+eq("scrolled up, nothing in the log: the screen as it is", logScreen(up(JUMP), []), up(JUMP));
 
 // The Overview sub-group: state.js overlays with a stubbed handoffOf.
 const st = fs.readFileSync(MOD + "state.js", "utf8");

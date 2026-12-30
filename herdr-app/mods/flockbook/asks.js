@@ -173,6 +173,42 @@ export function handoffGiven(screen) {
 // "⏺ Read 2 files (ctrl+o to expand)". A ⎿ line alone does not end a reply (a Stop hook's ⎿ note sits under one).
 const TOOL_CALL = /^⏺ (?:[\w-]+(?: [A-Z][\w-]*)?\(|.+? - \S+ \(MCP\)\(|.*\(ctrl\+o to expand\))/;
 
+// A tab that is scrolled up shows older text above its box, so its ask and its hand-off are not on the screen (owner
+// 12-30: a finished tab never got its 🤝). Claude Code then draws a hint at the end of the last line above the box:
+// "Jump to bottom (click) ↓" ("… · fn+↓ to scroll" outside a window tab), or "1 new message …" when the reply came after
+// the scroll (2.1.357). A reply that ends in such words only costs a read of the log.
+const HINT = /(?:^|\s{2})(?:Jump to bottom|\d{1,4} new messages?)(?:\s*[(·↓].{0,30})?$/;
+export function scrolledUp(screen) {
+  const lines = String(screen ?? "").split(/\r?\n/);
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (!boxRow(lines, i)) continue;
+    let j = i - 2;
+    while (j > 0 && !lines[j].trim()) j--;
+    return j >= 0 && HINT.test(lines[j]);
+  }
+  return false;
+}
+// That screen as it reads at the bottom: the newest reply from the chat log (`rows`, the helper's feed) drawn as Claude
+// Code draws it, over the box as it is, so every rule here reads it like any other screen. No reply in the log: `screen`.
+export function logScreen(screen, rows) {
+  const lines = String(screen ?? "").split(/\r?\n/);
+  let top = -1;
+  for (let i = lines.length - 1; i > 0; i--) if (boxRow(lines, i)) { top = i - 1; break; }
+  let from = rows.length - 1;
+  while (from >= 0 && rows[from].k !== "user") from--;
+  const reply = rows.slice(from + 1);
+  if (top < 0 || !reply.some((r) => r.k === "assistant")) return screen;
+  const out = ["❯ …", ""];
+  for (const r of reply) {
+    if (r.k === "assistant") {
+      const text = String(r.text ?? "").split(/\r?\n/).filter((l) => !/^\s*(?:```|~~~)/.test(l)).map((l) => l.replace(/\*\*|`/g, "").trimEnd());
+      out.push(...text.map((l, i) => (i === 0 ? `⏺ ${l}` : l && `  ${l}`)), "");
+    } else if (r.k === "question" && r.question?.state === "answered") out.push("⏺ Answered Claude's questions:", "  ⎿  …", "");
+    else if (r.k === "tools" || r.k === "question" || r.k === "perm") out.push("⏺ Tool(…)", "  ⎿  …", "");
+  }
+  return [...out, ...lines.slice(top)].join("\n");
+}
+
 // The "question" kind (a reply ending with "?") may also catch a rhetorical ending ("Why does this matter?"),
 // so each new one is logged for the owner to judge (11-11 s6): QUESTION_LOG keeps the last QUESTION_KEEP.
 // `was` and `out` are the asks before and after a tick: the addresses with a question that is new or changed.
@@ -719,8 +755,13 @@ async function tickOnce() {
       continue;
     }
     try {
-      const r = await hc(["read", a.address]);
+      let r = await hc(["read", a.address]);
       if (r.code === 0) await captureElicit(a.address, r.stdout);
+      // Scrolled up, its turn over: the newest reply is read from the chat log (one local read of some ms).
+      if (r.code === 0 && a.status !== "working" && scrolledUp(r.stdout)) {
+        const f = await sidecar.feed(a.address);
+        if (f && !f.error) r = { code: 0, stdout: logScreen(r.stdout, f.lines.filter((l) => l.type === "row")) };
+      }
       const ask = r.code === 0 ? pendingAsk(r.stdout, opts) : null;
       if (ask) out[a.address] = ask;
       // Herdr says "working" for a turn that ended with a shell still running (owner 12-03): it is read as the finished

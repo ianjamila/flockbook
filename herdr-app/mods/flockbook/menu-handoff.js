@@ -6,7 +6,7 @@
 import { notify } from "herdr";
 import { readHandoff } from "./handoff-read.js";
 import * as sidecar from "./sidecar.js";
-import { begin, reenter, canReenterRead, isRunning, canPaste, pastePrompt } from "./reenter-run.js";
+import { begin, reenter, canReenterRead, isRunning, canPaste, pastePrompt, logRun } from "./reenter-run.js";
 import { reenterRuns } from "./state.js";
 
 // How the prompt is read, the run typed and the helper asked (tests replace them).
@@ -64,9 +64,14 @@ export async function reenterFromMenu(cx, address) {
   let has = null, r;
   try { has = Boolean(await io.has("reenter")); } catch { has = null; }
   try { r = await io.reader(address); } catch (e) { r = { prompt: null, problem: String(e?.message ?? e) }; }
-  if (!r?.prompt) { notify({ title: r?.problem ? `Couldn't read its chat: ${r.problem}` : "No re-entry prompt in its last reply. Open the tab to see it.", level: "warning", timeout: 4000 }); return; }
+  if (!r?.prompt) {
+    void logRun({ tab: address, what: "reenter", result: "no_prompt", keys: "none", message: r?.problem ? String(r.problem) : null });
+    notify({ title: r?.problem ? `Couldn't read its chat: ${r.problem}` : "No re-entry prompt in its last reply. Open the tab to see it.", level: "warning", timeout: 4000 });
+    return;
+  }
   if (!canReenterRead(r, reenterRuns.get(address), has)) {
     const why = has !== true ? "the helper here can't re-enter tabs" : r.seen?.agent !== "claude" ? "it isn't a Claude tab" : !r.seen?.path ? "its chat log isn't known" : "this prompt was already typed";
+    void logRun({ tab: address, what: "reenter", result: "not_possible", keys: "none", message: why });
     notify({ title: `Couldn't clear & re-enter: ${why}. Use Copy prompt and paste it after /clear.`, level: "warning", timeout: 5000 });
     return;
   }

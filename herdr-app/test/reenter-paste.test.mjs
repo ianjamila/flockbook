@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { reenterRuns, reentering } from "../mods/flockbook/state.js";
 import { pastePrompt, pasteIo, canPaste, reenter, begin } from "../mods/flockbook/reenter-run.js";
-import { handoffItems } from "../mods/flockbook/menu-handoff.js";
+import { handoffItems, reenterFromMenu, io } from "../mods/flockbook/menu-handoff.js";
 
 const OLD = "/logs/old.jsonl", cx = { notify() {}, timer: { after() {} }, write_to_clipboard() {} };
 const feedOf = (path, rows = []) => ({ lines: [{ type: "log", agent: "claude", path }, { type: "splice", at: 0, count: 0 }, ...rows.map((r) => ({ type: "row", ...r }))], error: null });
@@ -74,4 +74,24 @@ test("every run leaves a line in the log, without the prompt", async () => {
   const line = JSON.parse(text.trim());
   assert.deepEqual([line.tab, line.what, line.result, line.message, line.helper_ms], ["t1", "reenter", "cleared_not_sent", "why", 1234]);
   assert.doesNotMatch(text, /SECRET/);
+});
+
+// Catches: a press that ends in a notice ("No re-entry prompt", "Couldn't clear & re-enter", "The re-entry prompt
+// changed") and leaves nothing to look up afterwards.
+test("a press refused before the helper is asked leaves a line too, without the prompt", async () => {
+  const kept = {}, was = { ...io };
+  fake.readText = (p) => kept[p] ?? null; fake.writeText = (p, text) => { kept[p] = text; return null; };
+  const last = async () => { await new Promise((r) => setTimeout(r, 20)); return JSON.parse(kept[`${fake.appHome}/flockbook/reenter.log`].trim().split("\n").at(-1)); };
+  const read = { prompt: "SECRET prompt", seen: { agent: "claude", path: OLD }, problem: null };
+  try {
+    Object.assign(io, { has: async () => true, reader: async () => ({ prompt: null, seen: {}, problem: null }) });
+    await reenterFromMenu(cx, "t1");
+    assert.deepEqual([(await last()).result, (await last()).keys], ["no_prompt", "none"]);
+    Object.assign(io, { has: async () => null, reader: async () => read });
+    await reenterFromMenu(cx, "t1");
+    assert.deepEqual([(await last()).result, (await last()).message], ["not_possible", "the helper here can't re-enter tabs"]);
+    await reenter(cx, "t1", begin("t1", read), cx, { reader: async () => ({ ...read, prompt: "SECRET other" }), reenterer: async () => done("sent") });
+    assert.equal((await last()).result, "prompt_changed");
+    assert.doesNotMatch(Object.values(kept).join(""), /SECRET/);
+  } finally { Object.assign(io, was); }
 });
