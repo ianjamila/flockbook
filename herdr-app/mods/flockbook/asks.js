@@ -26,6 +26,13 @@ const KEY_AT = "flockbook.asks.at";
 export const TICK_MS = 15_000;
 
 const RULE = /^\s*─{20,}\s*$/;
+// A named session (/rename, or a branch + resume) draws its name in the box's top line ("──── name ─"); a long name fills
+// the line and leaves no ─ in front of it (owner 12-30: such a tab never reached Finished). Same rule in accounts.js,
+// composer.js boxOf and the helper's queue.rs box_edges: change them together.
+const NAMED = /\S ─+\s*$/;
+// Whether line i is the input box's "❯" row: a rule above it, or the name, which counts only right above a "❯" at the left
+// edge (a picker's rows are indented).
+const boxRow = (lines, i) => /^\s*❯/.test(lines[i]) && (RULE.test(lines[i - 1]) || (/^❯/.test(lines[i]) && NAMED.test(lines[i - 1])));
 // Each must END the reply (its last line, or the last two when the terminal wrapped it).
 // Claude Code may draw a dim hint after the last line ("(disable recaps in /config)", 11-12 19:02: a merge ask
 // showed as a plain reply, without its Merge button): allowed after either line.
@@ -62,7 +69,7 @@ export function pendingAsk(screen, { pipeline = true, worth = true } = {}) {
   // The input box: the last "❯" row with a rule above it; the reply ends above that rule.
   let top = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { top = i - 1; break; }
+    if (boxRow(lines, i)) { top = i - 1; break; }
   }
   if (top < 0) return null;
   for (let i = top - 1; i >= 0; i--) {
@@ -137,7 +144,7 @@ export function handoffGiven(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let top = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { top = i - 1; break; }
+    if (boxRow(lines, i)) { top = i - 1; break; }
   }
   if (top < 0) return false;
   let from = 0;
@@ -301,7 +308,7 @@ function elicitLoose(screen) {
     if (/(?:^|[\s❯>│[])Accept\b/.test(lines[i]) && lines.slice(i, i + 3).some((x) => /\bDecline\b/.test(x))) { btn = i; break; }
   }
   if (btn < 0) return null;
-  if (lines.slice(btn + 1).some((x, k, l) => /^\s*❯/.test(x) && /^\s*─{20,}\s*$/.test(l[k - 1] ?? lines[btn] ?? ""))) return null;
+  if (lines.some((_, i) => i > btn && boxRow(lines, i))) return null;
   return { lines, top, btn };
 }
 // { server, text, full, answerable } or null: `full` is the whole request as the screen shows it (what an Accept /
@@ -372,7 +379,7 @@ export function backgroundWork(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+    if (boxRow(lines, i)) { box = i; break; }
   }
   if (box < 0) return null;
   let end = box + 1;
@@ -442,7 +449,7 @@ export function turnEnded(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+    if (boxRow(lines, i)) { box = i; break; }
   }
   for (let i = box - 2; i >= 0 && i >= box - 30; i--) {
     const l = lines[i];
@@ -468,7 +475,7 @@ export function footerFolder(screen, homeDir) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i; break; }
+    if (boxRow(lines, i)) { box = i; break; }
   }
   if (box < 0) return null;
   let end = box + 1;
@@ -576,7 +583,7 @@ export function plainStep(line) {
 export function nowDoing(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let box = -1;
-  for (let i = lines.length - 1; i > 0; i--) if (/^\s*❯/.test(lines[i]) && RULE.test(lines[i - 1])) { box = i - 1; break; }
+  for (let i = lines.length - 1; i > 0; i--) if (boxRow(lines, i)) { box = i - 1; break; }
   const end = box < 0 ? lines.length : box;
   // Helpers: the footer's running sub-agents ("◯ implementer  Running …   1m 33s · ↓ 61.5k tokens").
   const helpers = [];

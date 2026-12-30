@@ -57,6 +57,18 @@ const HO = "  Re-entry prompt:\n\n  \`\`\`\n  Continue the work.\n  Full prompt:
 eq("hand-off, then a click answer, then a merge wait: not given", handoffGiven(`❯ go\n\n⏺ Done.\n\n${HO}\n\n⏺ Answered Claude's questions:\n  ⎿  · Merge #12? → Yes\n\n⏺ Merging #12; waiting on the merge queue.\n\n${box()}`), false);
 eq("click answer, then the hand-off: given", handoffGiven(`❯ go\n\n⏺ Answered Claude's questions:\n  ⎿  · Merge #12? → Yes\n\n⏺ Merged.\n\n${HO}\n\n${box()}`), true);
 
+// 12-30 (a tab after a branch + resume never reached Finished): a named session draws its name in the box's top line; a
+// long one fills the line and leaves no ─ in front (Claude Code 2.1.357, live). Without it no box was found at all.
+const named = (top) => `${top}\n❯ \n${R}\n${stat}`;
+const LONG = " Shop fixes: ship the cart… and a name so long it fills it (Branch) ─";
+for (const [n, top] of [["a short name", "──────────────── Shop fixes (Branch) ─"], ["a name that fills the line", LONG]]) {
+  eq(`${n}: the hand-off is found`, handoffGiven(`❯ go on\n\n⏺ Done. yes, clear.\n\n${named(top)}`), true);
+  eq(`${n}: a reply without one is not`, handoffGiven(`❯ go on\n\n⏺ Done.\n\n${named(top)}`), false);
+  eq(`${n}: the ask is found`, pendingAsk(`❯ go on\n\n⏺ Shall I ship it?\n\n${named(top)}`)?.kind, "question");
+}
+eq("a name that holds a Full prompt line is not a hand-off", handoffGiven(`❯ go on\n\n⏺ Done.\n\n${named(" Shop fixes Full prompt: ~/claude-notes/handoffs/x.md (Branch) ─")}`), false);
+eq("a picker's row under text that ends in a dash is not the box", handoffGiven(`❯ go on\n\n⏺ yes, clear.\n  Pick one ─\n  ❯ 1. Yes\n${R}\n`), false);
+
 // The Overview sub-group: state.js overlays with a stubbed handoffOf.
 const st = fs.readFileSync(MOD + "state.js", "utf8");
 eq("state imports handoffOf", /import \{[^}]*\bhandoffOf\b[^}]*\} from "\.\/asks\.js"/.test(st), true);

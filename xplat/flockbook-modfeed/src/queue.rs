@@ -561,14 +561,19 @@ fn is_rule(line: &str) -> bool {
 }
 
 /// An input box's two edges: the last rule line, and the nearest rule above it, which may carry the session's name
-/// ("──────── name ─": a named session draws it in the top edge; composer.js BOX_EDGE).
+/// ("──────── name ─": a named session draws it in the top edge; composer.js BOX_EDGE). A long name fills the line and
+/// leaves no ─ in front of it: that line is the edge only right above a "❯" at the left edge (asks.js boxRow).
 fn box_edges(lines: &[String]) -> Option<(usize, usize)> {
     let b = lines.iter().rposition(|l| is_rule(l))?;
     let titled = |l: &str| {
         let t = trim(l);
         t.chars().take_while(|c| *c == '─').count() >= 8 && t.ends_with('─')
     };
-    let a = lines[..b].iter().rposition(|l| is_rule(l) || titled(l))?;
+    let filled = |i: usize| {
+        let name = trim(&lines[i]).trim_end_matches('─');
+        name.ends_with(' ') && name.len() < trim(&lines[i]).len() && !trim(name).is_empty() && lines[i + 1].starts_with('❯')
+    };
+    let a = (0..b).rev().find(|&i| is_rule(&lines[i]) || titled(&lines[i]) || filled(i))?;
     Some((a, b))
 }
 
@@ -1001,6 +1006,19 @@ mod box_tests {
         assert!(super::claude_box_one_row(&titled("❯\u{a0}/compact")));
         assert_eq!(super::raw_box(&titled("❯\u{a0}hi")), vec!["hi".to_string()]);
         assert_eq!(super::claude_slash_row(&titled("❯\u{a0}/compact")).as_deref(), Some("/compact"));
+    }
+
+    // A name that fills the line leaves no ─ in front of it (2.1.357, live 2026-12-30): "Clear & re-enter" found no box,
+    // or took a rule in the reply for its top edge and the reply's text for typed text.
+    #[test]
+    fn claude_box_under_a_name_that_fills_the_line() {
+        let titled = |row: &str| format!("● Done.\n{RULE}\nchat\n Shop fixes: ship the cart… (Branch) ─\n{row}\n{RULE}\n  ~/proj\n");
+        assert_eq!(super::claude_box_raw(&titled("❯\u{a0}")), Some(vec![String::new()]));
+        assert_eq!(box_has_text_c(&titled("❯\u{a0}hi there")), Some(true));
+        assert_eq!(box_has_text_c(&titled("❯\u{a0}")), Some(false));
+        // Only right above the "❯" row: a typed row that ends in a dash stays text.
+        assert_eq!(super::raw_box(&titled("❯\u{a0}one ─\n  two")), vec!["one ─".to_string(), "two".to_string()]);
+        assert_eq!(super::claude_box_raw(&format!("{RULE}\n Pick one ─\n ❯ 1. Yes\n{RULE}\n")), None, "a dialog's row is not the box");
     }
 
     #[test]

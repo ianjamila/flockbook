@@ -15,6 +15,8 @@ const RULE_LINE = /^\s*─{20,}\s*$/;
 export const STATUS_FROM_BOTTOM = 16;
 
 // <accounts-pure>
+// The input box's "❯" row, under a rule or a session's name (asks.js boxRow: the same rule).
+const boxRow = (lines, i) => /^\s*❯/.test(lines[i]) && (RULE_LINE.test(lines[i - 1]) || (/^❯/.test(lines[i]) && /\S ─+\s*$/.test(lines[i - 1])));
 // The accounts set, or [] (one default account).
 export const accountList = (v) => (Array.isArray(v) ? v : []);
 // The account ids: each mark, or the one default account.
@@ -29,7 +31,7 @@ export function accountOfScreen(screen, list) {
   if (list.length <= 1) return accountIds(list)[0];
   const lines = String(screen ?? "").replace(/\s+$/, "").split(/\r?\n/);
   let box = -1;
-  for (let i = lines.length - 1; i > 0; i--) if (/^\s*❯/.test(lines[i]) && RULE_LINE.test(lines[i - 1])) { box = i; break; }
+  for (let i = lines.length - 1; i > 0; i--) if (boxRow(lines, i)) { box = i; break; }
   if (box < 0) return null;
   let end = box + 1;
   while (end < lines.length && !RULE_LINE.test(lines[end])) end++;

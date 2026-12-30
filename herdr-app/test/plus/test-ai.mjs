@@ -61,6 +61,7 @@ const LIST = [{ mark: "WORK", name: "Work account", config_dir: WORK_DIR }, { ma
 const accountOf = (screen) => accountOfScreen(screen, LIST);
 eq("account WORK", accountOf("x\n" + "\n".repeat(15) + RR + "\n❯ \n" + RR + "\n  you:\\~/x | WORK a@x | pipeline\n  Opus"), "WORK");
 eq("account HOME", accountOf(RR + "\n❯ \n" + RR + "\n  you:\\~ | HOME me@x |…"), "HOME");
+eq("account under a session name that fills the box's top line", accountOf("x\n Shop fixes, a name so long it fills it (Branch) ─\n❯ \n" + RR + "\n  you:\\~ | HOME me@x |…"), "HOME");
 eq("account: a bare | HOME line is not a status line", accountOf("a | HOME you"), null);
 eq("account unknown", accountOf("no status line"), null);
 eq("account: a mark that isn't in the list is no account", accountOf(RR + "\n❯ \n" + RR + "\n  you:\\~ | OTHER me@x"), null);

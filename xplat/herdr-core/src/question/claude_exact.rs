@@ -138,13 +138,19 @@ re!(name_rule_re, r"^─{3,} (.+) ─+$");
 /// A named session (sent to Claude Code's background service, or renamed) draws its name in a rule at the very
 /// bottom, under the picker and its key line ("────── Flockbook plus PR 1 continuation ─", live 2026-11-13). The
 /// screen's lines without that one rule (and the blank lines after it); any other last line stays, so the exact
-/// compares refuse it as before. The name must hold more than dashes.
+/// compares refuse it as before. The name must hold more than dashes. A long name fills the line and leaves no ─ in
+/// front of it (" name… ─", live 2026-12-30): then it must be exactly as wide as a full rule on the screen.
 pub fn above_name_rule<'a, 'b>(lines: &'b [&'a str]) -> &'b [&'a str] {
     let Some(last) = lines.iter().rposition(|l| !trim_ws(l).is_empty()) else { return lines };
     let named = name_rule_re()
         .captures(trim_ws(lines[last]))
         .is_some_and(|m| m[1].chars().any(|c| c != '─' && !is_ws_nl(c)));
-    if named { &lines[..last] } else { lines }
+    let wide = |l: &str| l.chars().count();
+    let filled = lines[last].strip_prefix(' ').and_then(|l| l.strip_suffix(" ─")).is_some_and(|name| {
+        name.starts_with(|c: char| c != '─' && !c.is_whitespace())
+            && lines[..last].iter().any(|r| wide(r) == wide(lines[last]) && r.chars().all(|c| c == '─'))
+    });
+    if named || filled { &lines[..last] } else { lines }
 }
 
 /// The rows read so far in `claude_exact`: which region lines are rows (or Submit), and where the current row's

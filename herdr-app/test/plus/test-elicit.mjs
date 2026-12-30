@@ -6,7 +6,7 @@ import { MOD } from "./paths.mjs";
 import fs from "node:fs";
 const src = fs.readFileSync(MOD + "asks.js", "utf8");   // moved from cards.js in s10
 const i = src.indexOf("// <elicitation>"), j = src.indexOf("// </elicitation>");
-const { elicitation, elicitFocus } = new Function(src.slice(i, j).replaceAll("export ", "") + "; return { elicitation, elicitFocus: typeof elicitFocus === \"function\" ? elicitFocus : () => \"missing\" };")();
+const { elicitation, elicitFocus } = new Function(src.slice(src.indexOf("const RULE"), src.indexOf("// Each must END the reply")) + src.slice(i, j).replaceAll("export ", "") + "; return { elicitation, elicitFocus: typeof elicitFocus === \"function\" ? elicitFocus : () => \"missing\" };")();
 
 let bad = 0;
 const eq = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; console.log(ok ? "PASS" : "FAIL", name, ok ? "" : `→ ${JSON.stringify(got)} want ${JSON.stringify(want)}`); };
