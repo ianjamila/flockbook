@@ -88,6 +88,9 @@ const PROMPT_START = /^(?:\*\*)?(?:continue|resume|pick up|finish)\s+[a-z]/i;
 // Owner 12-30: after its ":" also a few words, and the path on the next line ("Full prompt: read it first\n  ~/…"; prompts
 // are kept to 48 characters a line). asks.js HANDOFF reads the same line on the screen: change both.
 const FULL_LINE = /^\s*(?:\*\*)?full prompt\b(?:\*\*)?(?:\W{0,4}|\s*(?:\([^)\n]{0,40}\))?(?:\*\*)?:[^~/]{0,80})[~/]\S*\/handoffs\/[\w.-]+\.md/im;
+// The path may be split after a "/" to keep the line short ("~/claude-notes/handoffs/\n  topic.md", owner 12-30): in one
+// piece again, for the reads only (the prompt is sent as written).
+const whole = (text) => String(text ?? "").replace(/\/[ \t]*\n[ \t]*(?=handoffs\/)/g, "/").replace(/(\/handoffs\/)[ \t]*\n[ \t]*(?=[\w.-]+\.md)/g, "$1");
 // Owner 11-28: "▎" (the terminal's quote bar, copied into a reply) is a quote mark too.
 const QUOTED = /^\s{0,3}(?:>|▎)/;
 const BAR = /^\s{0,3}▎ ?/;
@@ -165,7 +168,7 @@ export function reentryPrompt(text, ask = null) {
     // Owner 12-13 (#88 and #97 tabs: "hand-off given" but no Clear & re-enter): CLAUDE.md's own format is each prompt
     // in its own unlabelled fence, the short one naming its file ("Full prompt: ~/claude-notes/handoffs/<topic>.md").
     // Such a block is a prompt by itself; the last one (the short prompt) wins, as for any other shape here.
-    const filed = FULL_LINE.test(b.body) && handoffFile(b.body) != null;
+    const filed = FULL_LINE.test(whole(b.body)) && handoffFile(b.body) != null;
     if (b.body && (named || after || looks || asked || filed)) found = b.body;
     i = Math.max(i, b.end - 1);
   }
@@ -244,7 +247,7 @@ function replyDone(rows, j) {
 // segment.
 const HANDOFF_FILE = /(?<![\w.~/:-])((?:~\/|\/)[^\s`'"<>()[\]*]*?\/handoffs\/[A-Za-z0-9][\w.-]*?\.md)(?=$|[^\w/.-]|\.(?![\w/]))/g;
 export function handoffFile(text) {
-  for (const m of String(text ?? "").matchAll(HANDOFF_FILE)) {
+  for (const m of whole(text).matchAll(HANDOFF_FILE)) {
     const p = m[1];
     if (p.startsWith("//") || p.split("/").some((s, i) => s === ".." || s === "." || (i > 0 && s === ""))) continue;
     return p;
@@ -254,7 +257,7 @@ export function handoffFile(text) {
 // The one hand-off file `text` names (any number of times), or null when it names none or several different ones.
 function onlyHandoffFile(text) {
   const all = new Set();
-  for (let rest = String(text ?? ""), f; (f = handoffFile(rest)); rest = rest.slice(rest.indexOf(f) + f.length)) all.add(f);
+  for (let rest = whole(text), f; (f = handoffFile(rest)); rest = rest.slice(rest.indexOf(f) + f.length)) all.add(f);
   return all.size === 1 ? [...all][0] : null;
 }
 // `p` with a leading ~ read as `home` (null when it has one and no home is known).

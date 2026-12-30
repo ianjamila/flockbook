@@ -258,3 +258,14 @@ test("replyHandoff: a prompt whose Full prompt line has words before the path, o
   assert.equal(ask("Go on.\n\n```\nGo on.\nFull prompt (read it first):\n~/claude-notes/handoffs/t.md\n```")?.file, "~/claude-notes/handoffs/t.md");
   assert.equal(ask("Log:\n\n```\nthe full prompt file was saved, see\n~/claude-notes/handoffs/t.md\n```"), null, "a block that only speaks of it");
 });
+
+// Owner 12-30 ("the button isn't there"): prompts keep to 48 characters a line, so the path is often split after a "/".
+test("a hand-off path split over two lines is still the prompt's file", async () => {
+  const { handoffFile, reentryPrompt } = await import("../mods/flockbook/blocks.js");
+  for (const split of ["~/claude-notes/handoffs/\n  ew-guide.md", "~/claude-notes/\n  handoffs/ew-guide.md", "in ~/claude-notes/handoffs/\new-guide.md"]) {
+    const body = `Training videos: finish Module 1.\nFull prompt: ${split} (read first)\nEffort high.`;
+    assert.equal(handoffFile(body), "~/claude-notes/handoffs/ew-guide.md", split);
+    assert.equal(reentryPrompt(`All done.\n\n**Short prompt:**\n\n\`\`\`\n${body}\n\`\`\``), body, "the prompt itself is kept as written");
+  }
+  assert.equal(handoffFile("Files are in ~/claude-notes/handoffs/\n\nnotes.md"), null, "a blank line between: two things");
+});

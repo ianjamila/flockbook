@@ -69,6 +69,11 @@ for (const [n, top] of [["a short name", "────────────�
 eq("a name that holds a Full prompt line is not a hand-off", handoffGiven(`❯ go on\n\n⏺ Done.\n\n${named(" Shop fixes Full prompt: ~/claude-notes/handoffs/x.md (Branch) ─")}`), false);
 eq("a picker's row under text that ends in a dash is not the box", handoffGiven(`❯ go on\n\n⏺ yes, clear.\n  Pick one ─\n  ❯ 1. Yes\n${R}\n`), false);
 
+// Owner 12-30: the path split after a "/" to keep the prompt's lines short (the training videos tab never got its 🤝).
+eq("a Full prompt path split over two lines", handoffGiven(`❯ go on\n\n⏺ Short prompt:\n  Training videos: fix Module 1.\n  Full prompt: ~/claude-notes/handoffs/\n    ew-guide.md (read first)\n  Effort high, opus\n\n${box()}`), true);
+eq("split before handoffs/", handoffGiven(`❯ go on\n\n⏺ Full prompt: ~/claude-notes/\n    handoffs/ew-guide.md\n\n${box()}`), true);
+eq("the folder alone is not a hand-off", handoffGiven(`❯ go on\n\n⏺ The full prompt: see ~/claude-notes/handoffs/ for it.\n\n${box()}`), false);
+
 // The Overview sub-group: state.js overlays with a stubbed handoffOf.
 const st = fs.readFileSync(MOD + "state.js", "utf8");
 eq("state imports handoffOf", /import \{[^}]*\bhandoffOf\b[^}]*\} from "\.\/asks\.js"/.test(st), true);

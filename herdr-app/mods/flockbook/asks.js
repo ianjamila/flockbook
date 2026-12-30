@@ -138,8 +138,9 @@ export function pendingAsk(screen, { pipeline = true, worth = true } = {}) {
 // re-entry prompt. Read on the screen from just above the input box back to the last prompt (❯ / > at the left
 // edge: an older turn's hand-off doesn't count once you typed after it). Not an ask: nothing to answer here.
 // Owner 11-29: also a short prompt's "Full prompt: ~/claude-notes/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts");
-// 12-30: with words before the path too, as blocks.js FULL_LINE (which finds the prompt itself) reads it.
-const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b|\bfull prompt\b(?:\W{0,4}|\s*(?:\([^)]{0,40}\))?(?:\*\*)?:[^~/]{0,80})[~/]\S*\/handoffs\/[\w.-]+\.md/i;
+// 12-30: with words before the path too, and with the path split after a "/" (its lines are joined by a space here), as
+// blocks.js FULL_LINE and `whole` (which find the prompt itself) read it.
+const HANDOFF = /\byes,\s*clear\b|\bre-?entry prompt\b|\bsafe to \/clear\b|\b(?:paste|start)\b[^.]{0,40}\bfresh session\b|\bfull prompt\b(?:\W{0,4}|\s*(?:\([^)]{0,40}\))?(?:\*\*)?:[^~/]{0,80})[~/]\S*\/ ?handoffs\/ ?[\w.-]+\.md/i;
 export function handoffGiven(screen) {
   const lines = String(screen ?? "").split(/\r?\n/);
   let top = -1;
