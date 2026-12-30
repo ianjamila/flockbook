@@ -26,15 +26,22 @@ pub struct Wait {
     pub every: Duration,
     /// How long it looks again at a new conversation whose box it could not see empty (`ready`).
     pub settle: Duration,
+    /// How long the `/clear` send may be held by the core, as `prompt`; less when the run's time is short.
+    pub clear: Duration,
+    /// How long the prompt's send may be held by the core: until ~2.5 s after a person's last key, scroll or mouse move
+    /// over the tab. Well under 60 s, when the core would paste onto a draft; less when the run's time is short.
+    pub prompt: Duration,
 }
 
-pub const WAIT: Wait = Wait { limit: Duration::from_secs(6), every: Duration::from_millis(50), settle: Duration::from_secs(5) };
-/// Seconds each `terminal.send` waits for the core's reply (the core holds a send while a person's draft is in the
-/// box). `client` is built with this send timeout; `run` also bounds each send by the time left.
+pub const WAIT: Wait = Wait { limit: Duration::from_secs(6), every: Duration::from_millis(50), settle: Duration::from_secs(5), clear: Duration::from_secs(10), prompt: Duration::from_secs(20) };
+/// The least seconds each `terminal.send` waits for the core's reply when there is time (the core holds a send while a
+/// person uses the tab); `Wait.clear` and `Wait.prompt` are the most. `client` is built with this send timeout; `run` also bounds each send by the time left.
 pub const SEND_S: u64 = 5;
 /// The time `run` needs left, measured right before the `/clear` send: the `/clear` send, the wait and the prompt send
 /// (5 + 6 + 5 s) and the checks between them. Less: `no_time`, nothing typed.
 pub const NEED_MS: u64 = 18_000;
+/// Kept back from the prompt's wait for the look at the tab when the core never answered.
+const AFTER_HOLD: Duration = Duration::from_secs(3);
 
 /// Whether the tab was cleared: `false` nothing typed, `true` the `/clear` went, `"maybe"` it may still arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,10 +330,12 @@ pub fn run_with_need(
     }
 
     // 8. `/clear`. No `if`: after a finished turn the core's status is `done`, and `if: "idle"` would refuse.
-    let sent = client.send_sure("/clear", &pane.id, Duration::from_secs(SEND_S).min(left), None);
+    // Only the time beyond `need` makes this wait longer than SEND_S: the prompt keeps its own share.
+    let hold = wait.clear.min(Duration::from_secs(SEND_S) + (left - need));
+    let sent = client.send_sure("/clear", &pane.id, hold.min(left), None);
     let a = match sent {
         SendOutcome::NotSent => return refuse("failed", "herdr-core did not take the /clear."),
-        SendOutcome::Maybe => answer(
+        SendOutcome::Maybe | SendOutcome::TimedOut => answer(
             "clear_unconfirmed",
             "The /clear was not confirmed: it may still arrive. The prompt was not typed.",
             Cleared::Maybe,
@@ -432,9 +441,20 @@ fn after_clear(found: &locate::Found, procs: &[Proc], client: &HcClient, text: &
     // 11. The prompt. The core re-checks `if: "idle"` when it pastes: a person who sent their own message meanwhile
     // makes it refuse, with nothing pasted.
     let left = deadline.saturating_duration_since(Instant::now());
-    match client.send_sure(text, &pane.id, Duration::from_secs(SEND_S).min(left), Some("idle")) {
+    let hold = wait.prompt.min(left.saturating_sub(AFTER_HOLD).max(Duration::from_secs(SEND_S).min(left)));
+    let unconfirmed = || answer("prompt_unconfirmed", "The prompt was typed but not confirmed.", Cleared::Yes, Keys::Yes);
+    match client.send_sure(text, &pane.id, hold, Some("idle")) {
         SendOutcome::Sent => Answer { t: "done", result: "sent".into(), message: None, cleared: Cleared::Yes, keys: Keys::Yes },
-        SendOutcome::Maybe => answer("prompt_unconfirmed", "The prompt was typed but not confirmed.", Cleared::Yes, Keys::Yes),
+        SendOutcome::Maybe => unconfirmed(),
+        // Held for a person until the hang-up withdrew it (12-31: the mouse moving over the tab was enough). Said only when
+        // the tab proves it, a moment later: the same new conversation, idle, its box empty. Not typed again here.
+        SendOutcome::TimedOut => {
+            std::thread::sleep(wait.every * 10);
+            match ready(client, pane, (pid, dir), procs, &new, old, deadline) {
+                Ready::Yes => cleared_not_sent("The tab was in use (a key, a scroll or the mouse over it), so the prompt was not typed."),
+                _ => unconfirmed(),
+            }
+        }
         SendOutcome::NotSent => cleared_not_sent("The tab was cleared, but the prompt could not be typed."),
     }
 }

@@ -23,7 +23,7 @@ const DIM: &[u8] = include_bytes!("fixtures/claude-dim-suggestion.paint");
 const CLEAR_02: &[u8] = include_bytes!("fixtures/claude-after-clear-0s2.paint");
 const CLEAR_3S: &[u8] = include_bytes!("fixtures/claude-after-clear-3s.paint");
 const DIM_ROW: &str = "Try \"how does flockbook-helper-fixes.patch work?\"";
-const WAIT: Wait = Wait { limit: Duration::from_millis(300), every: Duration::from_millis(10), settle: Duration::from_millis(600) };
+const WAIT: Wait = Wait { limit: Duration::from_millis(300), every: Duration::from_millis(10), settle: Duration::from_millis(600), clear: Duration::from_millis(400), prompt: Duration::from_millis(400) };
 
 fn rule() -> String {
     "─".repeat(40)
@@ -612,7 +612,7 @@ fn deadline_after_clear_is_cleared_not_sent() {
         std::thread::sleep(Duration::from_millis(300));
         write_record(&dir, &start, "new", "idle");
     });
-    let wait = Wait { limit: Duration::from_secs(5), every: Duration::from_secs(2), settle: Duration::ZERO };
+    let wait = Wait { limit: Duration::from_secs(5), every: Duration::from_secs(2), settle: Duration::ZERO, clear: Duration::from_secs(5), prompt: Duration::from_secs(5) };
     let deadline = Instant::now() + Duration::from_millis(700);
     let a = reenter::run_with_need("t1", &rig.found(), &rig.procs, &rig.client, PROMPT, &rig.expect(), Some(&rig.cache), wait, deadline, Duration::from_millis(300));
     check(&a, "cleared_not_sent", json!(true), "yes");
@@ -707,6 +707,59 @@ fn prompt_lost_reply_is_prompt_unconfirmed() {
     check(&a, "prompt_unconfirmed", json!(true), "yes");
     assert!(a.message.as_deref().unwrap().contains("typed but not confirmed"), "{a:?}");
     assert_eq!(rig.sent(), ["/clear", PROMPT]);
+}
+
+/// Catches (12-31, live): the core holds a send while a person uses the tab (a key, a scroll, the mouse moving over it) and
+/// a hang-up withdraws it. That was told as "typed but not confirmed", so nothing offered to paste the lost prompt.
+#[test]
+fn held_prompt_that_never_went_is_cleared_not_sent() {
+    let rig = Rig::new();
+    rig.fake.send_hold(vec![false, true]);
+    let a = rig.go(PROMPT);
+    check(&a, "cleared_not_sent", json!(true), "yes");
+    assert!(a.message.as_deref().unwrap().contains("in use"), "{a:?}");
+    assert_eq!(rig.sent(), ["/clear", PROMPT], "never typed twice");
+}
+
+/// Catches: a held prompt called "not typed" when the tab shows something came in after all (text in the box, a turn on).
+#[test]
+fn held_prompt_in_a_changed_tab_is_unconfirmed() {
+    for turn in [false, true] {
+        let rig = Rig::new();
+        rig.fake.send_hold(vec![false, true]);
+        rig.fake.on_call(Some(Arc::new(move |_, st| {
+            if st.calls.iter().filter(|(c, _)| c == "terminal.send").count() < 2 {
+                return;
+            }
+            if turn {
+                st.terminals = vec![claude("t1", "working", "working")];
+            } else {
+                st.screens.insert("t1".into(), screen(&["❯\u{a0}hello"]));
+                st.paints.insert("t1".into(), typed_at_end("hello"));
+            }
+        })));
+        check(&rig.go(PROMPT), "prompt_unconfirmed", json!(true), "yes");
+        assert_eq!(rig.sent(), ["/clear", PROMPT]);
+    }
+}
+
+/// Catches: the held `/clear` waited for by another limit than its own, or said to be not typed (it may still arrive).
+#[test]
+fn held_clear_is_unconfirmed_after_its_own_wait() {
+    let rig = Rig::new();
+    rig.fake.send_hold(vec![true]);
+    let t = Instant::now();
+    check(&rig.go(PROMPT), "clear_unconfirmed", json!("maybe"), "maybe");
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    assert_eq!(rig.sent(), ["/clear"], "the prompt is never typed");
+}
+
+/// Catches: the `/clear` or the prompt given up after 5 s again, while a person only moves the mouse; and a wait near the
+/// 60 s after which the core pastes onto a person's draft.
+#[test]
+fn the_prompt_waits_out_a_person_but_never_a_draft() {
+    assert!(reenter::WAIT.clear >= Duration::from_secs(8) && reenter::WAIT.clear <= Duration::from_secs(30), "{:?}", reenter::WAIT.clear);
+    assert!(reenter::WAIT.prompt >= Duration::from_secs(15) && reenter::WAIT.prompt <= Duration::from_secs(30), "{:?}", reenter::WAIT.prompt);
 }
 
 /// Catches: the cache left behind on any exit after the `/clear` went (A9): unknown, not sent, sent.
