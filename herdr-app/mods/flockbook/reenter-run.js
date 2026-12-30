@@ -3,8 +3,9 @@
 // Send), so a run started in one place shows as "Re-entering…" in the others and cannot be started twice. Every check and
 // key happens in the helper where the tab runs (sidecar.reenter); this file takes the prompt and log the owner was shown,
 // reads the reply again, refuses when it changed, calls the helper once and turns its answer into notes.
-import { notify } from "herdr";
+import { notify, hc, appHome, readTextFile, writeTextFile } from "herdr";
 import { reentering, reenterRuns } from "./state.js";
+import { emptyFeed, applyFeed } from "./feedstate.js";
 import * as sidecar from "./sidecar.js";
 
 // A helper ask that failed (or said no) is asked again after this long.
@@ -55,6 +56,21 @@ export function joinNote(lead, tail, result) {
 }
 // A lead and the clipboard failure, with the same period fix.
 export const failNote = (lead) => `${sentence(lead)} ${COPY_FAILED}`;
+
+// Every run leaves one line in <app home>/flockbook/reenter.log (12-30: a prompt was lost and nothing said why): when, the
+// tab, the result, whether keys went, how long, the helper's own words. Never the prompt.
+const LOG_KEEP = 300;
+export const runLog = () => `${appHome()}/flockbook/reenter.log`;
+export async function logRun(entry) {
+  const line = JSON.stringify({ at: new Date().toISOString(), ...entry });
+  for (let i = 0; i < 2; i++) {   // another tab's run may have written in between: read again, once
+    try {
+      const was = await readTextFile(runLog()).catch(() => null);
+      await writeTextFile(runLog(), [...String(was ?? "").split("\n").filter(Boolean), line].slice(-LOG_KEEP).join("\n") + "\n", was);
+      return;
+    } catch { /* once more, then without */ }
+  }
+}
 
 let runs = 0;   // run ids: only the run with the matching id may change or clear its record
 
@@ -137,6 +153,7 @@ export async function reenter(cx, address, started, clip, o) {
       return;
     }
     let answer;
+    const t0 = Date.now();
     try { answer = await o.reenterer(address, shown.text ?? shown.prompt, seen); } catch { answer = null; }
     const a = readAnswer(answer);
     let text = a.lead, copyFailed = false;
@@ -146,14 +163,77 @@ export async function reenter(cx, address, started, clip, o) {
       catch { copyFailed = true; text = failNote(a.lead); }
     }
     const line = (answer?.lines ?? []).find((l) => l?.type === "done") ?? answer?.error ?? null;
+    void logRun({ tab: address, what: "reenter", result: a.result, keys: a.keys, ms: Date.now() - t0, helper_ms: answer?.end?.ms ?? null, message: line?.message ?? null });
     if (own()) Object.assign(reenterRuns.get(address), { state: "done", result: a.result, keys: a.keys, message: line?.message ?? null, at: Date.now(), lead: a.lead, tail: a.tail, note: text, bad: a.result !== "sent", copyFailed });
-    notify({ title: text, level: a.result === "sent" ? "info" : "warning", timeout: a.result === "sent" ? 3000 : 8000 });
+    if (own() && canPaste(reenterRuns.get(address))) notifyLost(address, text);
+    else notify({ title: text, level: a.result === "sent" ? "info" : "warning", timeout: a.result === "sent" ? 3000 : 8000 });
     if (a.result === "sent") cx.timer?.after?.(DROP_MS, (cx2) => (o.drop ?? dropRun)(cx2, address, id));
   } finally {
     settle(address, id);
     // Whatever threw above: a record still "running" now would show Re-entering… for ever.
     if (own() && reenterRuns.get(address).state === "running") release(address, id);
     cx.notify?.();
+  }
+}
+
+// A run that cleared the tab but did not type the prompt (12-30: the tab sat empty and only a short notice said so). Its
+// notice stays LOST_MS and a click on it pastes the prompt; the chat, the Finished screen and the tab menu have the same as
+// a button. Not for a prompt that may already be there (prompt_unconfirmed, no_answer): it is never typed twice.
+const LOST = new Set(["cleared_not_sent", "clear_unknown", "clear_unconfirmed"]);
+export const LOST_MS = 600_000;
+export const canPaste = (run) => run?.state === "done" && LOST.has(run.result) && Boolean(run.prompt);
+const notifyLost = (address, note) => notify({ title: "Tab cleared, prompt not typed. Click to paste it", body: note, level: "warning", timeout: LOST_MS,
+  action: { name: `flockbook.handoff-paste:${address}` } });
+export const dismissRun = (address) => { if (!isRunning(address)) reenterRuns.delete(address); };
+
+// What Paste prompt asks and types with (tests replace them).
+export const pasteIo = { recheck: sidecar.recheckLog, feed: sidecar.feed, screen: (address) => hc(["read", address]), send: sidecar.send };
+const OLD = "The tab still shows the old conversation: type /clear there first.";
+// Why the prompt must not go into the tab now, or null: only a Claude conversation with nothing said in it yet, by its
+// chat (looked up afresh) and by its screen, takes it. { why, path }
+async function freshTab(address, oldPath) {
+  await pasteIo.recheck(address);
+  const f = emptyFeed(address);
+  applyFeed(f, await pasteIo.feed(address));
+  if (f.error) return { why: `Couldn't check the tab: ${f.error.message || "the helper could not read its chat"}` };
+  if (f.agent !== "claude") return { why: "Claude is not in this tab now." };
+  if (f.path && f.path === oldPath) return { why: OLD };
+  if (f.rows.some((r) => !(r.k === "user" && /^\s*\/clear\b/.test(r.text ?? "")))) return { why: "The new conversation already has messages. Check the tab before pasting." };
+  const s = await pasteIo.screen(address);
+  if (s?.code !== 0) return { why: "Couldn't check the tab: its screen could not be read." };
+  if (/^⏺/m.test(s.stdout ?? "")) return { why: OLD };
+  return { why: null, path: f.path ?? null };
+}
+// Paste prompt: the lost prompt, typed into the tab the run cleared, after a fresh look at it. The helper's `send` checks
+// the agent and the box again. The tab's lock is held meanwhile, as for a run.
+export async function pastePrompt(cx, address) {
+  const run = reenterRuns.get(address);
+  if (reentering.has(address)) return;
+  if (!canPaste(run)) { notify({ title: "Nothing left to paste in that tab.", level: "info", timeout: 3000 }); return; }
+  const { id, result } = run, t0 = Date.now();
+  reentering.add(address);
+  run.state = "running"; cx?.notify?.();
+  let end = { result, keys: run.keys, note: "The prompt was not typed." };
+  try {
+    const { why, path } = await freshTab(address, run.seen?.path ?? null);
+    if (why) end.note = why;
+    else {
+      end = { result: "no_answer", keys: "maybe", note: "No answer from the helper: the prompt may or may not have gone. Check the tab." };
+      const r = await pasteIo.send(address, run.text ?? run.prompt, [], { agent: "claude", path });
+      const d = r?.lines?.find((l) => l?.type === "done");
+      if (d?.result === "sent") end = { result: "sent", keys: "yes", note: SENT };
+      else if (d?.result === "unconfirmed") end = { result: "prompt_unconfirmed", keys: "yes", note: TAIL_UNCONFIRMED };
+      else if (d) end = { result, keys: run.keys, note: d.message ? sentence(d.message) : "The prompt was not typed." };
+    }
+  } catch (e) { if (end.result === result) end.note = `Couldn't check the tab: ${e?.message ?? e}`; }
+  finally {
+    settle(address, id);
+    void logRun({ tab: address, what: "paste", result: end.result, keys: end.keys, ms: Date.now() - t0, message: end.note });
+    if (reenterRuns.get(address)?.id === id) Object.assign(run, { state: "done", at: Date.now(), result: end.result, keys: end.keys, note: end.note, lead: end.note, tail: null, bad: end.result !== "sent" });
+    if (canPaste(run)) notifyLost(address, end.note);
+    else notify({ title: end.note, level: end.result === "sent" ? "info" : "warning", timeout: end.result === "sent" ? 3000 : 8000 });
+    if (end.result === "sent") cx?.timer?.after?.(DROP_MS, (cx2) => dropRun(cx2, address, id));
+    cx?.notify?.();
   }
 }
 

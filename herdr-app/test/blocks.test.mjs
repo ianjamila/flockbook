@@ -246,3 +246,15 @@ test("whatWasDone: the bullets under the label, in each label shape; stops at th
   const text = "**What was done**\n- Ported the edits.\n\n```\nGo on.\nFull prompt: ~/claude-notes/handoffs/t.md\n```";
   assert.equal(replyHandoff([{ id: "u", k: "user", text: "go" }, { id: "a", k: "assistant", text }])?.done, "- Ported the edits.");
 });
+
+// Owner 12-30 (a tab showed a complete and a short prompt, the button said "No re-entry prompt in its last reply"): words
+// between "Full prompt:" and the path, and the path on the next line (prompts are kept to 48 characters a line).
+test("replyHandoff: a prompt whose Full prompt line has words before the path, or the path on the next line", async () => {
+  const { replyHandoff } = await import("../mods/flockbook/blocks.js");
+  const ask = (text) => replyHandoff([{ id: "u", k: "user", text: "go" }, { id: "a", k: "assistant", text }]);
+  const short = "Objective: write the build plan for the\n  approved page (Part 1).\nFull prompt: read it first\n  ~/claude-notes/handoffs/topic.md\nEffort/model: high, opus";
+  const h = ask(`Done.\n\nComplete prompt:\n\n\`\`\`\nObjective: the long one.\nFull prompt: read it first\n  ~/claude-notes/handoffs/topic.md\n\`\`\`\n\nShort prompt:\n\n\`\`\`\n${short}\n\`\`\``);
+  assert.deepEqual(h, { prompt: short, file: "~/claude-notes/handoffs/topic.md" }, "the short one, the last, wins");
+  assert.equal(ask("Go on.\n\n```\nGo on.\nFull prompt (read it first):\n~/claude-notes/handoffs/t.md\n```")?.file, "~/claude-notes/handoffs/t.md");
+  assert.equal(ask("Log:\n\n```\nthe full prompt file was saved, see\n~/claude-notes/handoffs/t.md\n```"), null, "a block that only speaks of it");
+});

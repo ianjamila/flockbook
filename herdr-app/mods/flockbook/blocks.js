@@ -85,7 +85,9 @@ const PROMPT_NAME = /\bre-?entry prompt\b|\bresume prompt\b|\bhand-?off prompt\b
 const PROMPT_AFTER = /\bprompt\b.*\b(?:paste|ready|copy|fresh|new session|re-?entry|resume)|\bpaste (?:it|this|that)\b.*\b(?:session|terminal|claude)/i;
 const PROMPT_START = /^(?:\*\*)?(?:continue|resume|pick up|finish)\s+[a-z]/i;
 // A line of a block that names the full prompt's file: "Full prompt: ~/claude-notes/handoffs/<topic>.md — read it first".
-const FULL_LINE = /^\s*(?:\*\*)?full prompt\b(?:\*\*)?\W{0,4}[~/]\S*\/handoffs\/[\w.-]+\.md/im;
+// Owner 12-30: after its ":" also a few words, and the path on the next line ("Full prompt: read it first\n  ~/…"; prompts
+// are kept to 48 characters a line). asks.js HANDOFF reads the same line on the screen: change both.
+const FULL_LINE = /^\s*(?:\*\*)?full prompt\b(?:\*\*)?(?:\W{0,4}|\s*(?:\([^)\n]{0,40}\))?(?:\*\*)?:[^~/]{0,80})[~/]\S*\/handoffs\/[\w.-]+\.md/im;
 // Owner 11-28: "▎" (the terminal's quote bar, copied into a reply) is a quote mark too.
 const QUOTED = /^\s{0,3}(?:>|▎)/;
 const BAR = /^\s{0,3}▎ ?/;

@@ -23,7 +23,7 @@ const DIM: &[u8] = include_bytes!("fixtures/claude-dim-suggestion.paint");
 const CLEAR_02: &[u8] = include_bytes!("fixtures/claude-after-clear-0s2.paint");
 const CLEAR_3S: &[u8] = include_bytes!("fixtures/claude-after-clear-3s.paint");
 const DIM_ROW: &str = "Try \"how does flockbook-helper-fixes.patch work?\"";
-const WAIT: Wait = Wait { limit: Duration::from_millis(300), every: Duration::from_millis(10) };
+const WAIT: Wait = Wait { limit: Duration::from_millis(300), every: Duration::from_millis(10), settle: Duration::from_millis(600) };
 
 fn rule() -> String {
     "─".repeat(40)
@@ -612,7 +612,7 @@ fn deadline_after_clear_is_cleared_not_sent() {
         std::thread::sleep(Duration::from_millis(300));
         write_record(&dir, &start, "new", "idle");
     });
-    let wait = Wait { limit: Duration::from_secs(5), every: Duration::from_secs(2) };
+    let wait = Wait { limit: Duration::from_secs(5), every: Duration::from_secs(2), settle: Duration::ZERO };
     let deadline = Instant::now() + Duration::from_millis(700);
     let a = reenter::run_with_need("t1", &rig.found(), &rig.procs, &rig.client, PROMPT, &rig.expect(), Some(&rig.cache), wait, deadline, Duration::from_millis(300));
     check(&a, "cleared_not_sent", json!(true), "yes");
@@ -955,4 +955,60 @@ fn core_status_never_idle_after_clear_is_clear_unknown() {
     rig.on_clear(|st| st.terminals = vec![claude("t1", "done", "done")]);
     check(&rig.go(PROMPT), "clear_unknown", json!(true), "yes");
     assert_eq!(rig.sent(), ["/clear"], "the prompt is never typed");
+}
+
+/// Catches (12-30, a tab was cleared and its prompt never came): one unlucky look after the `/clear` taken as the answer.
+/// Measured on a real tab with an empty box: 1 look in 222 caught the cursor mid-redraw ("the box has text"). A look that
+/// fails is a doubt too. The same tab, looked at again a moment later, gets its prompt, once.
+#[test]
+fn a_passing_doubt_after_clear_is_looked_at_again() {
+    let paint = |st: &mut State| {
+        st.paints.insert("t1".into(), typed_at_end("x"));
+    };
+    let read = |st: &mut State| {
+        st.screens.remove("t1");
+    };
+    let cases: [(&str, fn(&mut State)); 2] = [("cursor mid-redraw", paint), ("a failed read", read)];
+    for (name, spoil) in cases {
+        let rig = Rig::new();
+        rig.on_clear(spoil);
+        let a = std::thread::scope(|s| {
+            let fake = &rig.fake;
+            s.spawn(|| {
+                while fake.sent_texts().is_empty() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                fake.set_paint("t1", CLEAR_02);
+                fake.set_screen("t1", &after_clear_screen());
+            });
+            rig.go(PROMPT)
+        });
+        assert_eq!(a.result, "sent", "{name}: {a:?}");
+        assert_eq!(rig.sent(), ["/clear", PROMPT], "{name}");
+    }
+}
+
+/// Catches: the looks after the `/clear` going on while a person's own message runs: their turn ends the wait at once.
+#[test]
+fn a_turn_after_clear_ends_the_looks() {
+    let rig = Rig::new();
+    rig.on_clear(|st| {
+        st.paints.insert("t1".into(), typed_at_end("x"));
+    });
+    let a = std::thread::scope(|s| {
+        let fake = &rig.fake;
+        s.spawn(|| {
+            while fake.sent_texts().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            // their turn, over at once (a finished turn says `done`), and an empty box again
+            fake.set_terminals(vec![claude("t1", "done", "done")]);
+            fake.set_paint("t1", CLEAR_02);
+        });
+        rig.go(PROMPT)
+    });
+    check(&a, "cleared_not_sent", json!(true), "yes");
+    assert_eq!(rig.sent(), ["/clear"], "the prompt is never typed after someone else's turn");
 }

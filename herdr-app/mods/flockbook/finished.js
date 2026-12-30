@@ -10,7 +10,7 @@ import { finished, agentName, openAgent, icon, watchEdge, reenterRuns, tablistSh
 import { agents } from "./parked.js";
 import * as sidecar from "./sidecar.js";
 import { readHandoff } from "./handoff-read.js";
-import { readAnswer, joinNote, begin, runPrompt, reenter, canReenterRead, DROP_MS, CHANGED, COPY_FAILED, ALL_OPTIONAL } from "./reenter-run.js";
+import { readAnswer, joinNote, begin, runPrompt, reenter, canReenterRead, DROP_MS, CHANGED, COPY_FAILED, ALL_OPTIONAL, canPaste, pastePrompt } from "./reenter-run.js";
 import { startTop, overBar, barOver, barRoom, noteScreenHeight } from "./top.js";
 import { withSnapshot } from "./parked.js";
 import { aboutBox, DETAIL_W } from "./needs.js";
@@ -303,6 +303,7 @@ export class FinishedView {
           .when(canRe && optional, (el) => el.child(this.button("fin-reenter-all", running && run.extra ? "Re-entering…" : "Clear & re-enter + do all optional", false, t, startRun(ALL_OPTIONAL))))
           .when(hasPrompt, (el) => el.child(this.button("fin-copy", this.busy?.address === addr && this.busy.what === "copy" ? "Copying…" : copied("copy") ? "Copied" : "Copy prompt", !canRe, t,
             (_e, cx) => { if (this.busy?.address !== addr) cx.spawn((cx2) => this.copy(cx2, addr)); })))
+          .when(canPaste(run), (el) => el.child(this.button("fin-paste", "Paste prompt", true, t, (_e, cx2) => cx2.spawn((cx3) => pastePrompt(cx3, addr)))))
           .when(run?.copyFailed, (el) => el.child(this.button("fin-copy-again", copied("again") ? "Copied" : "Copy again", false, t, (_e, cx2) => this.copyAgain(cx2, addr))))
           .child(this.button("fin-open", "Open tab", false, t, () => openAgent(addr))))
         .when(hasPrompt && !(typed && run.note), (el) => el.child(div().id("fin-hint").text_size(12).text_color(t.muted).child(canRe ? (optional ? `${HINT} ${HINT_OPTIONAL}` : HINT) : "Then type /clear in the tab and paste.")))
@@ -310,9 +311,10 @@ export class FinishedView {
         .when(this.note?.address === addr, (el) => el.child(div().id("fin-changed").whitespace_normal().text_size(13).text_color(t.blocked).child(this.note.text))));
   }
 
-  // Picking another tab drops the finished runs of the others (a result stays only until the owner looks elsewhere).
+  // Picking another tab drops the finished runs of the others (a result stays only until the owner looks elsewhere), but not
+  // one whose prompt can still be pasted: its notice and its button need it.
   pick(address) {
     this.picked = address; this.note = null;
-    for (const [k, run] of [...this.runs]) if (k !== address && run.state === "done") this.runs.delete(k);
+    for (const [k, run] of [...this.runs]) if (k !== address && run.state === "done" && !canPaste(run)) this.runs.delete(k);
   }
 }

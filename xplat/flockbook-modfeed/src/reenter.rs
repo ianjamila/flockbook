@@ -24,9 +24,11 @@ use std::time::{Duration, Instant};
 pub struct Wait {
     pub limit: Duration,
     pub every: Duration,
+    /// How long it looks again at a new conversation whose box it could not see empty (`ready`).
+    pub settle: Duration,
 }
 
-pub const WAIT: Wait = Wait { limit: Duration::from_secs(6), every: Duration::from_millis(50) };
+pub const WAIT: Wait = Wait { limit: Duration::from_secs(6), every: Duration::from_millis(50), settle: Duration::from_secs(5) };
 /// Seconds each `terminal.send` waits for the core's reply (the core holds a send while a person's draft is in the
 /// box). `client` is built with this send timeout; `run` also bounds each send by the time left.
 pub const SEND_S: u64 = 5;
@@ -348,6 +350,45 @@ fn core_settled(client: &HcClient, deadline: Instant, pane: &Pane) -> bool {
     }
 }
 
+/// What one look at the new conversation says about typing the prompt now.
+enum Ready {
+    Yes,
+    /// A doubt that can pass by itself: looked at again.
+    NotYet(&'static str),
+    /// The tab, its process or its conversation changed, or a turn began: the prompt has no place here any more.
+    Never(&'static str),
+}
+
+/// Step 10: every check before the prompt, all in one look (a `Yes` never mixes two looks). No dim exception: after
+/// `/clear` the box is empty.
+fn ready(client: &HcClient, pane: &Pane, record: (i32, &str), procs: &[Proc], new: &str, old: &PidRecord, deadline: Instant) -> Ready {
+    let (pid, dir) = record;
+    let Ok(ws) = Io::new(client, deadline).snapshot() else { return Ready::NotYet("Flockbook could not check the tab before typing the prompt.") };
+    let Some(now) = pane_in(&ws, &pane.id) else { return Ready::Never("The tab is gone.") };
+    if now.process_ids != pane.process_ids || now.agent.as_ref().is_none_or(|a| a.status != AgentStatus::Idle) {
+        return Ready::Never("The tab changed after the /clear, so the prompt was not typed.");
+    }
+    // A record caught while Claude Code rewrites it reads as none.
+    let Some(r) = read_pid_record(dir, pid, procs) else { return Ready::NotYet("Flockbook could not read which conversation the tab holds, so the prompt was not typed.") };
+    if r.session != new || r.proc_start != old.proc_start {
+        return Ready::Never("The conversation changed again after the /clear, so the prompt was not typed.");
+    }
+    // The gate also says no when its own read fails.
+    const OTHER: Ready = Ready::NotYet("Another agent is in the tab now, so the prompt was not typed.");
+    if !gate_ok(&Io::new(client, deadline), pane) {
+        return OTHER;
+    }
+    let (verdict, painted) = strict_box(&Io::new(client, deadline), client, &pane.id, deadline, false);
+    if painted && !gate_ok(&Io::new(client, deadline), pane) {
+        return OTHER;
+    }
+    match verdict {
+        Boxed::Empty => Ready::Yes,
+        Boxed::Text => Ready::NotYet("The new conversation's box has text in it, so the prompt was not typed."),
+        Boxed::NoBox => Ready::NotYet("Flockbook could not find the new conversation's input box, so the prompt was not typed."),
+    }
+}
+
 /// Steps 8 (the wait) to 11, after the `/clear` send returned `Sent`.
 #[allow(clippy::too_many_arguments)]
 fn after_clear(found: &locate::Found, procs: &[Proc], client: &HcClient, text: &str, wait: Wait, deadline: Instant, record: (i32, &str), old: &PidRecord) -> Answer {
@@ -372,24 +413,21 @@ fn after_clear(found: &locate::Found, procs: &[Proc], client: &HcClient, text: &
     if Instant::now() >= deadline {
         return cleared_not_sent("The new conversation started, but time ran out before the prompt could be typed.");
     }
-    // 10. Checked again right before the prompt, with no dim exception: after `/clear` the box is empty.
-    let Ok(ws) = Io::new(client, deadline).snapshot() else { return cleared_not_sent("Flockbook could not check the tab before typing the prompt.") };
-    let Some(now) = pane_in(&ws, &pane.id) else { return cleared_not_sent("The tab is gone.") };
-    if now.process_ids != pane.process_ids || now.agent.as_ref().is_none_or(|a| a.status != AgentStatus::Idle) {
-        return cleared_not_sent("The tab changed after the /clear, so the prompt was not typed.");
-    }
-    if read_pid_record(dir, pid, procs).is_none_or(|r| r.session != new || r.proc_start != old.proc_start) {
-        return cleared_not_sent("The conversation changed again after the /clear, so the prompt was not typed.");
-    }
-    if !gate_ok(&Io::new(client, deadline), pane) {
-        return cleared_not_sent("Another agent is in the tab now, so the prompt was not typed.");
-    }
-    let (verdict, painted) = strict_box(&Io::new(client, deadline), client, &pane.id, deadline, false);
-    if painted && !gate_ok(&Io::new(client, deadline), pane) {
-        return cleared_not_sent("Another agent is in the tab now, so the prompt was not typed.");
-    }
-    if verdict != Boxed::Empty {
-        return cleared_not_sent("The new conversation's box has text in it, so the prompt was not typed.");
+    // 10. Checked again right before the prompt. One look can be wrong on a good tab (a late paint, a cursor caught
+    // mid-redraw, a read that failed): a doubt is looked at again for `wait.settle`; a real change ends it at once.
+    let end = (Instant::now() + wait.settle).min(deadline);
+    loop {
+        match ready(client, pane, (pid, dir), procs, &new, old, deadline) {
+            Ready::Yes => break,
+            Ready::Never(why) => return cleared_not_sent(why),
+            Ready::NotYet(why) => {
+                let now = Instant::now();
+                if now >= end {
+                    return cleared_not_sent(why);
+                }
+                std::thread::sleep(wait.every.min(end - now));
+            }
+        }
     }
     // 11. The prompt. The core re-checks `if: "idle"` when it pastes: a person who sent their own message meanwhile
     // makes it refuse, with nothing pasted.

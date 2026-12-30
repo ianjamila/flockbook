@@ -13,7 +13,7 @@ const screen = (last, footer = "  you:~/webshop | WORK") => ["❯ do the thing",
 const ROUND = "🔁 Extra review round needed #99999: round 3 · items abc123 · repo demo-org/demo-repo";
 const MERGE = "🔀 Ready to merge #4242 — say \"merge\"";
 
-async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list }) {
+async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null }) {
   const st = fakeShared({});
   const reads = [], sent = [];
   const herdr = {
@@ -24,7 +24,7 @@ async function setup({ screens, sendResult = { lines: [{ type: "done", result: "
     appHome: () => "/Users/me/.config/herdr-app",
     readTextFile: async () => null,
     writeTextFile: async () => null,
-    exec: async () => ({ code: 1, stdout: "", stderr: "" }),
+    exec: async (cmd) => (gh && /gh$/.test(cmd) ? gh() : { code: 1, stdout: "", stderr: "" }),
     hc: async (args) => { if (args[0] === "read") { reads.push(args[1]); return screens[args[1]] != null ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }; } return { code: 1, stdout: "" }; },
   };
   const q = fakeQuiet();
@@ -73,6 +73,21 @@ const agent = (address, status = "idle", title = "Webshop") => ({ address, statu
   const r = await m.grantAsk("pc-wsl/t3", { kind: "merge", pr: 4242 });
   eq("tried once", sent.length, 1);
   eq("no helper on the PC: says to open its chat to install it", [r.sent, r.bad, /pc-wsl/.test(r.text) && /Open its chat/.test(r.text) && /install/i.test(r.text)], [false, true, true]);
+}
+
+// 12-30: Finished tabs showed up minutes late: one slow GitHub lookup held every tab's state back and kept the next ticks out.
+{
+  const HO = "Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/x.md";
+  const list = [agent("t1"), agent("t2", "idle", "🔀 Shop PR")];
+  const { m, st, q, reads } = await setup({ list, screens: { t1: screen(HO), t2: screen("#4242 is merged.") }, gh: () => new Promise(() => {}) });
+  void m.asksTick();
+  await new Promise((r) => setTimeout(r, 30));
+  eq("a GitHub lookup that hangs: the hand-off is already there", st.data["flockbook.handoff"]?.t1, true);
+  const n = reads.length;
+  q.quietSet("flockbook.asks.at", 0);
+  void m.asksTick();
+  await new Promise((r) => setTimeout(r, 30));
+  eq("and the next tick runs", reads.length > n, true);
 }
 
 // #6 (11-28): a reload cut off a running tick and left its lock: no tick ran for 5 minutes, so Needs you kept a fixed

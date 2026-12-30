@@ -506,7 +506,12 @@ test("finished screen: each_result_maps_to_its_note", async () => {
     const label = JSON.stringify(answer.lines[0] ?? answer.error);
     assert.equal(textOf(byId(paintWith(v, cx), "fin-note")), note, label);
     assert.deepEqual(cx.clip, copied ? ["P4."] : [], `${label}: clipboard`);
-    assert.equal(log.notify.at(-1).title, note, `${label}: toast says the same`);
+    // 12-30: a cleared tab without its prompt gets a lasting notice; a click on it pastes the prompt
+    const lost = /cleared_not_sent|clear_unknown|clear_unconfirmed/.test(label), toast = log.notify.at(-1);
+    assert.equal(lost ? toast.body : toast.title, note, `${label}: toast says the same`);
+    assert.equal(toast.action?.name, lost ? "flockbook.handoff-paste:t4" : undefined, `${label}: a click pastes`);
+    assert.equal(toast.timeout >= 600_000, lost, `${label}: how long it stays`);
+    assert.equal(Boolean(byId(paintWith(v, cx), "fin-paste")), lost, `${label}: Paste prompt only when it was surely not typed`);
     assert.equal(byId(paintWith(v, cx), "fin-copy-again"), null, `${label}: nothing to copy again`);
     assert.equal(reentering.has("t4"), false);
     assert.equal(reenterRuns.get("t4").state, "done");

@@ -29,6 +29,8 @@ eq("'in a fresh session' alone is not enough", handoffGiven(`  In a fresh sessio
 // Owner 11-29 (#981 sat in Resting): a short re-entry prompt in a fence, no "re-entry prompt" / "yes, clear" words; its
 // "Full prompt: …/handoffs/<topic>.md" line (CLAUDE.md "Re-entry prompts") is the hand-off.
 eq("a Full prompt line naming a hand-off file", handoffGiven(`  Top 3 optional\n  1. #1013 booking guide.\n\n  Objective: plan #958 as ONE fresh PR.\n  Full prompt: ~/claude-notes/handoffs/cp-ci-speed.md — read it first.\n  Effort xhigh.\n\n${box()}`), true);
+eq("12-30: a Full prompt line with words before the path, on the next line", handoffGiven(`  Objective: write the plan.\n  Full prompt: read it first\n    ~/claude-notes/handoffs/topic.md\n  Effort high.\n\n${box()}`), true);
+eq("12-30: only speaking of the full prompt's file is not one", handoffGiven(`  I saved the full prompt file, see ~/claude-notes/handoffs/topic.md for now.\n\n${box()}`), false);
 eq("'full prompt' without a hand-off file is not one", handoffGiven(`  The full prompt is long; I trimmed it.\n\n${box()}`), false);
 // #36 (12-07 15:21 PHT, a verify-db wait read "3 shells running · hand-off given · Finished"): a session that only
 // RECEIVED a re-entry prompt (pasted as its prompt) gave no hand-off. The prompt's own lines and tool output (a hand-off

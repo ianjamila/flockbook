@@ -16,7 +16,7 @@ import { Composer } from "./composer.js";
 import { markdownView, codeBlockAt } from "./mdblocks.js";
 import { reentryPrompt, replyHandoff, askBefore } from "./blocks.js";
 import { readHandoff } from "./handoff-read.js";
-import { begin, reenter, release, canReenterRead, dropStale, HelperCan } from "./reenter-run.js";
+import { begin, reenter, release, canReenterRead, dropStale, HelperCan, canPaste, pastePrompt, dismissRun } from "./reenter-run.js";
 import { textScale } from "./config.js";
 
 // Herdr's zoom: line heights round in zoomed px (estimate.js lineHeight).
@@ -376,6 +376,12 @@ export class ChatView {
         .child(v_flex().flex_1().min_w(0)
           .child(div().text_size(12).text_color(t.muted).child(note ? "Clear & re-enter" : "Types /clear in this tab, then the prompt of the reply above. If the reply box has text in it, nothing is typed."))
           .when(Boolean(note), (n) => n.child(div().id("chat-reenter-note").whitespace_normal().text_size(12.5).text_color(note.bad ? t.blocked : t.foreground).child(note.note))))
+        .when(canPaste(run), (b) => b
+          .child(div().id("chat-reenter-dismiss").flex_none().px(10).h(32).flex().items_center().rounded(8).text_size(13).text_color(t.muted)
+            .hover((y) => y.bg(t.hover)).on_click((_e, cx) => { dismissRun(address); cx.notify?.(); }).child("Dismiss"))
+          .child(div().id("chat-reenter-paste").flex_none().px(14).h(32).flex().items_center().rounded(8).text_size(13).font_semibold()
+            .bg(t.done).text_color(t.background).hover((y) => y.opacity(0.9))
+            .on_click((_e, cx) => cx.spawn((cx2) => pastePrompt(cx2, address))).child("Paste prompt")))
         .when(busy || allowed, (b) => b.child(div().id("chat-reenter").flex_none().px(14).h(32).flex().items_center().rounded(8).text_size(13).font_semibold()
           .bg(busy ? t.chrome : t.done).text_color(busy ? t.dim : t.background)
           .when(!busy, (x) => x.hover((y) => y.opacity(0.9)).on_click((_e, cx) => this.startReenter(cx)))
