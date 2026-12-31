@@ -185,6 +185,30 @@ const agent = (address, status = "idle", title = "Webshop") => ({ address, statu
   eq("its late end is in the log", logs.map((l) => JSON.parse(l).what), ["stuck", "late"]);
 }
 
+// 12-31: Herdr ends code that runs about half a second in one go, with no `finally`. All 20 screens worked out after the last
+// read ran into that on a busy Mac: the tick was gone, its lock stayed. Each screen is worked out right after its own read.
+{
+  const looks = {}, text = (id, v) => ({ toString: () => { looks[id] = (looks[id] ?? 0) + 1; return v; } });
+  let end;
+  const clock = Date.now;
+  Date.now = () => clock() - 600_000;
+  const screens = { t1: text("t1", screen("Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/x.md")), t2: text("t2", screen("All done.")) };
+  const { m, st, q, reads } = await setup({ list: [agent("t1"), agent("t2")], screens, wait: (id) => (id === "t2" ? new Promise((r) => { end = r; }) : null) });
+  Date.now = clock;
+  const tick = m.asksTick();
+  await new Promise((r) => setTimeout(r, 10));
+  const before = looks.t1;
+  end(); await tick;
+  eq("a screen is worked out after its own read, not after the last one", [before > 0, looks.t1 - before], [true, 0]);
+  eq("and its mark is stored with the others", st.data["flockbook.handoff"], { t1: true });
+  // A tick ended while it stored: every tab read, nothing more to wait for.
+  const n = reads.length, held = (ms) => { q.quietSet("flockbook.asks.at", 0); q.quietSet("flockbook.asks.busy", { at: Date.now() - ms, start: Date.now() - ms, token: "gone", reading: {}, read: 2, tabs: 2 }); };
+  held(5000); await m.asksTick();
+  eq("all tabs read, quiet for 5 s: it may still be storing", reads.length, n);
+  held(11_000); void m.asksTick(); await new Promise((r) => setTimeout(r, 10));
+  eq("quiet for over 10 s: the next tick takes over", reads.length > n, true);
+}
+
 // #6 (11-28): a reload cut off a running tick and left its lock: no tick ran for 5 minutes, so Needs you kept a fixed
 // tab. A lock older than this copy of the module is free at once; one taken after it still keeps other ticks out.
 {
