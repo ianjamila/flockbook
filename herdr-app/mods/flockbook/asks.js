@@ -673,28 +673,53 @@ export const prOf = (address) => (address ? shared(KEY_PRS)?.[address] ?? null :
 const CHECK_MS = 120_000;
 const hasMergeMark = (a) => (a?.title ?? "").includes("🔀");
 
-// One tick at a time across every copy: a tick still running keeps the next copies out for up to BUSY_MS, so ticks don't pile up (11-12: a pending extra round never reached Needs you).
+// One tick at a time across every copy: a tick still running keeps the next copies out, so ticks don't pile up (11-12: a pending extra round never reached Needs you).
 // A lock taken before this copy of the module loaded was left by a tick the reload cut off: it is free at once
 // (#6, 11-28: a reload left it set and Needs you kept a fixed tab for 5 minutes). A lock is { at, token }; a bare
 // number is the old shape.
+// The tick renews its lock (`at`) as it reads the tabs, and one that gave no sign of life for QUIET_MS has lost it: a
+// screen that closes takes its running tick with it, with no error and no `finally`, and that kept every later tick out
+// for 5 minutes without a trace (12-31: Finished marks and Needs you stood still). One tab is at most two calls of 30 s
+// (Herdr's own limit for a program), each a sign of life. The lock also says what is being read, for the log.
+// The bars and the GitHub lookups below do not renew theirs: BUSY_MS.
 const KEY_BUSY = "flockbook.asks.busy";
-const BUSY_MS = 5 * 60_000;
+const BUSY_MS = 5 * 60_000, QUIET_MS = 60_000;
 const LOADED_AT = Date.now();
-export function asksLockFree(busy, now, loadedAt = LOADED_AT) {
+export function asksLockFree(busy, now, loadedAt = LOADED_AT, ttl = BUSY_MS) {
   if (!busy) return true;
   const at = typeof busy === "number" ? busy : Number(busy.at);
-  return !Number.isFinite(at) || at < loadedAt || now - at >= BUSY_MS;
+  return !Number.isFinite(at) || at < loadedAt || now - at >= ttl;
 }
+// The running tick's hold on the lock. `mine`: no other tick took it over. `sign(change)`: a sign of life; `change`
+// notes what it is reading. False (and nothing written) once the lock is another's.
+function hold(token) {
+  const mine = () => quietGet(KEY_BUSY)?.token === token;
+  return { mine, sign(change) {
+    const l = quietGet(KEY_BUSY);
+    if (l?.token !== token) return false;
+    change?.(l);
+    quietSet(KEY_BUSY, { ...l, at: Date.now() });
+    return true;
+  } };
+}
+// The log's line for a tick that lost its lock: how long it ran, how long it was quiet, and each tab it was reading, in ms.
+const stuckLine = (l, now) => ({ what: "stuck", ms: now - (l.start ?? l.at), quiet_ms: now - l.at, read: l.read ?? null, tabs: l.tabs ?? null,
+  reading: Object.fromEntries(Object.entries(l.reading ?? {}).map(([tab, at]) => [tab, now - at])) });
 export async function asksTick() {
   const now = Date.now(), at = quietGet(KEY_AT);
   if (at && now - at < TICK_MS - 2000) return;
-  if (!asksLockFree(quietGet(KEY_BUSY), now)) return;
+  const last = quietGet(KEY_BUSY);
+  if (!asksLockFree(last, now, LOADED_AT, QUIET_MS)) return;
   const token = `${now}-${Math.random().toString(36).slice(2, 10)}`;
   quietSet(KEY_AT, now);
-  quietSet(KEY_BUSY, { at: now, token });
+  quietSet(KEY_BUSY, { at: now, start: now, token, reading: {}, read: 0, tabs: 0 });
+  const noted = last?.token && last.at >= LOADED_AT ? logSlow(stuckLine(last, now)) : null;   // not waited for: the marks come first
   // Only this tick's own lock is cleared (a copy loaded later may hold a newer one).
+  const lock = hold(token);
   let bars = null;
-  try { bars = await tickOnce(); } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
+  try { bars = await tickOnce(lock); } finally { if (lock.mine()) quietSet(KEY_BUSY, null); }
+  await noted;
+  if (!bars) return logSlow({ what: "late", ms: Date.now() - now });   // taken over meanwhile: it was slow, not cut off
   await Promise.all([stepBars(bars), checkPrs()]);
 }
 // The progress bars, after the tick and outside its lock, as the GitHub lookups below (12-31: a tick took 39 s on a busy
@@ -754,24 +779,27 @@ async function logSlow(entry) {
 }
 // Every tab's screen, READS at a time (#59, 12-31: one after the other, a slow tab held all the others back, 13 to 15 s on
 // a busy Mac). Three: with 20 tabs at load 60 that halved the round, and more at once only made each read slower.
-// `screens` has no entry for a tab whose read failed (gone meanwhile).
+// `screens` has no entry for a tab whose read failed (gone meanwhile). Stops once the tick lost its lock.
 const READS = 3;
-async function readTabs(tabs) {
+async function readTabs(tabs, lock) {
   const screens = new Map(), slowest = { tab: null, ms: 0 };
   let next = 0;
   const lane = async () => {
     while (next < tabs.length) {
       const a = tabs[next++], start = Date.now();
+      if (!lock.sign((l) => { l.reading[a.address] = start; l.tabs = tabs.length; })) return;
       try {
         let r = await hc(["read", a.address]);
         if (r.code === 0) await captureElicit(a.address, r.stdout);
         // Scrolled up, its turn over: the newest reply is read from the chat log (one local read of some ms).
         if (r.code === 0 && a.status !== "working" && a.status !== "blocked" && scrolledUp(r.stdout)) {
+          lock.sign();
           const f = await sidecar.feed(a.address);
           if (f && !f.error) r = { code: 0, stdout: logScreen(r.stdout, f.lines.filter((l) => l.type === "row")) };
         }
         screens.set(a.address, r);
       } catch { /* gone meanwhile */ }
+      lock.sign((l) => { delete l.reading[a.address]; l.read++; });
       const ms = Date.now() - start;
       if (ms > slowest.ms) Object.assign(slowest, { tab: a.address, ms });
     }
@@ -779,7 +807,8 @@ async function readTabs(tabs) {
   await Promise.all(Array.from({ length: READS }, lane));
   return { screens, slowest };
 }
-async function tickOnce() {
+// What the progress bars need, or null when another tick took over meanwhile: then nothing is stored (its screens are old).
+async function tickOnce(lock) {
   const out = {};
   // Every agent, on this Mac and on other machines (owner 11-14: a PC tab's address has its machine in front,
   // "pc-wsl/t3", and `hc read` reaches it through Herdr); a question card already covers a blocked agent.
@@ -789,7 +818,8 @@ async function tickOnce() {
   const handoffs = setting("handoff_marks") === "on";
   const busy = [], blocked = [];   // for the progress bars: the tabs not blocked, with their folder, and the tabs waiting on the owner
   const t0 = Date.now(), tabs = agents().filter((a) => a.address);
-  const { screens, slowest } = await readTabs(tabs);
+  const { screens, slowest } = await readTabs(tabs, lock);
+  if (!lock.mine()) return null;   // no wait between here and the last mark stored
   const readsMs = Date.now() - t0;
   // In the tabs' own order, whichever read ended first: the lists below are compared as text, and a change redraws.
   for (const a of tabs) {
