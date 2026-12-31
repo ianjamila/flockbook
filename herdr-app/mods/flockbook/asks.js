@@ -673,28 +673,55 @@ export const prOf = (address) => (address ? shared(KEY_PRS)?.[address] ?? null :
 const CHECK_MS = 120_000;
 const hasMergeMark = (a) => (a?.title ?? "").includes("🔀");
 
-// One tick at a time across every copy: a tick still running keeps the next copies out for up to BUSY_MS, so ticks don't pile up (11-12: a pending extra round never reached Needs you).
+// One tick at a time across every copy: a tick still running keeps the next copies out, so ticks don't pile up (11-12: a pending extra round never reached Needs you).
 // A lock taken before this copy of the module loaded was left by a tick the reload cut off: it is free at once
 // (#6, 11-28: a reload left it set and Needs you kept a fixed tab for 5 minutes). A lock is { at, token }; a bare
 // number is the old shape.
+// The tick renews its lock (`at`) as it reads the tabs, and one that gave no sign of life for QUIET_MS has lost it. Herdr
+// ends code that runs in one go for about half a second (measured 12-31: 400 ms passes, 800 ms does not), and then neither
+// `catch` nor `finally` runs; a closing screen ends its tick the same way. That kept every later tick out for 5 minutes
+// without a trace (12-31: Finished marks and Needs you stood still). One tab is at most two calls of 30 s (Herdr's own
+// limit for a program), each a sign of life. With every tab read only the storing is left: DONE_MS.
+// The lock also says what is being read, for the log.
+// The bars and the GitHub lookups below do not renew theirs: BUSY_MS.
 const KEY_BUSY = "flockbook.asks.busy";
-const BUSY_MS = 5 * 60_000;
+const BUSY_MS = 5 * 60_000, QUIET_MS = 60_000, DONE_MS = 10_000;
 const LOADED_AT = Date.now();
-export function asksLockFree(busy, now, loadedAt = LOADED_AT) {
+export function asksLockFree(busy, now, loadedAt = LOADED_AT, ttl = BUSY_MS) {
   if (!busy) return true;
   const at = typeof busy === "number" ? busy : Number(busy.at);
-  return !Number.isFinite(at) || at < loadedAt || now - at >= BUSY_MS;
+  return !Number.isFinite(at) || at < loadedAt || now - at >= ttl;
 }
+// The running tick's hold on the lock. `mine`: no other tick took it over. `sign(change)`: a sign of life; `change`
+// notes what it is reading. False (and nothing written) once the lock is another's.
+function hold(token) {
+  const mine = () => quietGet(KEY_BUSY)?.token === token;
+  return { mine, sign(change) {
+    const l = quietGet(KEY_BUSY);
+    if (l?.token !== token) return false;
+    change?.(l);
+    quietSet(KEY_BUSY, { ...l, at: Date.now() });
+    return true;
+  } };
+}
+// The log's line for a tick that lost its lock: how long it ran, how long it was quiet, and each tab it was reading, in ms.
+const stuckLine = (l, now) => ({ what: "stuck", ms: now - (l.start ?? l.at), quiet_ms: now - l.at, read: l.read ?? null, tabs: l.tabs ?? null,
+  reading: Object.fromEntries(Object.entries(l.reading ?? {}).map(([tab, at]) => [tab, now - at])) });
 export async function asksTick() {
   const now = Date.now(), at = quietGet(KEY_AT);
   if (at && now - at < TICK_MS - 2000) return;
-  if (!asksLockFree(quietGet(KEY_BUSY), now)) return;
+  const last = quietGet(KEY_BUSY);
+  if (!asksLockFree(last, now, LOADED_AT, last?.tabs && last.read >= last.tabs ? DONE_MS : QUIET_MS)) return;
   const token = `${now}-${Math.random().toString(36).slice(2, 10)}`;
   quietSet(KEY_AT, now);
-  quietSet(KEY_BUSY, { at: now, token });
+  quietSet(KEY_BUSY, { at: now, start: now, token, reading: {}, read: 0, tabs: 0 });
+  const noted = last?.token && last.at >= LOADED_AT ? logSlow(stuckLine(last, now)) : null;   // not waited for: the marks come first
   // Only this tick's own lock is cleared (a copy loaded later may hold a newer one).
+  const lock = hold(token);
   let bars = null;
-  try { bars = await tickOnce(); } finally { if (quietGet(KEY_BUSY)?.token === token) quietSet(KEY_BUSY, null); }
+  try { bars = await tickOnce(lock); } finally { if (lock.mine()) quietSet(KEY_BUSY, null); }
+  await noted;
+  if (!bars) return logSlow({ what: "late", ms: Date.now() - now });   // taken over meanwhile: it was slow, not cut off
   await Promise.all([stepBars(bars), checkPrs()]);
 }
 // The progress bars, after the tick and outside its lock, as the GitHub lookups below (12-31: a tick took 39 s on a busy
@@ -752,7 +779,40 @@ async function logSlow(entry) {
     await writeTextFile(slowLog(), keepLog(was, [JSON.stringify({ at: new Date().toISOString(), ...entry })]), was);
   } catch { /* the next slow one writes again */ }
 }
-async function tickOnce() {
+// Every tab's screen, READS at a time (#59, 12-31: one after the other, a slow tab held all the others back, 13 to 15 s on
+// a busy Mac). Three: with 20 tabs at load 60 that halved the round, and more at once only made each read slower.
+// `look(a, r)` works a screen out right after its own read, never all of them in one go: that ran into Herdr's limit for
+// code without a pause (above) and ended the tick. `seen` holds what it returned, with no entry for a tab whose read
+// failed (gone meanwhile). Stops once the tick lost its lock.
+const READS = 3;
+async function readTabs(tabs, lock, look) {
+  const seen = new Map(), slowest = { tab: null, ms: 0 };
+  let next = 0;
+  const lane = async () => {
+    while (next < tabs.length) {
+      const a = tabs[next++], start = Date.now();
+      if (!lock.sign((l) => { l.reading[a.address] = start; l.tabs = tabs.length; })) return;
+      try {
+        let r = await hc(["read", a.address]);
+        if (r.code === 0) await captureElicit(a.address, r.stdout);
+        // Scrolled up, its turn over: the newest reply is read from the chat log (one local read of some ms).
+        if (r.code === 0 && a.status !== "working" && a.status !== "blocked" && scrolledUp(r.stdout)) {
+          lock.sign();
+          const f = await sidecar.feed(a.address);
+          if (f && !f.error) r = { code: 0, stdout: logScreen(r.stdout, f.lines.filter((l) => l.type === "row")) };
+        }
+        if (lock.mine()) seen.set(a.address, look(a, r));
+      } catch { /* gone meanwhile */ }
+      lock.sign((l) => { delete l.reading[a.address]; l.read++; });
+      const ms = Date.now() - start;
+      if (ms > slowest.ms) Object.assign(slowest, { tab: a.address, ms });
+    }
+  };
+  await Promise.all(Array.from({ length: READS }, lane));
+  return { seen, slowest };
+}
+// What the progress bars need, or null when another tick took over meanwhile: then nothing is stored (its screens are old).
+async function tickOnce(lock) {
   const out = {};
   // Every agent, on this Mac and on other machines (owner 11-14: a PC tab's address has its machine in front,
   // "pc-wsl/t3", and `hc read` reaches it through Herdr); a question card already covers a blocked agent.
@@ -761,55 +821,56 @@ async function tickOnce() {
   const opts = { pipeline: setting("pipeline_asks") === "on", worth: setting("worth_considering") === "on" };
   const handoffs = setting("handoff_marks") === "on";
   const busy = [], blocked = [];   // for the progress bars: the tabs not blocked, with their folder, and the tabs waiting on the owner
-  const t0 = Date.now(), slowest = { tab: null, ms: 0 };
-  let last = null, lastAt = t0;
-  const lap = (next) => { const n = Date.now(); if (last && n - lastAt > slowest.ms) Object.assign(slowest, { tab: last, ms: n - lastAt }); last = next; lastAt = n; };
-  for (const a of agents()) {
-    if (!a.address) continue;
-    lap(a.address);
-    const remote = a.address.includes("/");
-    // Blocked: only whether it is an MCP server's input request (the sidebar's 🔌).
-    if (a.status === "blocked") {
-      blocked.push(a.address);
-      try { const r = await hc(["read", a.address]); const el = r.code === 0 ? elicitation(r.stdout) : null; if (el) elicit[a.address] = el; const n = r.code === 0 ? nowDoing(r.stdout) : null; if (n) now[a.address] = n; if (r.code === 0) await captureElicit(a.address, r.stdout); } catch { /* gone meanwhile */ }
-      continue;
-    }
+  // One tab's screen: what goes into each list. A screen it cannot read leaves what was found before that.
+  const look = (a, r) => {
+    const f = {}, remote = a.address.includes("/"), ok = r.code === 0;
     try {
-      let r = await hc(["read", a.address]);
-      if (r.code === 0) await captureElicit(a.address, r.stdout);
-      // Scrolled up, its turn over: the newest reply is read from the chat log (one local read of some ms).
-      if (r.code === 0 && a.status !== "working" && scrolledUp(r.stdout)) {
-        const f = await sidecar.feed(a.address);
-        if (f && !f.error) r = { code: 0, stdout: logScreen(r.stdout, f.lines.filter((l) => l.type === "row")) };
+      // Blocked: only whether it is an MCP server's input request (the sidebar's 🔌).
+      if (a.status === "blocked") {
+        f.elicit = ok ? elicitation(r.stdout) : null;
+        f.now = ok ? nowDoing(r.stdout) : null;
+        return f;
       }
-      const ask = r.code === 0 ? pendingAsk(r.stdout, opts) : null;
-      if (ask) out[a.address] = ask;
+      const ask = f.ask = ok ? pendingAsk(r.stdout, opts) : null;
       // Herdr says "working" for a turn that ended with a shell still running (owner 12-03): it is read as the finished
       // turn it is (its background work, its hand-off), and state.js shows it so (endedOf).
-      const over = r.code === 0 && a.status === "working" && turnEnded(r.stdout);
-      if (over) ended[a.address] = true;
+      const over = f.ended = ok && a.status === "working" && turnEnded(r.stdout);
       const fin = a.status !== "working" || over;
-      const b = r.code === 0 && fin ? backgroundWork(r.stdout) : null;
-      if (b) bg[a.address] = b;
-      if (handoffs && r.code === 0 && fin && !ask && handoffGiven(r.stdout)) handoff[a.address] = true;
-      const n = r.code === 0 ? nowDoing(r.stdout) : null;
+      f.bg = ok && fin ? backgroundWork(r.stdout) : null;
+      f.handoff = handoffs && ok && fin && !ask && handoffGiven(r.stdout);
+      const n = ok ? nowDoing(r.stdout) : null;
       const ew = n && a.status === "working" ? endedWait(r.stdout) : null;
-      if (n) now[a.address] = ew ? { ...n, wait: ew } : n;
+      f.now = ew ? { ...n, wait: ew } : n;
+      // The session's folder: only on this Mac (another machine's folders aren't here; its repo still works, for gh).
+      const dir = ok && !remote ? footerFolder(r.stdout, home()) : null;
       // Every tab that is not blocked: a finished turn gets a bar for a live CI / merge wait, and its wait's end is timed.
-      busy.push({ address: a.address, dir: r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null, working: a.status === "working" && !over, a });
+      f.busy = { address: a.address, dir, working: a.status === "working" && !over, a };
       // The PR its 🔀 is about: from the hand-off, else a "#N is merged" line; kept while the 🔀 stays (review-pipeline
       // asks on: the 🔀 is that setup's tab-title mark).
-      if (!opts.pipeline || !hasMergeMark(a)) continue;
-      const old = prsWas[a.address] ?? null;
-      prs[a.address] = ask?.kind === "merge" || r.code === 0 ? nextTabPr(old, ask, r.stdout) : old;
-      if (!prs[a.address]) { delete prs[a.address]; continue; }
-      // The session's folder, for gh: only on this Mac (another machine's folders aren't here; its repo still works).
-      const dir = r.code === 0 && !remote ? footerFolder(r.stdout, home()) : null;
-      if (dir && !prs[a.address].dir) prs[a.address] = { ...prs[a.address], dir };
-    } catch { /* gone meanwhile */ }
-  }
-  lap(null);
+      if (!opts.pipeline || !hasMergeMark(a)) return f;
+      const old = prsWas[a.address] ?? null, pr = ask?.kind === "merge" || ok ? nextTabPr(old, ask, r.stdout) : old;
+      f.pr = pr && dir && !pr.dir ? { ...pr, dir } : pr;
+    } catch { /* a screen it cannot read */ }
+    return f;
+  };
+  const t0 = Date.now(), tabs = agents().filter((a) => a.address);
+  const { seen, slowest } = await readTabs(tabs, lock, look);
+  if (!lock.mine()) return null;   // no wait between here and the last mark stored
   const readsMs = Date.now() - t0;
+  // In the tabs' own order, whichever read ended first: the lists below are compared as text, and a change redraws.
+  for (const { address, status } of tabs) {
+    if (status === "blocked") blocked.push(address);
+    const f = seen.get(address);
+    if (!f) continue;   // gone meanwhile
+    if (f.elicit) elicit[address] = f.elicit;
+    if (f.now) now[address] = f.now;
+    if (f.ask) out[address] = f.ask;
+    if (f.ended) ended[address] = true;
+    if (f.bg) bg[address] = f.bg;
+    if (f.handoff) handoff[address] = true;
+    if (f.busy) busy.push(f.busy);
+    if (f.pr) prs[address] = f.pr;
+  }
   const keep = keepAddresses(blocked, out);   // before the answered ones leave `out`: their bar stays this round
   if (JSON.stringify(shared(KEY_ELICIT) ?? {}) !== JSON.stringify(elicit)) setShared(KEY_ELICIT, elicit);
   if (JSON.stringify(shared(KEY_NOW) ?? {}) !== JSON.stringify(now)) setShared(KEY_NOW, now);

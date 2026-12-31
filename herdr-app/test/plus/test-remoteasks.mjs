@@ -13,7 +13,7 @@ const screen = (last, footer = "  you:~/webshop | WORK") => ["❯ do the thing",
 const ROUND = "🔁 Extra review round needed #99999: round 3 · items abc123 · repo demo-org/demo-repo";
 const MERGE = "🔀 Ready to merge #4242 — say \"merge\"";
 
-async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null, feeds = {}, bars = null }) {
+async function setup({ screens, sendResult = { lines: [{ type: "done", result: "sent" }] }, list, gh = null, feeds = {}, bars = null, wait = null, logs = null }) {
   const st = fakeShared({});
   const reads = [], sent = [], fed = [];
   const herdr = {
@@ -23,9 +23,9 @@ async function setup({ screens, sendResult = { lines: [{ type: "done", result: "
     home: () => "/Users/me",
     appHome: () => "/Users/me/.config/herdr-app",
     readTextFile: async () => null,
-    writeTextFile: async () => null,
+    writeTextFile: async (file, text) => { if (logs && /asks-slow\.log$/.test(file)) logs.push(text.trim().split("\n").pop()); return null; },
     exec: async (cmd) => (gh && /gh$/.test(cmd) ? gh() : { code: 1, stdout: "", stderr: "" }),
-    hc: async (args) => { if (args[0] === "read") { reads.push(args[1]); return screens[args[1]] != null ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }; } return { code: 1, stdout: "" }; },
+    hc: async (args) => { if (args[0] === "read") { reads.push(args[1]); if (wait) await wait(args[1]); return screens[args[1]] != null ? { code: 0, stdout: screens[args[1]] } : { code: 1, stdout: "" }; } return { code: 1, stdout: "" }; },
   };
   const q = fakeQuiet();
   const m = await loadMod("asks.js", { "./quiet.js": q,
@@ -121,6 +121,92 @@ const agent = (address, status = "idle", title = "Webshop") => ({ address, statu
   await new Promise((r) => setTimeout(r, 30));
   await tick();
   eq("once it is done, the next tick's bars run", rounds.length, 2);
+}
+
+// #59 (12-31): the tabs were read one after the other, so one slow tab held all the others back (13 to 15 s on a busy Mac).
+{
+  const HO = "Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/x.md";
+  const ids = ["t1", "t2", "t3", "t4", "t5", "t6"], open = {};
+  let most = 0;
+  const wait = (id) => new Promise((r) => { open[id] = r; most = Math.max(most, Object.keys(open).length); });
+  const end = async (id) => { const r = open[id]; delete open[id]; r(); await new Promise((f) => setTimeout(f, 5)); };
+  const { m, st, reads } = await setup({ list: ids.map((id) => agent(id)), screens: Object.fromEntries(ids.map((id) => [id, screen(HO)])), wait });
+  const tick = m.asksTick();
+  await new Promise((r) => setTimeout(r, 5));
+  eq("three tabs are read at once", reads, ["t1", "t2", "t3"]);
+  for (const id of ["t3", "t2", "t4", "t6", "t5"]) await end(id);
+  eq("a slow tab does not hold the others back", reads, ids);
+  await end("t1");
+  await tick;
+  eq("never more than three at once", most, 3);
+  // Stored in the tabs' own order, whichever read ended first: another order is a change, and every change redraws.
+  eq("every mark is there, in the tabs' order", Object.keys(st.data["flockbook.handoff"]), ids);
+}
+
+// 12-31: a check that was cut off (its screen closed, or a read that never came back) kept every later check out for 5
+// minutes, without a trace: Finished marks and Needs you stood still.
+{
+  const HO = "Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/x.md", BUSY = "flockbook.asks.busy";
+  const open = {}, logs = [], pause = () => new Promise((r) => setTimeout(r, 10));
+  let hang = true;
+  const screens = { t1: screen("All done."), t2: screen("All done."), t3: screen("All done."), t4: screen("All done."), t5: screen("All done.") };
+  const clock = Date.now;
+  Date.now = () => clock() - 600_000;   // the mod was loaded 10 minutes ago: an old lock is not one from before a reload
+  const { m, st, q, reads } = await setup({ list: Object.keys(screens).map((id) => agent(id)), screens, logs,
+    wait: (id) => (hang && id !== "t1" ? new Promise((r) => { open[id] = r; }) : null) });
+  Date.now = clock;
+  const tick = () => { q.quietSet("flockbook.asks.at", 0); return m.asksTick(); };
+  const age = (ms) => { const l = q.data[BUSY]; l.at -= ms; l.start -= ms; for (const k of Object.keys(l.reading)) l.reading[k] -= ms; };
+  const first = tick();
+  await pause();
+  eq("the lock says which tabs are being read", [Object.keys(q.data[BUSY].reading), q.data[BUSY].read], [["t2", "t3", "t4"], 1]);
+  age(50_000);
+  await tick();
+  eq("quiet for 50 s: the check keeps its lock", reads.length, 4);
+  open.t2(); await pause();
+  eq("a read that ends is a sign of life", Date.now() - q.data[BUSY].at < 5000, true);
+  age(61_000);
+  hang = false;
+  screens.t1 = screen(HO);
+  await tick();
+  eq("quiet for over a minute: the next check takes over and stores its marks", st.data["flockbook.handoff"], { t1: true });
+  const stuck = logs.map((l) => JSON.parse(l)).find((l) => l.what === "stuck");
+  eq("the log says what the lost check was reading", [Object.keys(stuck?.reading ?? {}), stuck?.read, stuck?.tabs, stuck?.quiet_ms >= 61_000], [["t3", "t4", "t5"], 2, 5, true]);
+  eq("and the lock is given back", q.data[BUSY] ?? null, null);
+  // The lost check's reads come back after all, with the screens as they were: nothing of it may be stored.
+  const n = reads.length;
+  screens.t1 = screen("All done.");
+  q.quietSet(BUSY, { at: Date.now(), start: Date.now(), token: "newer", reading: {}, read: 0, tabs: 5 });
+  open.t3(); open.t4(); open.t5();
+  await first;
+  eq("a lost check that ends late stores nothing", st.data["flockbook.handoff"], { t1: true });
+  eq("reads no more tabs", reads.length, n);
+  eq("and leaves the newer check's lock alone", [q.data[BUSY]?.token, q.data[BUSY]?.reading], ["newer", {}]);
+  eq("its late end is in the log", logs.map((l) => JSON.parse(l).what), ["stuck", "late"]);
+}
+
+// 12-31: Herdr ends code that runs about half a second in one go, with no `finally`. All 20 screens worked out after the last
+// read ran into that on a busy Mac: the tick was gone, its lock stayed. Each screen is worked out right after its own read.
+{
+  const looks = {}, text = (id, v) => ({ toString: () => { looks[id] = (looks[id] ?? 0) + 1; return v; } });
+  let end;
+  const clock = Date.now;
+  Date.now = () => clock() - 600_000;
+  const screens = { t1: text("t1", screen("Done; yes, clear.\n\n  Full prompt: ~/claude-notes/handoffs/x.md")), t2: text("t2", screen("All done.")) };
+  const { m, st, q, reads } = await setup({ list: [agent("t1"), agent("t2")], screens, wait: (id) => (id === "t2" ? new Promise((r) => { end = r; }) : null) });
+  Date.now = clock;
+  const tick = m.asksTick();
+  await new Promise((r) => setTimeout(r, 10));
+  const before = looks.t1;
+  end(); await tick;
+  eq("a screen is worked out after its own read, not after the last one", [before > 0, looks.t1 - before], [true, 0]);
+  eq("and its mark is stored with the others", st.data["flockbook.handoff"], { t1: true });
+  // A tick ended while it stored: every tab read, nothing more to wait for.
+  const n = reads.length, held = (ms) => { q.quietSet("flockbook.asks.at", 0); q.quietSet("flockbook.asks.busy", { at: Date.now() - ms, start: Date.now() - ms, token: "gone", reading: {}, read: 2, tabs: 2 }); };
+  held(5000); await m.asksTick();
+  eq("all tabs read, quiet for 5 s: it may still be storing", reads.length, n);
+  held(11_000); void m.asksTick(); await new Promise((r) => setTimeout(r, 10));
+  eq("quiet for over 10 s: the next tick takes over", reads.length > n, true);
 }
 
 // #6 (11-28): a reload cut off a running tick and left its lock: no tick ran for 5 minutes, so Needs you kept a fixed

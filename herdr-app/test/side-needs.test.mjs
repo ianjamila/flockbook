@@ -103,7 +103,8 @@ const finishedSetup = (addrs = ["t4", "t6"]) => {
 const paint = (v) => { fake.shared["flockbook.handoff"] = marks; return v.render(fakeCx()); };
 // Ticks the view and waits for the prompt read. Never returns the element from an async function: a drawn element has a
 // then() (the builder API), so awaiting it would wait forever.
-const load = async (v) => { fake.shared["flockbook.handoff"] = marks; const cx = fakeCx(); v.tick(cx); await Promise.all(cx.tasks); };
+// An asks tick still running is let end first: one that ends during the read takes the marks away, and the read is dropped.
+const load = async (v) => { await new Promise((r) => setImmediate(r)); fake.shared["flockbook.handoff"] = marks; const cx = fakeCx(); v.tick(cx); await Promise.all(cx.tasks); };
 
 test("finished screen: the hand-off tabs, the picked one's prompt, and no Copy full (owner 12-15: Copy prompt names the file)", async () => {
   finishedSetup();

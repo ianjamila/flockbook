@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ME: &str = "owner@example.com";
 const HOST: &str = "mac.tail1.ts.net";
@@ -393,25 +393,21 @@ fn a_peer_that_does_not_read_is_let_go() {
     let srv = start(&fake.path, &[]);
     let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
     let req = format!("GET /ws HTTP/1.1\r\nHost: {HOST}\r\nTailscale-User-Login: {ME}\r\nOrigin: https://{HOST}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+    s.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
     s.write_all(req.as_bytes()).unwrap();
     let hello = frame(r#"{"v":1,"id":"h","type":"hello","token":"","client":"t","clientVersion":"1"}"#);
     for _ in 0..60 {
         s.write_all(&hello).unwrap();
     }
-    // Long past the hub's write timeout, then read: what was sent, then the end. A hub still holding the
-    // connection would send the rest and then wait (the read times out).
-    std::thread::sleep(Duration::from_secs(15));
-    // A socket the hub already reset may refuse the option (macOS: EINVAL); then it has ended.
-    if s.set_read_timeout(Some(Duration::from_secs(10))).is_err() {
-        return;
-    }
-    let mut buf = vec![0u8; 1 << 16];
+    // It never reads, so the hub stalls however long a busy machine needs to build the snapshots. A ping now and then
+    // (a frame the hub accepts) finds the end: one sent to a connection the hub has let go is refused.
+    let ping = [0x89, 0x80, 1, 2, 3, 4];
+    let limit = Instant::now() + Duration::from_secs(120);
     let ended = loop {
-        match s.read(&mut buf) {
-            Ok(0) => break true,
-            Ok(_) => continue,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break false,
-            Err(_) => break true, // reset
+        match s.write_all(&ping) {
+            Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break true,
+            _ if Instant::now() >= limit => break false,
+            _ => std::thread::sleep(Duration::from_millis(250)),
         }
     };
     assert!(ended, "the hub let the connection go");
